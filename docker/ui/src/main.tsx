@@ -5,7 +5,6 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
-	Callout,
 	ConfirmModal,
 	CopyButton,
 	DescriptionList,
@@ -19,6 +18,7 @@ import {
 	SectionCard,
 	SortableTh,
 	StatCard,
+	StatusHero,
 	Switch,
 	TEXTAREA_CLS,
 	Tabs,
@@ -81,6 +81,68 @@ const CONTAINER_STATE_KEYS: Record<string, string> = {
 	created: 'state.created',
 	dead: 'state.dead',
 };
+
+function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
+	const s = state.toLowerCase();
+	if (s === 'running') return 'success';
+	if (s === 'restarting' || s === 'paused') return 'warning';
+	if (s === 'dead') return 'danger';
+	return undefined;
+}
+
+function RefreshIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+			<polyline points="21 3 21 8 16 8" />
+		</svg>
+	);
+}
+
+function PlusIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="12" y1="5" x2="12" y2="19" />
+			<line x1="5" y1="12" x2="19" y2="12" />
+		</svg>
+	);
+}
+
+function SearchIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="11" cy="11" r="8" />
+			<line x1="21" y1="21" x2="16.65" y2="16.65" />
+		</svg>
+	);
+}
+
+function HardDriveIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="22" y1="12" x2="2" y2="12" />
+			<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+			<line x1="6" y1="16" x2="6.01" y2="16" />
+			<line x1="10" y1="16" x2="10.01" y2="16" />
+		</svg>
+	);
+}
+
+function SlidersIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="4" y1="21" x2="4" y2="14" />
+			<line x1="4" y1="10" x2="4" y2="3" />
+			<line x1="12" y1="21" x2="12" y2="12" />
+			<line x1="12" y1="8" x2="12" y2="3" />
+			<line x1="20" y1="21" x2="20" y2="16" />
+			<line x1="20" y1="12" x2="20" y2="3" />
+			<line x1="1" y1="14" x2="7" y2="14" />
+			<line x1="9" y1="8" x2="15" y2="8" />
+			<line x1="17" y1="16" x2="23" y2="16" />
+		</svg>
+	);
+}
 
 function BoxIcon() {
 	return (
@@ -775,6 +837,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									class={BTN_PRIMARY_CLS}
 									onClick={() => setShowCreate(prev => !prev)}
 								>
+									<PlusIcon />
 									{tr('action.create')}
 								</button>
 								<button
@@ -793,6 +856,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							disabled={loading}
 							onClick={() => void loadAll()}
 						>
+							<RefreshIcon />
 							{tr('action.refresh')}
 						</button>
 					</div>
@@ -804,7 +868,12 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && !status.running && (
-				<Callout tone="warning">{tr('daemon.offline')}</Callout>
+				<StatusHero
+					tone="warning"
+					icon={<BoxIcon />}
+					title={tr('daemon.offline_title')}
+					subtitle={tr('daemon.offline')}
+				/>
 			)}
 
 			{status && status.running && (
@@ -846,7 +915,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					/>
 
 					{tab === 'containers' && (
-						<SectionCard title={tr('tab.containers')} flush>
+						<SectionCard title={tr('tab.containers')} icon={<BoxIcon />} flush>
 							<div class="border-b border-border-subtle px-5 py-3">
 								<Toolbar
 									query={search}
@@ -931,7 +1000,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 															</div>
 														</td>
 														<td>
-															<span class="sight-badge" data-tone={up ? 'success' : undefined}>
+															<span
+																class="sight-badge"
+																data-tone={containerStateTone(c.state)}
+															>
 																{stateLabel}
 															</span>
 															<div class="mt-0.5 text-[11px] text-muted">{c.status}</div>
@@ -1020,6 +1092,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						<div class="space-y-4">
 							<SectionCard
 								title={tr('market.search_title')}
+								icon={<SearchIcon />}
 								actions={
 									<div class="flex flex-wrap items-center gap-2">
 										<input
@@ -1186,7 +1259,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								</div>
 							</SectionCard>
 
-							<SectionCard title={tr('tab.images')} flush>
+							<SectionCard title={tr('tab.images')} icon={<DiscIcon />} flush>
 								{images.length > 0 && (
 									<div class="border-b border-border-subtle px-5 py-3">
 										<Toolbar
@@ -1274,12 +1347,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					{tab === 'volumes' && (
 						<SectionCard
 							title={tr('tab.volumes')}
+							icon={<HardDriveIcon />}
 							actions={
 								<button
 									type="button"
 									class={BTN_PRIMARY_CLS}
 									onClick={() => setShowCreateVolume(true)}
 								>
+									<PlusIcon />
 									{tr('volumes.create')}
 								</button>
 							}
@@ -1361,12 +1436,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					{tab === 'networks' && (
 						<SectionCard
 							title={tr('tab.networks')}
+							icon={<NetworkIcon />}
 							actions={
 								<button
 									type="button"
 									class={BTN_PRIMARY_CLS}
 									onClick={() => setShowCreateNetwork(true)}
 								>
+									<PlusIcon />
 									{tr('networks.create')}
 								</button>
 							}
@@ -1436,7 +1513,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 					{tab === 'compose' && (
 						<div class="space-y-4">
-							<SectionCard title={tr('tab.compose')} flush>
+							<SectionCard title={tr('tab.compose')} icon={<StackIcon />} flush>
 								{stacks.length === 0 ? (
 									<EmptyState message={tr('compose.empty')} />
 								) : (
@@ -1457,8 +1534,19 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 													return (
 														<tr key={st.project}>
 															<td class="font-semibold text-heading">{st.project}</td>
-															<td class="tabular-nums text-text">
-																{tr('compose.running', { running: st.running, total: st.total })}
+															<td>
+																<span
+																	class="sight-badge"
+																	data-tone={
+																		st.total > 0 && st.running === st.total
+																			? 'success'
+																			: st.running > 0
+																				? 'warning'
+																				: undefined
+																	}
+																>
+																	{tr('compose.running', { running: st.running, total: st.total })}
+																</span>
 															</td>
 															<td class="font-mono text-text">
 																{st.services.join(', ') || '—'}
@@ -1597,6 +1685,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					{tab === 'settings' && (
 						<SectionCard
 							title={tr('settings.title')}
+							icon={<SlidersIcon />}
 							actions={
 								<div class="flex gap-2">
 									<button
@@ -1753,6 +1842,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<Drawer
 				open={detail != null}
 				title={detail ? tr('detail.title', { name: detail.name }) : ''}
+				badge={
+					detail && (
+						<span class="sight-badge" data-tone={containerStateTone(detail.state)}>
+							{CONTAINER_STATE_KEYS[detail.state.toLowerCase()]
+								? tr(CONTAINER_STATE_KEYS[detail.state.toLowerCase()]!)
+								: detail.state}
+						</span>
+					)
+				}
 				onClose={() => {
 					setDetail(null);
 					setDetailStats(null);

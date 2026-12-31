@@ -27,6 +27,7 @@ import {
 	Toolbar,
 	createAppApi,
 	errorText,
+	formatDateTime,
 	formatNumber,
 	formatRateBps,
 	pushToast,
@@ -135,20 +136,82 @@ function ActivityIcon() {
 
 function LayersIcon() {
 	return (
-		<svg
-			width="16"
-			height="16"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="2"
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			aria-hidden="true"
-		>
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<polygon points="12 2 2 7 12 12 22 7 12 2" />
 			<polyline points="2 17 12 22 22 17" />
 			<polyline points="2 12 12 17 22 12" />
+		</svg>
+	);
+}
+
+function RefreshIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+			<polyline points="21 3 21 8 16 8" />
+		</svg>
+	);
+}
+
+function PlusIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="12" y1="5" x2="12" y2="19" />
+			<line x1="5" y1="12" x2="19" y2="12" />
+		</svg>
+	);
+}
+
+function PlayIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<polygon points="5 3 19 12 5 21 5 3" />
+		</svg>
+	);
+}
+
+function SquareIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<rect x="4" y="4" width="16" height="16" rx="2" />
+		</svg>
+	);
+}
+
+function RssIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M4 11a9 9 0 0 1 9 9" />
+			<path d="M4 4a16 16 0 0 1 16 16" />
+			<circle cx="5" cy="19" r="1" />
+		</svg>
+	);
+}
+
+function RouteIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="6" cy="19" r="3" />
+			<path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
+			<circle cx="18" cy="5" r="3" />
+		</svg>
+	);
+}
+
+function MonitorIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<rect x="2" y="3" width="20" height="14" rx="2" />
+			<line x1="8" y1="21" x2="16" y2="21" />
+			<line x1="12" y1="17" x2="12" y2="21" />
+		</svg>
+	);
+}
+
+function WrenchIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
 		</svg>
 	);
 }
@@ -519,6 +582,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			nodeDraft.sni.trim(),
 	);
 
+	const activeNodeLabel =
+		nodes.find(n => n.id === cfg?.active_node)?.label ??
+		(cfg?.server ? `${cfg.server}:${cfg.server_port}` : '');
+
 	return (
 		<div class="space-y-4">
 			<PageHeader
@@ -538,6 +605,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						disabled={loading}
 						onClick={() => void loadAll()}
 					>
+						<RefreshIcon />
 						{tr('action.refresh')}
 					</button>
 				}
@@ -554,7 +622,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						icon={<GlobeIcon />}
 						title={status.running ? tr('status.running') : tr('status.stopped')}
 						badge={status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')}
-						subtitle={tr('status.rules_count', { count: status.rules_count })}
+						subtitle={`${
+							activeNodeLabel
+								? `${tr('status.active_node', { name: activeNodeLabel })} · `
+								: ''
+						}${tr('status.rules_count', { count: status.rules_count })}`}
 						actions={
 							<div class="flex flex-wrap gap-1.5">
 								{status.running ? (
@@ -564,6 +636,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 										class={BTN_DEFAULT_CLS}
 										onClick={() => void runService('stop')}
 									>
+										<SquareIcon />
 										{tr('action.stop')}
 									</button>
 								) : (
@@ -573,6 +646,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 										class={BTN_PRIMARY_CLS}
 										onClick={() => void runService('start')}
 									>
+										<PlayIcon />
 										{tr('action.start')}
 									</button>
 								)}
@@ -582,6 +656,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 									class={BTN_DEFAULT_CLS}
 									onClick={() => void runService('restart')}
 								>
+									<RefreshIcon />
 									{tr('action.restart')}
 								</button>
 							</div>
@@ -623,6 +698,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{tab === 'nodes' && (
 				<SectionCard
 					title={tr('section.nodes')}
+					icon={<LayersIcon />}
 					actions={
 						<div class="flex flex-wrap gap-2">
 							{nodes.length > 0 && (
@@ -636,6 +712,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								</button>
 							)}
 							<button type="button" class={BTN_PRIMARY_CLS} onClick={openAddNode}>
+								<PlusIcon />
 								{tr('action.add_node')}
 							</button>
 						</div>
@@ -803,6 +880,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{tab === 'subscriptions' && (
 				<SectionCard
 					title={tr('section.subscriptions')}
+					icon={<RssIcon />}
 					actions={
 						<button
 							type="button"
@@ -854,7 +932,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 									class="sight-hp-row flex items-center justify-between gap-3 px-4 py-3"
 								>
 									<div class="min-w-0">
-										<div class="font-semibold text-heading">{s.name}</div>
+										<div class="flex items-center gap-2">
+											<span class="font-semibold text-heading">{s.name}</span>
+											{s.updated_ts > 0 && (
+												<span class="text-[11px] text-muted">
+													{tr('subs.updated_at', { time: formatDateTime(s.updated_ts) })}
+												</span>
+											)}
+										</div>
 										<div class="mt-0.5 truncate font-mono text-[11px] text-muted" title={s.url}>
 											{s.url}
 										</div>
@@ -880,6 +965,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{tab === 'routing' && cfg && (
 				<SectionCard
 					title={tr('section.routing')}
+					icon={<RouteIcon />}
 					actions={
 						<button
 							type="button"
@@ -975,6 +1061,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{tab === 'devices' && cfg && (
 				<SectionCard
 					title={tr('section.devices')}
+					icon={<MonitorIcon />}
 					actions={
 						<button
 							type="button"
@@ -1020,6 +1107,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{tab === 'maintenance' && cfg && (
 				<SectionCard
 					title={tr('section.maintenance')}
+					icon={<WrenchIcon />}
 					actions={
 						<div class="flex flex-wrap gap-2">
 							<button

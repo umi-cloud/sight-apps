@@ -49,19 +49,75 @@ const ADBLOCK_TABS: readonly AdblockTab[] = ['sources', 'settings', 'check'];
 
 function ShieldIcon() {
 	return (
-		<svg
-			width="18"
-			height="18"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="2"
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			aria-hidden="true"
-		>
+		<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
 			<path d="m9 12 2 2 4-4" />
+		</svg>
+	);
+}
+
+function RefreshIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+			<polyline points="21 3 21 8 16 8" />
+		</svg>
+	);
+}
+
+function DownloadIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+			<polyline points="7 10 12 15 17 10" />
+			<line x1="12" y1="15" x2="12" y2="3" />
+		</svg>
+	);
+}
+
+function PowerIcon() {
+	return (
+		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+			<line x1="12" y1="2" x2="12" y2="12" />
+		</svg>
+	);
+}
+
+function ListIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="8" y1="6" x2="21" y2="6" />
+			<line x1="8" y1="12" x2="21" y2="12" />
+			<line x1="8" y1="18" x2="21" y2="18" />
+			<line x1="3" y1="6" x2="3.01" y2="6" />
+			<line x1="3" y1="12" x2="3.01" y2="12" />
+			<line x1="3" y1="18" x2="3.01" y2="18" />
+		</svg>
+	);
+}
+
+function SlidersIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<line x1="4" y1="21" x2="4" y2="14" />
+			<line x1="4" y1="10" x2="4" y2="3" />
+			<line x1="12" y1="21" x2="12" y2="12" />
+			<line x1="12" y1="8" x2="12" y2="3" />
+			<line x1="20" y1="21" x2="20" y2="16" />
+			<line x1="20" y1="12" x2="20" y2="3" />
+			<line x1="1" y1="14" x2="7" y2="14" />
+			<line x1="9" y1="8" x2="15" y2="8" />
+			<line x1="17" y1="16" x2="23" y2="16" />
+		</svg>
+	);
+}
+
+function SearchIcon() {
+	return (
+		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="11" cy="11" r="8" />
+			<line x1="21" y1="21" x2="16.65" y2="16.65" />
 		</svg>
 	);
 }
@@ -119,6 +175,15 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			closeStreamRef.current?.();
 		};
 	}, []);
+
+	// 限时暂停期间每 30 秒自动刷新倒计时，到期后自动恢复显示
+	useEffect(() => {
+		if (!status?.paused) return;
+		const timer = window.setInterval(() => {
+			void loadAll();
+		}, 30_000);
+		return () => window.clearInterval(timer);
+	}, [status?.paused]);
 
 	const handleToggle = async () => {
 		setSaving(true);
@@ -281,6 +346,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						disabled={loading}
 						onClick={() => void loadAll()}
 					>
+						<RefreshIcon />
 						{tr('action.refresh')}
 					</button>
 				}
@@ -322,6 +388,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 									class={BTN_DEFAULT_CLS}
 									onClick={handleUpdateLists}
 								>
+									<DownloadIcon />
 									{tr('action.update_lists')}
 								</button>
 								{status.enabled &&
@@ -368,6 +435,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 									class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
 									onClick={() => void handleToggle()}
 								>
+									<PowerIcon />
 									{status.enabled ? tr('action.disable') : tr('action.enable')}
 								</button>
 							</div>
@@ -414,159 +482,184 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				onChange={next => setTab(next as AdblockTab)}
 			/>
 
-			{tab === 'sources' && cfg && (
-				<SectionCard
-					title={tr('section.sources')}
-					actions={
-						<button
-							type="button"
-							disabled={saving}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => void handleApply()}
-						>
-							{tr('action.apply')}
-						</button>
+			{tab === 'sources' && cfg && (() => {
+				const { presets, customList } = splitSources(cfg.sources);
+				const enabledCount = presets.length + customList.length;
+				const togglePreset = (src: PresetSource) => {
+					const next = presets.includes(src)
+						? presets.filter(p => p !== src)
+						: [...presets, src];
+					setCfg({ ...cfg, sources: joinSources(next, customList) });
+				};
+				const addCustomSource = () => {
+					const url = newSourceUrl.trim();
+					if (!isValidSourceUrl(url)) {
+						setError(new Error(tr('error.invalid_source_url')));
+						return;
 					}
-				>
-					{(() => {
-						const { presets, customList } = splitSources(cfg.sources);
-						const togglePreset = (src: PresetSource) => {
-							const next = presets.includes(src)
-								? presets.filter(p => p !== src)
-								: [...presets, src];
-							setCfg({ ...cfg, sources: joinSources(next, customList) });
-						};
-						const addCustomSource = () => {
-							const url = newSourceUrl.trim();
-							if (!isValidSourceUrl(url)) {
-								setError(new Error(tr('error.invalid_source_url')));
-								return;
-							}
-							const name = newSourceName.replace(/[,|]/g, ' ').trim();
-							if (!customList.some(item => item.url === url)) {
-								setCfg({
-									...cfg,
-									sources: joinSources(presets, [...customList, { name, url }]),
-								});
-							}
-							setNewSourceName('');
-							setNewSourceUrl('');
-							setError(null);
-						};
-						const removeCustomSource = (url: string) => {
-							setCfg({
-								...cfg,
-								sources: joinSources(
-									presets,
-									customList.filter(item => item.url !== url),
-								),
-							});
-						};
-						return (
-							<div class="space-y-4">
-								<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle">
-									{PRESET_SOURCES.map(src => {
-										const meta = PRESET_SOURCE_META[src];
-										const enabled = presets.includes(src);
-										return (
-											<div
-												key={src}
-												class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
-											>
-												<div class="min-w-0">
-													<div class="font-semibold text-heading">{meta.name}</div>
-													<div
-														class="mt-0.5 truncate font-mono text-[11px] text-muted"
-														title={meta.url}
-													>
-														{meta.url}
-													</div>
-												</div>
-												<Switch
-													checked={enabled}
-													onChange={() => togglePreset(src)}
-													ariaLabel={meta.name}
-												/>
-											</div>
-										);
-									})}
-									{customList.map(item => (
+					const name = newSourceName.replace(/[,|]/g, ' ').trim();
+					if (!customList.some(item => item.url === url)) {
+						setCfg({
+							...cfg,
+							sources: joinSources(presets, [...customList, { name, url }]),
+						});
+					}
+					setNewSourceName('');
+					setNewSourceUrl('');
+					setError(null);
+				};
+				const removeCustomSource = (url: string) => {
+					setCfg({
+						...cfg,
+						sources: joinSources(
+							presets,
+							customList.filter(item => item.url !== url),
+						),
+					});
+				};
+				return (
+					<SectionCard
+						title={tr('section.sources')}
+						icon={<ListIcon />}
+						actions={
+							<div class="flex items-center gap-2">
+								<span
+									class="sight-badge"
+									data-tone={enabledCount > 0 ? 'info' : 'warning'}
+								>
+									{tr('sources.enabled_count', { count: enabledCount })}
+								</span>
+								<button
+									type="button"
+									disabled={saving}
+									class={BTN_PRIMARY_CLS}
+									onClick={() => void handleApply()}
+								>
+									{tr('action.apply')}
+								</button>
+							</div>
+						}
+					>
+						<div class="space-y-4">
+							{enabledCount === 0 && (
+								<Callout tone="warning">{tr('sources.none_warning')}</Callout>
+							)}
+							<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle">
+								{PRESET_SOURCES.map(src => {
+									const meta = PRESET_SOURCE_META[src];
+									const enabled = presets.includes(src);
+									return (
 										<div
-											key={item.url}
+											key={src}
 											class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
 										>
 											<div class="min-w-0">
-												{item.name ? (
-													<>
-														<div class="font-semibold text-heading">{item.name}</div>
-														<div
-															class="mt-0.5 truncate font-mono text-[11px] text-muted"
-															title={item.url}
-														>
-															{item.url}
-														</div>
-													</>
-												) : (
-													<div class="truncate font-mono text-heading" title={item.url}>
+												<div class="flex items-center gap-2">
+													<span class="font-semibold text-heading">{meta.name}</span>
+													<span class="sight-badge">{tr('sources.preset')}</span>
+												</div>
+												<div
+													class="mt-0.5 truncate font-mono text-[11px] text-muted"
+													title={meta.url}
+												>
+													{meta.url}
+												</div>
+											</div>
+											<Switch
+												checked={enabled}
+												onChange={() => togglePreset(src)}
+												ariaLabel={meta.name}
+											/>
+										</div>
+									);
+								})}
+								{customList.map(item => (
+									<div
+										key={item.url}
+										class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
+									>
+										<div class="min-w-0">
+											{item.name ? (
+												<>
+													<div class="flex items-center gap-2">
+														<span class="font-semibold text-heading">{item.name}</span>
+														<span class="sight-badge" data-tone="info">
+															{tr('sources.custom')}
+														</span>
+													</div>
+													<div
+														class="mt-0.5 truncate font-mono text-[11px] text-muted"
+														title={item.url}
+													>
 														{item.url}
 													</div>
-												)}
-											</div>
-											<button
-												type="button"
-												class={BTN_DANGER_GHOST_CLS}
-												onClick={() => removeCustomSource(item.url)}
-											>
-												{tr('action.delete')}
-											</button>
+												</>
+											) : (
+												<div class="flex items-center gap-2">
+													<span class="truncate font-mono text-heading" title={item.url}>
+														{item.url}
+													</span>
+													<span class="sight-badge" data-tone="info">
+														{tr('sources.custom')}
+													</span>
+												</div>
+											)}
 										</div>
-									))}
-								</div>
-								<div class="flex flex-wrap items-center gap-2">
-									<input
-										type="text"
-										class={`${INPUT_CLS} w-full sm:w-44`}
-										value={newSourceName}
-										placeholder={tr('field.custom_source_name_placeholder')}
-										onInput={e => setNewSourceName((e.target as HTMLInputElement).value)}
-										onKeyDown={e => {
-											if (e.key === 'Enter') {
-												e.preventDefault();
-												if (newSourceUrl.trim() !== '') addCustomSource();
-											}
-										}}
-									/>
-									<input
-										type="url"
-										class={`${INPUT_CLS} min-w-60 flex-1`}
-										value={newSourceUrl}
-										placeholder={tr('field.custom_source_placeholder')}
-										onInput={e => setNewSourceUrl((e.target as HTMLInputElement).value)}
-										onKeyDown={e => {
-											if (e.key === 'Enter') {
-												e.preventDefault();
-												addCustomSource();
-											}
-										}}
-									/>
-									<button
-										type="button"
-										disabled={newSourceUrl.trim() === ''}
-										class={BTN_DEFAULT_CLS}
-										onClick={addCustomSource}
-									>
-										{tr('action.add_source')}
-									</button>
-								</div>
+										<button
+											type="button"
+											class={BTN_DANGER_GHOST_CLS}
+											onClick={() => removeCustomSource(item.url)}
+										>
+											{tr('action.delete')}
+										</button>
+									</div>
+								))}
 							</div>
-						);
-					})()}
-				</SectionCard>
-			)}
+							<div class="flex flex-wrap items-center gap-2">
+								<input
+									type="text"
+									class={`${INPUT_CLS} w-full sm:w-44`}
+									value={newSourceName}
+									placeholder={tr('field.custom_source_name_placeholder')}
+									onInput={e => setNewSourceName((e.target as HTMLInputElement).value)}
+									onKeyDown={e => {
+										if (e.key === 'Enter') {
+											e.preventDefault();
+											if (newSourceUrl.trim() !== '') addCustomSource();
+										}
+									}}
+								/>
+								<input
+									type="url"
+									class={`${INPUT_CLS} min-w-60 flex-1`}
+									value={newSourceUrl}
+									placeholder={tr('field.custom_source_placeholder')}
+									onInput={e => setNewSourceUrl((e.target as HTMLInputElement).value)}
+									onKeyDown={e => {
+										if (e.key === 'Enter') {
+											e.preventDefault();
+											addCustomSource();
+										}
+									}}
+								/>
+								<button
+									type="button"
+									disabled={newSourceUrl.trim() === ''}
+									class={BTN_DEFAULT_CLS}
+									onClick={addCustomSource}
+								>
+									{tr('action.add_source')}
+								</button>
+							</div>
+						</div>
+					</SectionCard>
+				);
+			})()}
 
 			{tab === 'settings' && cfg && (
 				<SectionCard
 					title={tr('section.config')}
+					icon={<SlidersIcon />}
 					actions={
 						<button
 							type="button"
@@ -664,7 +757,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			)}
 
 			{tab === 'check' && (
-				<SectionCard title={tr('section.check')}>
+				<SectionCard title={tr('section.check')} icon={<SearchIcon />}>
 					<div class="space-y-3">
 						<div class="flex flex-wrap items-center gap-2">
 							<input
