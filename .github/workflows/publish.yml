@@ -70,7 +70,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: out
           keep_files: true
-          commit_message: chore: 发布 Sight 应用源
+          commit_message: "chore: 发布 Sight 应用源"
 
       - name: 同步到自建源 repo.chinac.net（可选）
         env:
