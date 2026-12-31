@@ -12,7 +12,6 @@ SIGHT_APP_ID:=homeproxy
 SIGHT_APP_TITLE:=HomeProxy (sing-box) for Sight
 SIGHT_APP_ARCH:=all
 SIGHT_APP_DEPENDS:=+sing-box +firewall4 +kmod-nft-tproxy
-SIGHT_APP_CONFLICTS:=luci-app-homeproxy
 SIGHT_APP_LICENSE:=GPL-2.0-only
 
 define Package/sight-homeproxy/description

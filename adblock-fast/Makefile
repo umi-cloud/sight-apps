@@ -12,7 +12,6 @@ SIGHT_APP_ID:=adblock-fast
 SIGHT_APP_TITLE:=Adblock-Fast for Sight
 SIGHT_APP_ARCH:=all
 SIGHT_APP_DEPENDS:=+dnsmasq-full
-SIGHT_APP_CONFLICTS:=luci-app-adblock-fast
 SIGHT_APP_LICENSE:=GPL-2.0-only
 
 define Package/sight-adblock-fast/description

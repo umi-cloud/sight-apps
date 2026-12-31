@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存，无 rpcd/LuCI 依赖）。
+# Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存）。
 # 支持多协议直出 sing-box JSON 与 nftables 规则、配置校验、运行诊断与 NDJSON 流更新。
 set -eu
 

@@ -8,7 +8,6 @@
 #   SIGHT_APP_ARCH        包架构，默认 all（形态 1 编排类）；形态 2 微应用设为空以按目标架构编译
 #   SIGHT_APP_DEPENDS     附加依赖；+sight 会自动附加
 #   SIGHT_APP_MIN_SIGHT   所需最低 sight 宿主版本，默认 0.4.0
-#   SIGHT_APP_CONFLICTS   互斥包（如对应的 luci-app-*）
 #   SIGHT_APP_LICENSE     许可证，默认 GPL-2.0-only
 #   SIGHT_APP_BINARY      可选，形态 2 预编译或构建出的微应用可执行路径（装到 /usr/libexec/sight/$(SIGHT_APP_ID)）
 #
@@ -34,7 +33,6 @@ define Package/$(PKG_NAME)
   $(if $(SIGHT_APP_ARCH),PKGARCH:=$(SIGHT_APP_ARCH))
   EXTRA_DEPENDS:=sight (>=$(SIGHT_APP_MIN_SIGHT))
   DEPENDS:=+sight $(SIGHT_APP_DEPENDS)
-  CONFLICTS:=$(SIGHT_APP_CONFLICTS)
 endef
 
 ifndef Package/$(PKG_NAME)/description

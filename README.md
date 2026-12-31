@@ -1,6 +1,6 @@
 # Sight Apps
 
-Sight v1.0.0 官方外部应用仓库，遵循 Sight 宿主应用体系规范（原生 `importmap` 共享 `@sight/sdk` + 后端两形态运行时，零旧版 LuCI / `rpcd` / Svelte 兼容）。
+Sight v1.0.0 官方外部应用仓库，遵循 Sight 宿主应用体系规范（原生 `importmap` 共享 `@sight/sdk` 与后端两形态运行时）。
 
 ## 命名与安装路径约定
 
