@@ -5,7 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { joinSources, parseCustomDomains, splitSources, validateCustomDomains } from '../src/logic';
+import {
+	isValidSourceUrl,
+	joinSources,
+	parseCustomDomains,
+	splitSources,
+	validateCustomDomains,
+} from '../src/logic';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,10 +35,12 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		expect(validateCustomDomains('invalid domain!')).toBe('error.invalid_domain');
 		const parsed = splitSources('anti-ad, https://example.com/list.txt, oisd-small');
 		expect(parsed.presets).toEqual(['anti-ad', 'oisd-small']);
-		expect(parsed.custom).toBe('https://example.com/list.txt');
-		expect(joinSources(['anti-ad'], 'https://example.com/list.txt')).toBe(
+		expect(parsed.customList).toEqual(['https://example.com/list.txt']);
+		expect(joinSources(['anti-ad'], ['https://example.com/list.txt'])).toBe(
 			'anti-ad,https://example.com/list.txt',
 		);
+		expect(isValidSourceUrl('https://example.com/ad.txt')).toBe(true);
+		expect(isValidSourceUrl('ftp://invalid')).toBe(false);
 	});
 
 	it('supports standalone dnsmasq mode and auto-switches to sing-box ruleset when HomeProxy is enabled', () => {

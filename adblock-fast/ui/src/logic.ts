@@ -27,32 +27,43 @@ export interface AdblockStatus {
 export const PRESET_SOURCES = ['anti-ad', 'oisd-small', 'adguard-dns'] as const;
 export type PresetSource = (typeof PRESET_SOURCES)[number];
 
+export const PRESET_SOURCE_META: Record<PresetSource, { name: string; url: string }> = {
+	'anti-ad': { name: 'anti-AD (CN)', url: 'https://anti-ad.net/domains.txt' },
+	'oisd-small': { name: 'OISD Small', url: 'https://small.oisd.nl/domainswild2' },
+	'adguard-dns': {
+		name: 'AdGuard DNS Filter',
+		url: 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
+	},
+};
+
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-export function splitSources(raw: string): { presets: PresetSource[]; custom: string } {
+export function splitSources(raw: string): { presets: PresetSource[]; customList: string[] } {
 	const items = raw
 		.split(',')
 		.map(s => s.trim())
 		.filter(Boolean);
 	const presetSet = new Set<string>(PRESET_SOURCES);
 	const presets: PresetSource[] = [];
-	const custom: string[] = [];
+	const customList: string[] = [];
 	for (const item of items) {
 		if (presetSet.has(item)) {
 			if (!presets.includes(item as PresetSource)) presets.push(item as PresetSource);
-		} else {
-			custom.push(item);
+		} else if (!customList.includes(item)) {
+			customList.push(item);
 		}
 	}
-	return { presets, custom: custom.join(', ') };
+	return { presets, customList };
 }
 
-export function joinSources(presets: readonly PresetSource[], custom: string): string {
-	const extras = custom
-		.split(',')
-		.map(s => s.trim())
-		.filter(Boolean);
+export function joinSources(presets: readonly PresetSource[], customList: readonly string[]): string {
+	const extras = customList.map(s => s.trim()).filter(Boolean);
 	return [...presets, ...extras].join(',');
+}
+
+export function isValidSourceUrl(raw: string): boolean {
+	const trimmed = raw.trim();
+	return /^https?:\/\/[^\s,]+$/i.test(trimmed);
 }
 
 export function parseCustomDomains(raw: string): string[] {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	ErrorBanner,
@@ -14,7 +15,9 @@ import {
 } from '@sight/sdk';
 import {
 	PRESET_SOURCES,
+	PRESET_SOURCE_META,
 	interpolate,
+	isValidSourceUrl,
 	joinSources,
 	splitSources,
 	validateCustomDomains,
@@ -41,6 +44,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [updating, setUpdating] = useState(false);
 	const [percent, setPercent] = useState(0);
 	const [logs, setLogs] = useState<string[]>([]);
+	const [newSourceUrl, setNewSourceUrl] = useState('');
 	const [checkInput, setCheckInput] = useState('');
 	const [checkResult, setCheckResult] = useState<{
 		domain: string;
@@ -352,6 +356,118 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 
 			{cfg && (
 				<SectionCard
+					title={tr('section.sources')}
+					actions={
+						<button
+							type="button"
+							disabled={saving}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleApply()}
+						>
+							{tr('action.apply')}
+						</button>
+					}
+				>
+					{(() => {
+						const { presets, customList } = splitSources(cfg.sources);
+						const togglePreset = (src: PresetSource) => {
+							const next = presets.includes(src)
+								? presets.filter(p => p !== src)
+								: [...presets, src];
+							setCfg({ ...cfg, sources: joinSources(next, customList) });
+						};
+						const addCustomSource = () => {
+							const url = newSourceUrl.trim();
+							if (!isValidSourceUrl(url)) {
+								setError(new Error(tr('error.invalid_source_url')));
+								return;
+							}
+							if (!customList.includes(url)) {
+								setCfg({ ...cfg, sources: joinSources(presets, [...customList, url]) });
+							}
+							setNewSourceUrl('');
+							setError(null);
+						};
+						const removeCustomSource = (url: string) => {
+							setCfg({
+								...cfg,
+								sources: joinSources(
+									presets,
+									customList.filter(u => u !== url),
+								),
+							});
+						};
+						return (
+							<div class="space-y-3">
+								<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle">
+									{PRESET_SOURCES.map(src => {
+										const meta = PRESET_SOURCE_META[src];
+										return (
+											<label
+												key={src}
+												class="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+											>
+												<div class="flex min-w-0 items-center gap-2.5">
+													<input
+														type="checkbox"
+														checked={presets.includes(src)}
+														onChange={() => togglePreset(src)}
+													/>
+													<div class="min-w-0">
+														<div class="font-semibold text-heading">{meta.name}</div>
+														<div class="truncate font-mono text-[11px] text-muted">{meta.url}</div>
+													</div>
+												</div>
+											</label>
+										);
+									})}
+									{customList.map(url => (
+										<div
+											key={url}
+											class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+										>
+											<span class="min-w-0 truncate font-mono text-heading">{url}</span>
+											<button
+												type="button"
+												class={BTN_DANGER_GHOST_CLS}
+												onClick={() => removeCustomSource(url)}
+											>
+												{tr('action.delete')}
+											</button>
+										</div>
+									))}
+								</div>
+								<div class="flex flex-wrap gap-2">
+									<input
+										type="url"
+										class={`${INPUT_CLS} min-w-64 flex-1`}
+										value={newSourceUrl}
+										placeholder={tr('field.custom_source_placeholder')}
+										onInput={e => setNewSourceUrl((e.target as HTMLInputElement).value)}
+										onKeyDown={e => {
+											if (e.key === 'Enter') {
+												e.preventDefault();
+												addCustomSource();
+											}
+										}}
+									/>
+									<button
+										type="button"
+										disabled={newSourceUrl.trim() === ''}
+										class={BTN_DEFAULT_CLS}
+										onClick={addCustomSource}
+									>
+										{tr('action.add_source')}
+									</button>
+								</div>
+							</div>
+						);
+					})()}
+				</SectionCard>
+			)}
+
+			{cfg && (
+				<SectionCard
 					title={tr('section.config')}
 					actions={
 						<button
@@ -380,48 +496,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								<option value="dnsmasq">{tr('mode.dnsmasq')}</option>
 								<option value="singbox_ruleset">{tr('mode.singbox_ruleset')}</option>
 							</select>
-						</FormField>
-
-						<FormField label={tr('field.sources')}>
-							<div class="flex flex-wrap gap-3 pt-1.5">
-								{(() => {
-									const { presets, custom } = splitSources(cfg.sources);
-									const togglePreset = (src: PresetSource) => {
-										const next = presets.includes(src)
-											? presets.filter(p => p !== src)
-											: [...presets, src];
-										setCfg({ ...cfg, sources: joinSources(next, custom) });
-									};
-									return PRESET_SOURCES.map(src => (
-										<label
-											key={src}
-											class="flex cursor-pointer items-center gap-1.5 text-xs text-heading"
-										>
-											<input
-												type="checkbox"
-												checked={presets.includes(src)}
-												onChange={() => togglePreset(src)}
-											/>
-											<span class="font-mono">{src}</span>
-										</label>
-									));
-								})()}
-							</div>
-						</FormField>
-
-						<FormField label={tr('field.custom_sources')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={splitSources(cfg.sources).custom}
-								onInput={e => {
-									const { presets } = splitSources(cfg.sources);
-									setCfg({
-										...cfg,
-										sources: joinSources(presets, (e.target as HTMLInputElement).value),
-									});
-								}}
-							/>
 						</FormField>
 
 						<FormField label={tr('field.blocked_custom')}>
