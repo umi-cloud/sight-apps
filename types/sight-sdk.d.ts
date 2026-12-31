@@ -75,6 +75,23 @@ declare module '@sight/sdk' {
 		children: ComponentChildren;
 	}): preact.JSX.Element;
 
+	export interface TabItem {
+		id: string;
+		label: string;
+		count?: number;
+	}
+
+	export function Tabs(props: {
+		items: readonly TabItem[];
+		active: string;
+		onChange: (id: string) => void;
+	}): preact.JSX.Element;
+
+	export function useQueryTab<T extends string>(
+		validTabs: readonly T[],
+		defaultTab: T,
+	): [T, (next: T) => void];
+
 	export function ConfirmModal(props: {
 		open: boolean;
 		title: string;

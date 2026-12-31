@@ -11,8 +11,10 @@ import {
 	PageHeader,
 	SectionCard,
 	TEXTAREA_CLS,
+	Tabs,
 	createAppApi,
 	formatBytes,
+	useQueryTab,
 	type AppMountProps,
 } from '@sight/sdk';
 import {
@@ -36,12 +38,13 @@ import {
 } from './logic';
 
 const api = createAppApi('docker');
+const DOCKER_TABS: readonly DockerTab[] = ['containers', 'images', 'networks', 'compose'];
 
 export default function DockerAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
 		interpolate(dict, key, params);
 
-	const [tab, setTab] = useState<DockerTab>('containers');
+	const [tab, setTab] = useQueryTab<DockerTab>(DOCKER_TABS, 'containers');
 	const [status, setStatus] = useState<DockerStatus | null>(null);
 	const [containers, setContainers] = useState<DockerContainer[]>([]);
 	const [images, setImages] = useState<DockerImage[]>([]);
@@ -458,29 +461,20 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						</div>
 					</div>
 
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="sight-docker-tabs">
-							{(
-								[
-									['containers', 'tab.containers'],
-									['images', 'tab.images'],
-									['networks', 'tab.networks'],
-									['compose', 'tab.compose'],
-								] as const
-							).map(([key, labelKey]) => (
-								<button
-									key={key}
-									type="button"
-									class={tab === key ? BTN_PRIMARY_CLS : BTN_DEFAULT_CLS}
-									onClick={() => setTab(key)}
-								>
-									{tr(labelKey)}
-								</button>
-							))}
-						</div>
-						<span class="text-xs text-muted">
+					<div class="space-y-2">
+						<Tabs
+							items={[
+								{ id: 'containers', label: tr('tab.containers') },
+								{ id: 'images', label: tr('tab.images') },
+								{ id: 'networks', label: tr('tab.networks') },
+								{ id: 'compose', label: tr('tab.compose') },
+							]}
+							active={tab}
+							onChange={next => setTab(next as DockerTab)}
+						/>
+						<div class="text-right text-xs text-muted">
 							{tr('daemon.running', { version: status.version ?? '-' })}
-						</span>
+						</div>
 					</div>
 
 					{tab === 'containers' && (

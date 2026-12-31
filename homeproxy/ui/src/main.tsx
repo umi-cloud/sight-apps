@@ -9,8 +9,10 @@ import {
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	Tabs,
 	createAppApi,
 	formatRateBps,
+	useQueryTab,
 	type AppMountProps,
 } from '@sight/sdk';
 import {
@@ -31,6 +33,13 @@ import {
 } from './logic';
 
 const api = createAppApi('homeproxy');
+const HP_TABS: readonly HomeProxyTab[] = [
+	'nodes',
+	'subscriptions',
+	'routing',
+	'devices',
+	'maintenance',
+];
 
 const EMPTY_DRAFT: Omit<HomeProxyNode, 'id'> = {
 	label: '',
@@ -46,7 +55,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
 		interpolate(dict, key, params);
 
-	const [tab, setTab] = useState<HomeProxyTab>('nodes');
+	const [tab, setTab] = useQueryTab<HomeProxyTab>(HP_TABS, 'nodes');
 	const [status, setStatus] = useState<HomeProxyStatus | null>(null);
 	const [cfg, setCfg] = useState<HomeProxyConfig | null>(null);
 	const [nodes, setNodes] = useState<HomeProxyNode[]>([]);
@@ -355,26 +364,17 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				</SectionCard>
 			)}
 
-			<div class="flex flex-wrap gap-2">
-				{(
-					[
-						['nodes', 'tab.nodes'],
-						['subscriptions', 'tab.subscriptions'],
-						['routing', 'tab.routing'],
-						['devices', 'tab.devices'],
-						['maintenance', 'tab.maintenance'],
-					] as const
-				).map(([key, labelKey]) => (
-					<button
-						key={key}
-						type="button"
-						class={tab === key ? BTN_PRIMARY_CLS : BTN_DEFAULT_CLS}
-						onClick={() => setTab(key)}
-					>
-						{tr(labelKey)}
-					</button>
-				))}
-			</div>
+			<Tabs
+				items={[
+					{ id: 'nodes', label: tr('tab.nodes') },
+					{ id: 'subscriptions', label: tr('tab.subscriptions') },
+					{ id: 'routing', label: tr('tab.routing') },
+					{ id: 'devices', label: tr('tab.devices') },
+					{ id: 'maintenance', label: tr('tab.maintenance') },
+				]}
+				active={tab}
+				onChange={next => setTab(next as HomeProxyTab)}
+			/>
 
 			{tab === 'nodes' && (
 				<div class="space-y-4">
