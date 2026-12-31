@@ -1,0 +1,99 @@
+export interface DockerStatus {
+	running: boolean;
+	reason?: string;
+	version?: string;
+	storage_driver?: string;
+	docker_root?: string;
+	containers_total: number;
+	containers_running: number;
+	images_total: number;
+	networks_total: number;
+	compose_total: number;
+}
+
+export interface DockerContainer {
+	id: string;
+	short_id: string;
+	name: string;
+	image: string;
+	state: string;
+	status: string;
+	created_ts: number;
+	ports: string[];
+	compose_project?: string;
+	compose_service?: string;
+}
+
+export interface DockerImage {
+	id: string;
+	short_id: string;
+	repo_tags: string[];
+	size_bytes: number;
+	created_ts: number;
+}
+
+export interface DockerNetwork {
+	id: string;
+	short_id: string;
+	name: string;
+	driver: string;
+	scope: string;
+	internal: boolean;
+	containers_count: number;
+}
+
+export interface DockerComposeStack {
+	project: string;
+	working_dir?: string;
+	total: number;
+	running: number;
+	services: string[];
+}
+
+export type DockerTab = 'containers' | 'images' | 'networks' | 'compose';
+export type ContainerAction = 'start' | 'stop' | 'restart';
+
+export function buildAppWsUrl(
+	protocol: string,
+	host: string,
+	subPath: string,
+): string {
+	const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
+	const clean = subPath.startsWith('/') ? subPath : `/${subPath}`;
+	return `${wsProto}//${host}/api/v1/apps/docker${clean}`;
+}
+
+export function isRunningState(state: string): boolean {
+	return state.toLowerCase() === 'running';
+}
+
+export function primaryImageTag(img: DockerImage): string {
+	return img.repo_tags[0] ?? `<none> (${img.short_id})`;
+}
+
+export function filterContainers(
+	list: readonly DockerContainer[],
+	query: string,
+): DockerContainer[] {
+	const q = query.trim().toLowerCase();
+	if (!q) return [...list];
+	return list.filter(
+		c =>
+			c.name.toLowerCase().includes(q) ||
+			c.image.toLowerCase().includes(q) ||
+			c.short_id.toLowerCase().includes(q) ||
+			(c.compose_project?.toLowerCase().includes(q) ?? false),
+	);
+}
+
+export function interpolate(
+	dict: Record<string, string>,
+	key: string,
+	params?: Record<string, string | number>,
+): string {
+	const tpl = dict[key] ?? key;
+	if (!params) return tpl;
+	return tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k: string) =>
+		params[k] !== undefined ? String(params[k]) : `{${k}}`,
+	);
+}

@@ -1,0 +1,37 @@
+{
+  "id": "homeproxy",
+  "version": "2.0.0",
+  "sdk": 1,
+  "minSdkMinor": 0,
+  "nav": {
+    "group": "apps",
+    "path": "/homeproxy",
+    "icon": "globe",
+    "title": {
+      "en": "HomeProxy",
+      "zh-CN": "HomeProxy"
+    }
+  },
+  "frontend": {
+    "entry": "page.js",
+    "css": "page.css",
+    "locales": {
+      "en": "en.json",
+      "zh-CN": "zh-CN.json"
+    }
+  },
+  "backend": {
+    "mode": "exec",
+    "actions": {
+      "status": ["/usr/libexec/sight-app-homeproxy", "status"],
+      "get_config": ["/usr/libexec/sight-app-homeproxy", "get-config"],
+      "save_config": ["/usr/libexec/sight-app-homeproxy", "save-config"],
+      "apply": ["/usr/libexec/sight-app-homeproxy", "apply"],
+      "service": ["/usr/libexec/sight-app-homeproxy", "service"],
+      "update_rules": ["/usr/libexec/sight-app-homeproxy", "update-rules"],
+      "update_singbox": ["/usr/libexec/sight-app-homeproxy", "update-singbox"]
+    },
+    "streamActions": ["update_rules", "update_singbox"],
+    "services": ["homeproxy"]
+  }
+}

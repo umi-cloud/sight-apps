@@ -1,0 +1,46 @@
+name: sight-apps
+
+x-rust: &rust
+  image: sight-rust-builder:arm64
+  working_dir: /app/sight-app-docker/backend
+  volumes:
+    - .:/app
+    - cargo-home:/cache/cargo
+    - cargo-target:/cache/target
+
+services:
+  docker-rust-test:
+    <<: *rust
+    network_mode: none
+    command:
+      - sh
+      - -ec
+      - |
+        cargo fmt --check
+        cargo clippy --offline --all-targets -- -D warnings
+        cargo test --offline
+
+  docker-rust-build-arm64:
+    <<: *rust
+    network_mode: none
+    command:
+      - sh
+      - -ec
+      - |
+        cargo build --offline --release --target aarch64-unknown-linux-musl
+        mkdir -p /app/sight-app-docker/dist/aarch64-unknown-linux-musl
+        cp /cache/target/aarch64-unknown-linux-musl/release/sight-app-docker /app/sight-app-docker/dist/aarch64-unknown-linux-musl/sight-app-docker
+        readelf -h /app/sight-app-docker/dist/aarch64-unknown-linux-musl/sight-app-docker | grep -q 'AArch64'
+        if readelf -l /app/sight-app-docker/dist/aarch64-unknown-linux-musl/sight-app-docker | grep -q 'PT_INTERP'; then
+          echo "ERROR: sight-app-docker is dynamically linked" >&2
+          exit 1
+        fi
+        ls -lh /app/sight-app-docker/dist/aarch64-unknown-linux-musl/sight-app-docker
+        xz -9 -c /app/sight-app-docker/dist/aarch64-unknown-linux-musl/sight-app-docker | wc -c | awk '{printf "xz -9 size: %d bytes (%.2f KiB)\n", $1, $1/1024}'
+
+volumes:
+  cargo-home:
+    external: true
+    name: sight-v2-cargo-home
+  cargo-target:
+    name: sight-apps-cargo-target

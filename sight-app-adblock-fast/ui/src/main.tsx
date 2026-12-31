@@ -1,0 +1,299 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+	BTN_DEFAULT_CLS,
+	BTN_PRIMARY_CLS,
+	ErrorBanner,
+	FormField,
+	INPUT_CLS,
+	PageHeader,
+	SectionCard,
+	createAppApi,
+	formatNumber,
+	type AppMountProps,
+} from '@sight/sdk';
+import {
+	interpolate,
+	validateCustomDomains,
+	type AdblockConfig,
+	type AdblockMode,
+	type AdblockStatus,
+} from './logic';
+
+const api = createAppApi('adblock-fast');
+
+export default function AdblockFastAppPage({ dict }: AppMountProps) {
+	const tr = (key: string, params?: Record<string, string | number>) =>
+		interpolate(dict, key, params);
+
+	const [status, setStatus] = useState<AdblockStatus | null>(null);
+	const [cfg, setCfg] = useState<AdblockConfig | null>(null);
+	const [loading, setLoading] = useState(true);
+	const [saving, setSaving] = useState(false);
+	const [notice, setNotice] = useState<string | null>(null);
+	const [error, setError] = useState<unknown>(null);
+
+	const [updating, setUpdating] = useState(false);
+	const [percent, setPercent] = useState(0);
+	const [logs, setLogs] = useState<string[]>([]);
+	const closeStreamRef = useRef<(() => void) | null>(null);
+
+	const loadAll = async () => {
+		setLoading(true);
+		setError(null);
+		try {
+			const [st, c] = await Promise.all([
+				api.action<AdblockStatus>('status'),
+				api.action<AdblockConfig>('config'),
+			]);
+			setStatus(st);
+			setCfg(c);
+		} catch (err) {
+			setError(err);
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	useEffect(() => {
+		void loadAll();
+		return () => {
+			closeStreamRef.current?.();
+		};
+	}, []);
+
+	const handleToggle = async () => {
+		setSaving(true);
+		setError(null);
+		try {
+			await api.action('toggle');
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleApply = async () => {
+		if (!cfg) return;
+		const badBlocked = validateCustomDomains(cfg.blocked_custom);
+		const badAllowed = validateCustomDomains(cfg.allowed_custom);
+		if (badBlocked || badAllowed) {
+			setError(new Error(tr(badBlocked ?? badAllowed!)));
+			return;
+		}
+		setSaving(true);
+		setError(null);
+		setNotice(null);
+		try {
+			await api.action('apply', cfg);
+			setNotice(tr('status.applied'));
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleUpdateLists = () => {
+		closeStreamRef.current?.();
+		setUpdating(true);
+		setPercent(0);
+		setLogs([]);
+		const handle = api.streamAction('update_lists', {
+			onFrame(frame) {
+				if (frame.type === 'progress') {
+					const pct = typeof frame.percent === 'number' ? frame.percent : 0;
+					setPercent(pct);
+					if (typeof frame.message === 'string') {
+						setLogs(prev => [...prev, `[${pct}%] ${frame.message}`]);
+					}
+				} else if (frame.type === 'log' && typeof frame.line === 'string') {
+					setLogs(prev => [...prev, frame.line as string]);
+				} else if (frame.type === 'done') {
+					setPercent(100);
+					setUpdating(false);
+					setLogs(prev => [...prev, tr('stream.done')]);
+					void loadAll();
+				} else if (frame.type === 'error' && typeof frame.message === 'string') {
+					setUpdating(false);
+					setLogs(prev => [...prev, `[error] ${frame.message}`]);
+				}
+			},
+			onClose() {
+				setUpdating(false);
+			},
+			onError(msg) {
+				setUpdating(false);
+				setLogs(prev => [...prev, `[error] ${msg}`]);
+			},
+		});
+		closeStreamRef.current = handle.close;
+	};
+
+	return (
+		<div class="space-y-4">
+			<PageHeader
+				title={tr('title')}
+				actions={
+					<button
+						type="button"
+						class={BTN_DEFAULT_CLS}
+						disabled={loading}
+						onClick={() => void loadAll()}
+					>
+						{tr('action.refresh')}
+					</button>
+				}
+			/>
+
+			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
+			{notice && (
+				<div class="sight-card border-[var(--status-success-text)] p-3 text-xs text-heading">
+					{notice}
+				</div>
+			)}
+
+			{status && (
+				<SectionCard
+					title={tr('section.status')}
+					actions={
+						<button
+							type="button"
+							disabled={saving}
+							class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
+							onClick={() => void handleToggle()}
+						>
+							{status.enabled ? tr('action.disable') : tr('action.enable')}
+						</button>
+					}
+				>
+					<div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+						<div>
+							<div class="text-muted">{tr('section.status')}</div>
+							<div class="mt-1 text-base font-bold text-heading">
+								{status.enabled ? tr('status.on') : tr('status.off')}
+							</div>
+						</div>
+						<div>
+							<div class="text-muted">{tr('status.effective_mode')}</div>
+							<div class="mt-1 font-semibold text-heading">
+								{status.effective_mode === 'singbox_ruleset'
+									? tr('mode.singbox_ruleset')
+									: tr('mode.dnsmasq')}
+							</div>
+							<div class="text-muted">
+								{status.homeproxy_active
+									? tr('status.homeproxy_detected')
+									: tr('status.homeproxy_idle')}
+							</div>
+						</div>
+						<div>
+							<div class="text-muted">{tr('status.domains')}</div>
+							<div class="mt-1 text-base font-bold tabular-nums text-heading">
+								{formatNumber(status.blocked_domains)}
+							</div>
+						</div>
+					</div>
+				</SectionCard>
+			)}
+
+			{cfg && (
+				<SectionCard
+					title={tr('section.config')}
+					actions={
+						<button
+							type="button"
+							disabled={saving}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleApply()}
+						>
+							{tr('action.apply')}
+						</button>
+					}
+				>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
+							<input
+								type="checkbox"
+								checked={cfg.enabled}
+								onChange={e =>
+									setCfg({ ...cfg, enabled: (e.target as HTMLInputElement).checked })
+								}
+							/>
+							<span>{tr('field.enabled')}</span>
+						</label>
+
+						<FormField label={tr('field.mode')}>
+							<select
+								class={INPUT_CLS}
+								value={cfg.mode}
+								onChange={e =>
+									setCfg({
+										...cfg,
+										mode: (e.target as HTMLSelectElement).value as AdblockMode,
+									})
+								}
+							>
+								<option value="auto">{tr('mode.auto')}</option>
+								<option value="dnsmasq">{tr('mode.dnsmasq')}</option>
+								<option value="singbox_ruleset">{tr('mode.singbox_ruleset')}</option>
+							</select>
+						</FormField>
+
+						<FormField label={tr('field.sources')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={cfg.sources}
+								onInput={e => setCfg({ ...cfg, sources: (e.target as HTMLInputElement).value })}
+							/>
+						</FormField>
+
+						<FormField label={tr('field.blocked_custom')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={cfg.blocked_custom}
+								onInput={e =>
+									setCfg({ ...cfg, blocked_custom: (e.target as HTMLInputElement).value })
+								}
+							/>
+						</FormField>
+
+						<FormField label={tr('field.allowed_custom')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={cfg.allowed_custom}
+								onInput={e =>
+									setCfg({ ...cfg, allowed_custom: (e.target as HTMLInputElement).value })
+								}
+							/>
+						</FormField>
+					</div>
+				</SectionCard>
+			)}
+
+			<SectionCard
+				title={tr('section.update')}
+				actions={
+					<button
+						type="button"
+						disabled={updating}
+						class={BTN_DEFAULT_CLS}
+						onClick={handleUpdateLists}
+					>
+						{tr('action.update_lists')}
+					</button>
+				}
+			>
+				{updating && (
+					<p class="mb-2 text-xs text-muted">{tr('stream.running', { percent })}</p>
+				)}
+				{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
+			</SectionCard>
+		</div>
+	);
+}

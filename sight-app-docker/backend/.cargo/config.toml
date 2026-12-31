@@ -1,0 +1,4 @@
+# 使用 Rust 自带 rust-lld 与 bundled musl CRT 生成纯静态 aarch64 二进制，无需外置 C 交叉工具链
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]

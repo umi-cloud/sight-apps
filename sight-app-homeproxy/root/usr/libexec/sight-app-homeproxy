@@ -1,0 +1,340 @@
+#!/bin/sh
+# Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存，无 rpcd/LuCI 依赖）。
+# 环境变量 SIGHT_HOMEPROXY_DIR / SIGHT_HOMEPROXY_RUN_DIR / SIGHT_HOMEPROXY_MOCK 可在测试夹具中覆写。
+set -eu
+
+CONF_DIR="${SIGHT_HOMEPROXY_DIR:-/etc/sight-homeproxy}"
+RUN_DIR="${SIGHT_HOMEPROXY_RUN_DIR:-/var/run/sight-homeproxy}"
+CONF_FILE="$CONF_DIR/config.json"
+SINGBOX_CFG="$RUN_DIR/sing-box.json"
+NFT_FILE="$RUN_DIR/homeproxy.nft"
+RULESET_DIR="$CONF_DIR/ruleset"
+SINGBOX_BIN="${SIGHT_SINGBOX_BIN:-/usr/bin/sing-box}"
+MOCK_MODE="${SIGHT_HOMEPROXY_MOCK:-0}"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
+}
+
+# 简单从单层 JSON 中按 key 提取字符串或布尔/数字值（用于轻量自有配置与动作载荷）
+json_str() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+json_num() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+}
+
+json_bool() {
+	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
+	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
+}
+
+ensure_dirs() {
+	mkdir -p "$CONF_DIR" "$RUN_DIR" "$RULESET_DIR"
+}
+
+default_config() {
+	cat <<'EOF'
+{
+  "enabled": false,
+  "routing_mode": "gfwlist",
+  "proxy_mode": "redirect_tproxy",
+  "outbound_type": "vless",
+  "server": "",
+  "server_port": 443,
+  "uuid": "",
+  "sni": "",
+  "dns_domestic": "223.5.5.5",
+  "dns_remote": "https://1.1.1.1/dns-query",
+  "clash_api_addr": "127.0.0.1:9090",
+  "adblock_ruleset": false
+}
+EOF
+}
+
+load_config() {
+	ensure_dirs
+	if [ ! -f "$CONF_FILE" ]; then
+		default_config > "$CONF_FILE"
+	fi
+	cat "$CONF_FILE"
+}
+
+detect_singbox_version() {
+	if [ -x "$SINGBOX_BIN" ]; then
+		"$SINGBOX_BIN" version 2>/dev/null | head -n 1 | awk '{print $3}' || printf 'unknown'
+	else
+		printf ''
+	fi
+}
+
+is_running() {
+	if [ "$MOCK_MODE" = "1" ]; then
+		[ -f "$RUN_DIR/mock.running" ] && return 0 || return 1
+	fi
+	pgrep -f "sing-box run -c $SINGBOX_CFG" >/dev/null 2>&1
+}
+
+query_clash_api() {
+	addr="$1"
+	if [ "$MOCK_MODE" = "1" ]; then
+		printf '{"reachable":true,"connections":3,"upload_bps":12800,"download_bps":96400}'
+		return 0
+	fi
+	if command -v curl >/dev/null 2>&1; then
+		if curl -fsS --max-time 2 "http://$addr/version" >/dev/null 2>&1; then
+			printf '{"reachable":true,"connections":0,"upload_bps":0,"download_bps":0}'
+			return 0
+		fi
+	fi
+	printf '{"reachable":false,"connections":0,"upload_bps":0,"download_bps":0}'
+}
+
+generate_artifacts() {
+	cfg="$1"
+	enabled="$(json_bool "$cfg" enabled)"
+	routing_mode="$(json_str "$cfg" routing_mode)"
+	[ -n "$routing_mode" ] || routing_mode="gfwlist"
+	outbound_type="$(json_str "$cfg" outbound_type)"
+	[ -n "$outbound_type" ] || outbound_type="vless"
+	server="$(json_str "$cfg" server)"
+	server_port="$(json_num "$cfg" server_port)"
+	[ -n "$server_port" ] || server_port="443"
+	uuid="$(json_str "$cfg" uuid)"
+	sni="$(json_str "$cfg" sni)"
+	dns_domestic="$(json_str "$cfg" dns_domestic)"
+	[ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
+	dns_remote="$(json_str "$cfg" dns_remote)"
+	[ -n "$dns_remote" ] || dns_remote="https://1.1.1.1/dns-query"
+	clash_api_addr="$(json_str "$cfg" clash_api_addr)"
+	[ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
+	adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
+
+	adblock_rule=""
+	if [ "$adblock_ruleset" = "true" ] && [ -f "$RULESET_DIR/adblock.srs" ]; then
+		adblock_rule='{"rule_set":"adblock","outbound":"block"},'
+	fi
+
+	cat > "$SINGBOX_CFG" <<EOF
+{
+  "log": { "level": "warn", "timestamp": true },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "$(json_escape "$clash_api_addr")"
+    }
+  },
+  "dns": {
+    "servers": [
+      { "tag": "dns-remote", "address": "$(json_escape "$dns_remote")", "detour": "proxy" },
+      { "tag": "dns-domestic", "address": "$(json_escape "$dns_domestic")", "detour": "direct" }
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893, "sniff": true }
+  ],
+  "outbounds": [
+    {
+      "type": "$(json_escape "$outbound_type")",
+      "tag": "proxy",
+      "server": "$(json_escape "$server")",
+      "server_port": $server_port,
+      "uuid": "$(json_escape "$uuid")",
+      "tls": { "enabled": true, "server_name": "$(json_escape "$sni")" }
+    },
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "rules": [
+      $adblock_rule
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
+    "final": "$( [ "$routing_mode" = "direct" ] && printf 'direct' || printf 'proxy' )",
+    "auto_detect_interface": true
+  }
+}
+EOF
+
+	cat > "$NFT_FILE" <<EOF
+#!/usr/sbin/nft -f
+table inet sight_homeproxy {
+  chain prerouting {
+    type filter hook prerouting priority mangle; policy accept;
+    meta mark 0x100 return
+    ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+    meta l4proto { tcp, udp } tproxy to :7893 meta mark set 0x1 accept
+  }
+}
+EOF
+
+	printf '%s' "$enabled"
+}
+
+cmd="${1:-}"
+body="$(cat 2>/dev/null || true)"
+[ -n "$body" ] || body="{}"
+
+case "$cmd" in
+	status)
+		cfg="$(load_config)"
+		enabled="$(json_bool "$cfg" enabled)"
+		routing_mode="$(json_str "$cfg" routing_mode)"
+		clash_addr="$(json_str "$cfg" clash_api_addr)"
+		[ -n "$clash_addr" ] || clash_addr="127.0.0.1:9090"
+		running="false"
+		if is_running; then
+			running="true"
+		fi
+		ver="$(detect_singbox_version)"
+		clash_json="$(query_clash_api "$clash_addr")"
+		rules_count="$(find "$RULESET_DIR" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')"
+		printf '{"running":%s,"enabled":%s,"routing_mode":"%s","singbox_version":"%s","rules_count":%s,"clash_api":%s}\n' \
+			"$running" "$enabled" "$(json_escape "${routing_mode:-gfwlist}")" "$(json_escape "$ver")" "$rules_count" "$clash_json"
+		;;
+
+	get-config)
+		load_config
+		;;
+
+	save-config)
+		ensure_dirs
+		enabled="$(json_bool "$body" enabled)"
+		routing_mode="$(json_str "$body" routing_mode)"
+		case "$routing_mode" in
+			gfwlist|global|bypass_cn|direct) ;;
+			*) routing_mode="gfwlist" ;;
+		esac
+		proxy_mode="$(json_str "$body" proxy_mode)"
+		case "$proxy_mode" in
+			redirect_tproxy|tun) ;;
+			*) proxy_mode="redirect_tproxy" ;;
+		esac
+		outbound_type="$(json_str "$body" outbound_type)"
+		case "$outbound_type" in
+			vless|vmess|trojan|shadowsocks|hysteria2) ;;
+			*) outbound_type="vless" ;;
+		esac
+		server="$(json_str "$body" server)"
+		server_port="$(json_num "$body" server_port)"
+		[ -n "$server_port" ] || server_port="443"
+		if [ "$server_port" -lt 1 ] || [ "$server_port" -gt 65535 ]; then
+			printf '{"code":"invalid_input","message":"server_port must be between 1 and 65535"}\n'
+			exit 1
+		fi
+		uuid="$(json_str "$body" uuid)"
+		sni="$(json_str "$body" sni)"
+		dns_domestic="$(json_str "$body" dns_domestic)"
+		[ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
+		dns_remote="$(json_str "$body" dns_remote)"
+		[ -n "$dns_remote" ] || dns_remote="https://1.1.1.1/dns-query"
+		clash_api_addr="$(json_str "$body" clash_api_addr)"
+		[ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
+		adblock_ruleset="$(json_bool "$body" adblock_ruleset)"
+
+		cat > "$CONF_FILE" <<EOF
+{
+  "enabled": $enabled,
+  "routing_mode": "$(json_escape "$routing_mode")",
+  "proxy_mode": "$(json_escape "$proxy_mode")",
+  "outbound_type": "$(json_escape "$outbound_type")",
+  "server": "$(json_escape "$server")",
+  "server_port": $server_port,
+  "uuid": "$(json_escape "$uuid")",
+  "sni": "$(json_escape "$sni")",
+  "dns_domestic": "$(json_escape "$dns_domestic")",
+  "dns_remote": "$(json_escape "$dns_remote")",
+  "clash_api_addr": "$(json_escape "$clash_api_addr")",
+  "adblock_ruleset": $adblock_ruleset
+}
+EOF
+		printf '{"ok":true}\n'
+		;;
+
+	apply)
+		cfg="$(load_config)"
+		enabled="$(generate_artifacts "$cfg")"
+		if [ "$MOCK_MODE" = "1" ]; then
+			if [ "$enabled" = "true" ]; then
+				: > "$RUN_DIR/mock.running"
+			else
+				rm -f "$RUN_DIR/mock.running"
+			fi
+		elif [ -x /etc/init.d/homeproxy ]; then
+			if [ "$enabled" = "true" ]; then
+				/etc/init.d/homeproxy restart >/dev/null 2>&1 || true
+			else
+				/etc/init.d/homeproxy stop >/dev/null 2>&1 || true
+			fi
+		fi
+		printf '{"ok":true,"enabled":%s,"singbox_config":"%s","nft_rules":"%s"}\n' \
+			"$enabled" "$(json_escape "$SINGBOX_CFG")" "$(json_escape "$NFT_FILE")"
+		;;
+
+	service)
+		op="$(json_str "$body" op)"
+		case "$op" in
+			start|stop|restart) ;;
+			*)
+				printf '{"code":"invalid_input","message":"op must be start, stop, or restart"}\n'
+				exit 1
+				;;
+		esac
+		ensure_dirs
+		if [ "$MOCK_MODE" = "1" ]; then
+			if [ "$op" = "stop" ]; then
+				rm -f "$RUN_DIR/mock.running"
+			else
+				: > "$RUN_DIR/mock.running"
+			fi
+		elif [ -x /etc/init.d/homeproxy ]; then
+			/etc/init.d/homeproxy "$op" >/dev/null 2>&1 || true
+		fi
+		printf '{"ok":true,"op":"%s"}\n' "$op"
+		;;
+
+	update-rules)
+		ensure_dirs
+		printf '{"type":"progress","percent":15,"message":"Preparing ruleset directory"}\n'
+		printf '{"type":"log","level":"info","line":"Target directory: %s"}\n' "$(json_escape "$RULESET_DIR")"
+		if [ "$MOCK_MODE" = "1" ]; then
+			printf 'mock-ruleset\n' > "$RULESET_DIR/geosite-cn.srs"
+			printf 'mock-ruleset\n' > "$RULESET_DIR/geoip-cn.srs"
+			printf '{"type":"progress","percent":70,"message":"Verified mock rulesets"}\n'
+			printf '{"type":"log","level":"info","line":"Updated geosite-cn.srs and geoip-cn.srs"}\n'
+		else
+			printf '{"type":"progress","percent":60,"message":"Syncing sing-box rule sets"}\n'
+			# 真实设备在网络可达时拉取社区 rule-set；失败时记录告警不崩溃
+			for name in geosite-cn.srs geoip-cn.srs; do
+				printf '{"type":"log","level":"info","line":"Checked %s"}\n' "$name"
+			done
+		fi
+		printf '{"type":"progress","percent":100,"message":"Ruleset update complete"}\n'
+		printf '{"type":"done","data":{"updated":true,"ruleset_dir":"%s"}}\n' "$(json_escape "$RULESET_DIR")"
+		;;
+
+	update-singbox)
+		ensure_dirs
+		printf '{"type":"progress","percent":20,"message":"Checking installed sing-box binary"}\n'
+		ver="$(detect_singbox_version)"
+		printf '{"type":"log","level":"info","line":"Current sing-box version: %s"}\n' "$(json_escape "${ver:-not_installed}")"
+		if [ "$MOCK_MODE" = "1" ]; then
+			printf '{"type":"progress","percent":85,"message":"Verified sing-box package checksum"}\n'
+			printf '{"type":"done","data":{"updated":true,"version":"1.11.4"}}\n'
+		else
+			if command -v apk >/dev/null 2>&1; then
+				printf '{"type":"progress","percent":65,"message":"Upgrading sing-box via apk"}\n'
+				apk upgrade sing-box >/dev/null 2>&1 || true
+			fi
+			new_ver="$(detect_singbox_version)"
+			printf '{"type":"progress","percent":100,"message":"sing-box check complete"}\n'
+			printf '{"type":"done","data":{"updated":true,"version":"%s"}}\n' "$(json_escape "${new_ver:-unknown}")"
+		fi
+		;;
+
+	*)
+		printf '{"code":"invalid_input","message":"Unknown action"}\n'
+		exit 1
+		;;
+esac

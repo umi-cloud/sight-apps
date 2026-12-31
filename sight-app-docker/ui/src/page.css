@@ -1,0 +1,38 @@
+.sight-docker-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.sight-docker-terminal {
+	background: #0b1220;
+	color: #e2e8f0;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 0.75rem;
+	line-height: 1.45;
+	border-radius: 0.5rem;
+	padding: 0.75rem;
+	height: 20rem;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-all;
+}
+
+.sight-docker-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.125rem 0.5rem;
+	border-radius: 9999px;
+	font-size: 0.75rem;
+	font-weight: 600;
+}
+
+.sight-docker-badge-ok {
+	background: var(--tint-success, rgba(22, 163, 74, 0.14));
+	color: var(--status-success-text, #16a34a);
+}
+
+.sight-docker-badge-muted {
+	background: var(--surface-subtle, rgba(148, 163, 184, 0.16));
+	color: var(--text-muted, #64748b);
+}

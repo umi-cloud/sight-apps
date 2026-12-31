@@ -1,0 +1,421 @@
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::net::UnixStream;
+
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum DockerError {
+    Unavailable(String),
+    NotFound(String),
+    Conflict(String),
+    BadRequest(String),
+    Upstream(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct DockerClient {
+    socket_path: PathBuf,
+}
+
+impl DockerClient {
+    pub fn new(socket_path: PathBuf) -> Self {
+        Self { socket_path }
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    pub async fn request_raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<Bytes>,
+    ) -> Result<(StatusCode, Bytes), DockerError> {
+        let stream = tokio::time::timeout(DOCKER_TIMEOUT, UnixStream::connect(&self.socket_path))
+            .await
+            .map_err(|_| DockerError::Unavailable("Docker socket connect timed out".into()))?
+            .map_err(|e| DockerError::Unavailable(format!("Docker daemon unreachable: {e}")))?;
+
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| DockerError::Upstream(format!("Docker handshake failed: {e}")))?;
+
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path_and_query)
+            .header("Host", "localhost");
+        let full_body = if let Some(b) = body {
+            builder = builder.header("Content-Type", "application/json");
+            Full::new(b)
+        } else {
+            Full::new(Bytes::new())
+        };
+
+        let req = builder
+            .body(full_body)
+            .map_err(|e| DockerError::Upstream(format!("Request build failed: {e}")))?;
+
+        let resp: Response<Incoming> =
+            tokio::time::timeout(DOCKER_TIMEOUT, sender.send_request(req))
+                .await
+                .map_err(|_| DockerError::Upstream("Docker request timed out".into()))?
+                .map_err(|e| DockerError::Upstream(format!("Docker request failed: {e}")))?;
+
+        let status = resp.status();
+        let collected = tokio::time::timeout(DOCKER_TIMEOUT, collect_limited(resp.into_body()))
+            .await
+            .map_err(|_| DockerError::Upstream("Docker response body timed out".into()))??;
+
+        Ok((status, collected))
+    }
+
+    pub async fn get_json(&self, path_and_query: &str) -> Result<Value, DockerError> {
+        let (status, bytes) = self.request_raw(Method::GET, path_and_query, None).await?;
+        map_status_error(status, &bytes)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|e| DockerError::Upstream(format!("Invalid Docker JSON: {e}")))
+    }
+
+    pub async fn post_json(
+        &self,
+        path_and_query: &str,
+        payload: Option<&Value>,
+    ) -> Result<Value, DockerError> {
+        let body = payload
+            .map(|v| serde_json::to_vec(v).map(Bytes::from))
+            .transpose()
+            .map_err(|e| DockerError::BadRequest(e.to_string()))?;
+        let (status, bytes) = self.request_raw(Method::POST, path_and_query, body).await?;
+        map_status_error(status, &bytes)?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).or(Ok(Value::Null))
+    }
+
+    pub async fn delete_path(&self, path_and_query: &str) -> Result<(), DockerError> {
+        let (status, bytes) = self
+            .request_raw(Method::DELETE, path_and_query, None)
+            .await?;
+        map_status_error(status, &bytes)?;
+        Ok(())
+    }
+}
+
+async fn collect_limited(mut body: Incoming) -> Result<Bytes, DockerError> {
+    let mut out = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| DockerError::Upstream(e.to_string()))?;
+        if let Some(chunk) = frame.data_ref() {
+            if out.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
+                return Err(DockerError::Upstream(
+                    "Docker response exceeded 4 MiB safety limit".into(),
+                ));
+            }
+            out.extend_from_slice(chunk);
+        }
+    }
+    Ok(Bytes::from(out))
+}
+
+fn map_status_error(status: StatusCode, body: &[u8]) -> Result<(), DockerError> {
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        return Ok(());
+    }
+    let msg = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| format!("Docker API returned HTTP {}", status.as_u16()));
+    match status {
+        StatusCode::NOT_FOUND => Err(DockerError::NotFound(msg)),
+        StatusCode::CONFLICT => Err(DockerError::Conflict(msg)),
+        StatusCode::BAD_REQUEST => Err(DockerError::BadRequest(msg)),
+        _ => Err(DockerError::Upstream(msg)),
+    }
+}
+
+pub fn is_valid_docker_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-' | b'@'))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContainerSummary {
+    pub id: String,
+    pub short_id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub created_ts: i64,
+    pub ports: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_service: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImageSummary {
+    pub id: String,
+    pub short_id: String,
+    pub repo_tags: Vec<String>,
+    pub size_bytes: u64,
+    pub created_ts: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NetworkSummary {
+    pub id: String,
+    pub short_id: String,
+    pub name: String,
+    pub driver: String,
+    pub scope: String,
+    pub internal: bool,
+    pub containers_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComposeStackSummary {
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    pub total: usize,
+    pub running: usize,
+    pub services: Vec<String>,
+}
+
+pub fn parse_containers(val: &Value) -> Vec<ContainerSummary> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|item| {
+            let id = item
+                .get("Id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let short_id: String = id.chars().take(12).collect();
+            let name = item
+                .get("Names")
+                .and_then(Value::as_array)
+                .and_then(|names| names.first())
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches('/').to_string())
+                .unwrap_or_else(|| short_id.clone());
+            let image = item
+                .get("Image")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let state = item
+                .get("State")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let status = item
+                .get("Status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let created_ts = item.get("Created").and_then(Value::as_i64).unwrap_or(0);
+            let ports = item
+                .get("Ports")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|p| {
+                            let priv_port = p.get("PrivatePort").and_then(Value::as_u64)?;
+                            let typ = p.get("Type").and_then(Value::as_str).unwrap_or("tcp");
+                            if let Some(pub_port) = p.get("PublicPort").and_then(Value::as_u64) {
+                                Some(format!("{pub_port}->{priv_port}/{typ}"))
+                            } else {
+                                Some(format!("{priv_port}/{typ}"))
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let labels = item.get("Labels");
+            let compose_project = labels
+                .and_then(|l| l.get("com.docker.compose.project"))
+                .and_then(Value::as_str)
+                .map(String::from);
+            let compose_service = labels
+                .and_then(|l| l.get("com.docker.compose.service"))
+                .and_then(Value::as_str)
+                .map(String::from);
+            ContainerSummary {
+                id,
+                short_id,
+                name,
+                image,
+                state,
+                status,
+                created_ts,
+                ports,
+                compose_project,
+                compose_service,
+            }
+        })
+        .collect()
+}
+
+pub fn parse_images(val: &Value) -> Vec<ImageSummary> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|item| {
+            let id = item
+                .get("Id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let stripped = id.strip_prefix("sha256:").unwrap_or(&id);
+            let short_id: String = stripped.chars().take(12).collect();
+            let repo_tags = item
+                .get("RepoTags")
+                .and_then(Value::as_array)
+                .map(|tags| {
+                    tags.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let size_bytes = item.get("Size").and_then(Value::as_u64).unwrap_or(0);
+            let created_ts = item.get("Created").and_then(Value::as_i64).unwrap_or(0);
+            ImageSummary {
+                id,
+                short_id,
+                repo_tags,
+                size_bytes,
+                created_ts,
+            }
+        })
+        .collect()
+}
+
+pub fn parse_networks(val: &Value) -> Vec<NetworkSummary> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|item| {
+            let id = item
+                .get("Id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let short_id: String = id.chars().take(12).collect();
+            let name = item
+                .get("Name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let driver = item
+                .get("Driver")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let scope = item
+                .get("Scope")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let internal = item
+                .get("Internal")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let containers_count = item
+                .get("Containers")
+                .and_then(Value::as_object)
+                .map_or(0, |m| m.len());
+            NetworkSummary {
+                id,
+                short_id,
+                name,
+                driver,
+                scope,
+                internal,
+                containers_count,
+            }
+        })
+        .collect()
+}
+
+pub fn aggregate_compose_stacks(val: &Value) -> Vec<ComposeStackSummary> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut stacks: BTreeMap<String, ComposeStackSummary> = BTreeMap::new();
+    for item in arr {
+        let Some(labels) = item.get("Labels") else {
+            continue;
+        };
+        let Some(project) = labels
+            .get("com.docker.compose.project")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let working_dir = labels
+            .get("com.docker.compose.project.working_dir")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let service = labels
+            .get("com.docker.compose.service")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let is_running = item
+            .get("State")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("running"));
+
+        let entry = stacks
+            .entry(project.to_string())
+            .or_insert_with(|| ComposeStackSummary {
+                project: project.to_string(),
+                working_dir: working_dir.clone(),
+                total: 0,
+                running: 0,
+                services: Vec::new(),
+            });
+        entry.total += 1;
+        if is_running {
+            entry.running += 1;
+        }
+        if entry.working_dir.is_none() {
+            entry.working_dir = working_dir;
+        }
+        if let Some(svc) = service {
+            if !entry.services.contains(&svc) {
+                entry.services.push(svc);
+            }
+        }
+    }
+    stacks.into_values().collect()
+}
