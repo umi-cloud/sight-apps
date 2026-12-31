@@ -1,9 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { validateHomeProxyConfig, type HomeProxyConfig } from '../src/logic';
+
+const execFileAsync = promisify(execFile);
 
 const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/homeproxy');
 
@@ -122,6 +126,51 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			expect(lines.some(f => f.type === 'log')).toBe(true);
 			expect(lines[lines.length - 1].type).toBe('done');
 		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it('downloads real ruleset files atomically over HTTP in non-mock mode', async () => {
+		const server = http.createServer((req, res) => {
+			if (req.url && req.url.endsWith('.srs')) {
+				res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+				res.end(`SRS-DATA:${req.url}`);
+			} else {
+				res.writeHead(404);
+				res.end('not found');
+			}
+		});
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const addr = server.address();
+		const port = typeof addr === 'object' && addr ? addr.port : 0;
+		const base = `http://127.0.0.1:${port}`;
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-http-'));
+
+		try {
+			const { stdout: out } = await execFileAsync(SCRIPT, ['update-rules'], {
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					SIGHT_HOMEPROXY_MOCK: '0',
+					SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
+					SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+					SIGHT_HOMEPROXY_GEOSITE_BASE: base,
+					SIGHT_HOMEPROXY_GEOIP_BASE: base,
+				},
+			});
+			const frames = out
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(frames[frames.length - 1].type).toBe('done');
+			expect(fs.readFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'utf8')).toBe(
+				'SRS-DATA:/geosite-cn.srs',
+			);
+			expect(fs.readFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'utf8')).toBe(
+				'SRS-DATA:/geoip-cn.srs',
+			);
+		} finally {
+			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});

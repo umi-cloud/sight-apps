@@ -1,9 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parseCustomDomains, validateCustomDomains } from '../src/logic';
+
+const execFileAsync = promisify(execFile);
 
 const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/adblock-fast');
 
@@ -86,6 +90,71 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			expect(frames[frames.length - 1].type).toBe('done');
 			expect(frames[frames.length - 1].data.effective_mode).toBe('singbox_ruleset');
 		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it('downloads and parses real blocklists (hosts/adblock/plain) over HTTP in non-mock mode', async () => {
+		const server = http.createServer((_req, res) => {
+			res.writeHead(200, { 'Content-Type': 'text/plain' });
+			res.end(
+				[
+					'# comment line',
+					'! adblock comment',
+					'0.0.0.0 ads.hosts.test',
+					'||track.adblock.test^$third-party',
+					'local=/banner.dnsmasq.test/',
+					'plain.example.net',
+					'allowed.example.net',
+				].join('\n'),
+			);
+		});
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const addr = server.address();
+		const port = typeof addr === 'object' && addr ? addr.port : 0;
+		const url = `http://127.0.0.1:${port}/list.txt`;
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-ab-http-'));
+		const env = {
+			...process.env,
+			SIGHT_ADBLOCK_MOCK: '0',
+			SIGHT_ADBLOCK_DIR: path.join(tmp, 'etc'),
+			SIGHT_ADBLOCK_DNSMASQ_DIR: path.join(tmp, 'dnsmasq.d'),
+			SIGHT_HOMEPROXY_CONF: path.join(tmp, 'missing-hp.json'),
+			SIGHT_ADBLOCK_URL_ANTI_AD: url,
+		};
+
+		try {
+			execFileSync(SCRIPT, ['apply'], {
+				input: JSON.stringify({
+					enabled: true,
+					mode: 'dnsmasq',
+					sources: 'anti-ad',
+					blocked_custom: '',
+					allowed_custom: 'allowed.example.net',
+				}),
+				encoding: 'utf8',
+				env,
+			});
+
+			const { stdout: out } = await execFileAsync(SCRIPT, ['update-lists'], {
+				encoding: 'utf8',
+				env,
+			});
+			const frames = out
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(frames[frames.length - 1].type).toBe('done');
+			expect(frames[frames.length - 1].data.blocked_domains).toBe(4);
+
+			const conf = fs.readFileSync(path.join(tmp, 'dnsmasq.d/sight-adblock.conf'), 'utf8');
+			expect(conf).toContain('local=/ads.hosts.test/');
+			expect(conf).toContain('local=/track.adblock.test/');
+			expect(conf).toContain('local=/banner.dnsmasq.test/');
+			expect(conf).toContain('local=/plain.example.net/');
+			expect(conf).not.toContain('allowed.example.net');
+		} finally {
+			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});

@@ -12,6 +12,48 @@ DOMAINS_FILE="$CONF_DIR/blocked_domains.txt"
 DNSMASQ_CONF="$DNSMASQ_DIR/sight-adblock.conf"
 SINGBOX_RULESET="$HOMEPROXY_RULESET_DIR/adblock.json"
 MOCK_MODE="${SIGHT_ADBLOCK_MOCK:-0}"
+SOURCE_ANTI_AD="${SIGHT_ADBLOCK_URL_ANTI_AD:-https://anti-ad.net/domains.txt}"
+SOURCE_OISD_SMALL="${SIGHT_ADBLOCK_URL_OISD_SMALL:-https://small.oisd.nl/domainswild2}"
+SOURCE_ADGUARD="${SIGHT_ADBLOCK_URL_ADGUARD:-https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt}"
+
+resolve_source_url() {
+	case "$1" in
+		anti-ad) printf '%s' "$SOURCE_ANTI_AD" ;;
+		oisd-small) printf '%s' "$SOURCE_OISD_SMALL" ;;
+		adguard-dns) printf '%s' "$SOURCE_ADGUARD" ;;
+		http://*|https://*) printf '%s' "$1" ;;
+		*) printf '' ;;
+	esac
+}
+
+download_list() {
+	url="$1"
+	dest="$2"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 15 --max-time 120 -o "$dest" "$url" >/dev/null 2>&1
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -T 30 -O "$dest" "$url" >/dev/null 2>&1
+	else
+		return 127
+	fi
+}
+
+# 提取常见规则格式（纯域名 / hosts / AdBlock ||domain^ / dnsmasq local=/domain/）中的合法域名
+extract_domains_from_file() {
+	sed -n \
+		-e 's/\r$//' \
+		-e '/^[[:space:]]*$/d' \
+		-e '/^[[:space:]]*[#!]/d' \
+		-e 's/^[[:space:]]*[0-9.a-fA-F:]*[[:space:]]\+//' \
+		-e 's/^||\([a-zA-Z0-9.-]\+\)\^.*$/\1/' \
+		-e 's/^local=\/\([a-zA-Z0-9.-]\+\)\/.*$/\1/' \
+		-e 's/^address=\/\([a-zA-Z0-9.-]\+\)\/.*$/\1/' \
+		-e 's/^\*\.//' \
+		-e 's/[[:space:]].*$//' \
+		-e 'p' "$1" \
+		| tr 'A-Z' 'a-z' \
+		| grep -E '^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+$' || true
+}
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
@@ -145,8 +187,13 @@ materialize_rules() {
 }
 
 cmd="${1:-}"
-body="$(cat 2>/dev/null || true)"
-[ -n "$body" ] || body="{}"
+body="{}"
+case "$cmd" in
+	apply|check-domain)
+		raw_body="$(cat 2>/dev/null || true)"
+		[ -n "$raw_body" ] && body="$raw_body"
+		;;
+esac
 
 case "$cmd" in
 	status)
@@ -255,20 +302,43 @@ EOF
 		enabled="$(json_bool "$cfg" enabled)"
 		mode="$(json_str "$cfg" mode)"
 		[ -n "$mode" ] || mode="auto"
+		sources="$(json_str "$cfg" sources)"
+		[ -n "$sources" ] || sources="anti-ad,oisd-small"
 		blocked_custom="$(json_str "$cfg" blocked_custom)"
 		allowed_custom="$(json_str "$cfg" allowed_custom)"
 		eff_mode="$(resolve_effective_mode "$mode")"
 
-		printf '{"type":"progress","percent":15,"message":"Preparing blocklist sources"}\n'
+		printf '{"type":"progress","percent":10,"message":"Preparing blocklist sources"}\n'
 		printf '{"type":"log","level":"info","line":"Effective filter mode: %s"}\n' "$eff_mode"
 		if [ "$MOCK_MODE" = "1" ]; then
 			printf 'ads.example.com\ntracker.example.net\ntelemetry.example.org\n' > "$DOMAINS_FILE"
 			printf '{"type":"progress","percent":70,"message":"Compiled mock blocklists (3 domains)"}\n'
 		else
-			if [ ! -f "$DOMAINS_FILE" ]; then
-				printf 'ads.example.com\ntracker.example.net\n' > "$DOMAINS_FILE"
+			tmp_merged="$(mktemp)"
+			tmp_raw="$(mktemp)"
+			fetched=0
+			for src_id in $(printf '%s' "$sources" | tr ',' ' '); do
+				url="$(resolve_source_url "$src_id")"
+				[ -n "$url" ] || continue
+				printf '{"type":"log","level":"info","line":"Downloading source: %s"}\n' "$(json_escape "$src_id")"
+				if download_list "$url" "$tmp_raw" && [ -s "$tmp_raw" ]; then
+					extract_domains_from_file "$tmp_raw" >> "$tmp_merged"
+					fetched=$((fetched + 1))
+					printf '{"type":"progress","percent":60,"message":"Parsed source %s"}\n' "$(json_escape "$src_id")"
+				else
+					printf '{"type":"log","level":"warn","line":"Skipped unreachable source: %s"}\n' "$(json_escape "$src_id")"
+				fi
+			done
+			rm -f "$tmp_raw"
+			if [ "$fetched" -eq 0 ] || [ ! -s "$tmp_merged" ]; then
+				rm -f "$tmp_merged"
+				printf '{"type":"error","code":"bad_gateway","message":"No blocklist sources could be downloaded"}\n'
+				exit 1
 			fi
-			printf '{"type":"progress","percent":70,"message":"Synced blocklist entries"}\n'
+			sort -u "$tmp_merged" > "${DOMAINS_FILE}.tmp.$$"
+			mv "${DOMAINS_FILE}.tmp.$$" "$DOMAINS_FILE"
+			rm -f "$tmp_merged"
+			printf '{"type":"progress","percent":85,"message":"Compiled deduplicated blocklists"}\n'
 		fi
 		now_ts="$(date +%s 2>/dev/null || printf '0')"
 		printf '%s\n' "$now_ts" > "$CONF_DIR/.last_updated"

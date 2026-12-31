@@ -11,6 +11,27 @@ NFT_FILE="$RUN_DIR/homeproxy.nft"
 RULESET_DIR="$CONF_DIR/ruleset"
 SINGBOX_BIN="${SIGHT_SINGBOX_BIN:-/usr/bin/sing-box}"
 MOCK_MODE="${SIGHT_HOMEPROXY_MOCK:-0}"
+GEOSITE_BASE="${SIGHT_HOMEPROXY_GEOSITE_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set}"
+GEOIP_BASE="${SIGHT_HOMEPROXY_GEOIP_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set}"
+
+download_file() {
+	url="$1"
+	dest="$2"
+	tmp="${dest}.tmp.$$"
+	rm -f "$tmp"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 15 --max-time 120 -o "$tmp" "$url" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -T 30 -O "$tmp" "$url" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+	else
+		return 127
+	fi
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		return 1
+	fi
+	mv "$tmp" "$dest"
+}
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
@@ -218,8 +239,13 @@ EOF
 }
 
 cmd="${1:-}"
-body="$(cat 2>/dev/null || true)"
-[ -n "$body" ] || body="{}"
+body="{}"
+case "$cmd" in
+	save-config|service)
+		raw_body="$(cat 2>/dev/null || true)"
+		[ -n "$raw_body" ] && body="$raw_body"
+		;;
+esac
 
 case "$cmd" in
 	status)
@@ -372,7 +398,7 @@ EOF
 
 	update-rules)
 		ensure_dirs
-		printf '{"type":"progress","percent":15,"message":"Preparing ruleset directory"}\n'
+		printf '{"type":"progress","percent":10,"message":"Preparing ruleset directory"}\n'
 		printf '{"type":"log","level":"info","line":"Target directory: %s"}\n' "$(json_escape "$RULESET_DIR")"
 		if [ "$MOCK_MODE" = "1" ]; then
 			printf 'mock-ruleset\n' > "$RULESET_DIR/geosite-cn.srs"
@@ -380,10 +406,25 @@ EOF
 			printf '{"type":"progress","percent":70,"message":"Verified mock rulesets"}\n'
 			printf '{"type":"log","level":"info","line":"Updated geosite-cn.srs and geoip-cn.srs"}\n'
 		else
-			printf '{"type":"progress","percent":60,"message":"Syncing sing-box rule sets"}\n'
-			for name in geosite-cn.srs geoip-cn.srs; do
-				printf '{"type":"log","level":"info","line":"Checked %s"}\n' "$name"
+			updated=0
+			for item in \
+				"geosite-cn.srs|$GEOSITE_BASE/geosite-cn.srs|40" \
+				"geosite-geolocation-!cn.srs|$GEOSITE_BASE/geosite-geolocation-!cn.srs|65" \
+				"geoip-cn.srs|$GEOIP_BASE/geoip-cn.srs|90"; do
+				name="${item%%|*}"
+				rest="${item#*|}"
+				url="${rest%%|*}"
+				pct="${rest##*|}"
+				printf '{"type":"log","level":"info","line":"Downloading %s"}\n' "$(json_escape "$name")"
+				if download_file "$url" "$RULESET_DIR/$name"; then
+					updated=$((updated + 1))
+					printf '{"type":"progress","percent":%s,"message":"Updated %s"}\n' "$pct" "$(json_escape "$name")"
+				else
+					printf '{"type":"error","code":"bad_gateway","message":"Failed to download %s"}\n' "$(json_escape "$name")"
+					exit 1
+				fi
 			done
+			printf '{"type":"log","level":"info","line":"Downloaded %s ruleset files"}\n' "$updated"
 		fi
 		printf '{"type":"progress","percent":100,"message":"Ruleset update complete"}\n'
 		printf '{"type":"done","data":{"updated":true,"ruleset_dir":"%s"}}\n' "$(json_escape "$RULESET_DIR")"
