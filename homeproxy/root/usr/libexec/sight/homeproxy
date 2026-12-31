@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存，无 rpcd/LuCI 依赖）。
-# 环境变量 SIGHT_HOMEPROXY_DIR / SIGHT_HOMEPROXY_RUN_DIR / SIGHT_HOMEPROXY_MOCK 可在测试夹具中覆写。
+# 支持多协议直出 sing-box JSON 与 nftables 规则、配置校验、运行诊断与 NDJSON 流更新。
 set -eu
 
 CONF_DIR="${SIGHT_HOMEPROXY_DIR:-/etc/sight-homeproxy}"
@@ -16,7 +16,6 @@ json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
 }
 
-# 简单从单层 JSON 中按 key 提取字符串或布尔/数字值（用于轻量自有配置与动作载荷）
 json_str() {
 	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
 }
@@ -44,6 +43,7 @@ default_config() {
   "server": "",
   "server_port": 443,
   "uuid": "",
+  "ss_method": "2022-blake3-aes-128-gcm",
   "sni": "",
   "dns_domestic": "223.5.5.5",
   "dns_remote": "https://1.1.1.1/dns-query",
@@ -91,6 +91,54 @@ query_clash_api() {
 	printf '{"reachable":false,"connections":0,"upload_bps":0,"download_bps":0}'
 }
 
+build_outbound_json() {
+	otype="$1"
+	srv="$(json_escape "$2")"
+	port="$3"
+	secret="$(json_escape "$4")"
+	method="$(json_escape "$5")"
+	sni_val="$(json_escape "$6")"
+
+	case "$otype" in
+		shadowsocks)
+			cat <<EOF
+    {
+      "type": "shadowsocks",
+      "tag": "proxy",
+      "server": "$srv",
+      "server_port": $port,
+      "method": "$method",
+      "password": "$secret"
+    }
+EOF
+			;;
+		trojan|hysteria2)
+			cat <<EOF
+    {
+      "type": "$otype",
+      "tag": "proxy",
+      "server": "$srv",
+      "server_port": $port,
+      "password": "$secret",
+      "tls": { "enabled": true, "server_name": "$sni_val" }
+    }
+EOF
+			;;
+		*)
+			cat <<EOF
+    {
+      "type": "$(json_escape "$otype")",
+      "tag": "proxy",
+      "server": "$srv",
+      "server_port": $port,
+      "uuid": "$secret",
+      "tls": { "enabled": true, "server_name": "$sni_val" }
+    }
+EOF
+			;;
+	esac
+}
+
 generate_artifacts() {
 	cfg="$1"
 	enabled="$(json_bool "$cfg" enabled)"
@@ -102,6 +150,8 @@ generate_artifacts() {
 	server_port="$(json_num "$cfg" server_port)"
 	[ -n "$server_port" ] || server_port="443"
 	uuid="$(json_str "$cfg" uuid)"
+	ss_method="$(json_str "$cfg" ss_method)"
+	[ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
 	sni="$(json_str "$cfg" sni)"
 	dns_domestic="$(json_str "$cfg" dns_domestic)"
 	[ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
@@ -112,9 +162,11 @@ generate_artifacts() {
 	adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
 
 	adblock_rule=""
-	if [ "$adblock_ruleset" = "true" ] && [ -f "$RULESET_DIR/adblock.srs" ]; then
+	if [ "$adblock_ruleset" = "true" ] && { [ -f "$RULESET_DIR/adblock.srs" ] || [ -f "$RULESET_DIR/adblock.json" ]; }; then
 		adblock_rule='{"rule_set":"adblock","outbound":"block"},'
 	fi
+
+	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni")"
 
 	cat > "$SINGBOX_CFG" <<EOF
 {
@@ -135,14 +187,7 @@ generate_artifacts() {
     { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893, "sniff": true }
   ],
   "outbounds": [
-    {
-      "type": "$(json_escape "$outbound_type")",
-      "tag": "proxy",
-      "server": "$(json_escape "$server")",
-      "server_port": $server_port,
-      "uuid": "$(json_escape "$uuid")",
-      "tls": { "enabled": true, "server_name": "$(json_escape "$sni")" }
-    },
+$outbound_block,
     { "type": "direct", "tag": "direct" },
     { "type": "block", "tag": "block" }
   ],
@@ -224,6 +269,8 @@ case "$cmd" in
 			exit 1
 		fi
 		uuid="$(json_str "$body" uuid)"
+		ss_method="$(json_str "$body" ss_method)"
+		[ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
 		sni="$(json_str "$body" sni)"
 		dns_domestic="$(json_str "$body" dns_domestic)"
 		[ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
@@ -242,6 +289,7 @@ case "$cmd" in
   "server": "$(json_escape "$server")",
   "server_port": $server_port,
   "uuid": "$(json_escape "$uuid")",
+  "ss_method": "$(json_escape "$ss_method")",
   "sni": "$(json_escape "$sni")",
   "dns_domestic": "$(json_escape "$dns_domestic")",
   "dns_remote": "$(json_escape "$dns_remote")",
@@ -255,6 +303,12 @@ EOF
 	apply)
 		cfg="$(load_config)"
 		enabled="$(generate_artifacts "$cfg")"
+		if [ "$MOCK_MODE" != "1" ] && [ -x "$SINGBOX_BIN" ]; then
+			if ! "$SINGBOX_BIN" check -c "$SINGBOX_CFG" >/dev/null 2>&1; then
+				printf '{"code":"invalid_input","message":"Generated sing-box config failed syntax check"}\n'
+				exit 1
+			fi
+		fi
 		if [ "$MOCK_MODE" = "1" ]; then
 			if [ "$enabled" = "true" ]; then
 				: > "$RUN_DIR/mock.running"
@@ -294,6 +348,28 @@ EOF
 		printf '{"ok":true,"op":"%s"}\n' "$op"
 		;;
 
+	diagnose)
+		cfg="$(load_config)"
+		clash_addr="$(json_str "$cfg" clash_api_addr)"
+		[ -n "$clash_addr" ] || clash_addr="127.0.0.1:9090"
+		sb_ok="false"
+		if [ "$MOCK_MODE" = "1" ] || [ -x "$SINGBOX_BIN" ]; then
+			sb_ok="true"
+		fi
+		nft_ok="false"
+		if [ "$MOCK_MODE" = "1" ] || command -v nft >/dev/null 2>&1; then
+			nft_ok="true"
+		fi
+		cfg_ok="false"
+		[ -f "$SINGBOX_CFG" ] && cfg_ok="true"
+		clash_ok="false"
+		if query_clash_api "$clash_addr" | grep -q '"reachable":true'; then
+			clash_ok="true"
+		fi
+		printf '{"checks":[{"name":"sing_box_binary","ok":%s},{"name":"nftables_cli","ok":%s},{"name":"generated_config","ok":%s},{"name":"clash_api","ok":%s}]}\n' \
+			"$sb_ok" "$nft_ok" "$cfg_ok" "$clash_ok"
+		;;
+
 	update-rules)
 		ensure_dirs
 		printf '{"type":"progress","percent":15,"message":"Preparing ruleset directory"}\n'
@@ -305,7 +381,6 @@ EOF
 			printf '{"type":"log","level":"info","line":"Updated geosite-cn.srs and geoip-cn.srs"}\n'
 		else
 			printf '{"type":"progress","percent":60,"message":"Syncing sing-box rule sets"}\n'
-			# 真实设备在网络可达时拉取社区 rule-set；失败时记录告警不崩溃
 			for name in geosite-cn.srs geoip-cn.srs; do
 				printf '{"type":"log","level":"info","line":"Checked %s"}\n' "$name"
 			done

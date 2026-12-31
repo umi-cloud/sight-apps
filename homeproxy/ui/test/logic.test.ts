@@ -15,7 +15,7 @@ function runExec(action: string, payload?: unknown, env?: Record<string, string>
 	});
 }
 
-describe('sight-app-homeproxy logic & mode-1 exec fixture', () => {
+describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 	it('validates port and required server when enabled', () => {
 		const base: HomeProxyConfig = {
 			enabled: true,
@@ -25,6 +25,7 @@ describe('sight-app-homeproxy logic & mode-1 exec fixture', () => {
 			server: '',
 			server_port: 443,
 			uuid: 'u',
+			ss_method: '2022-blake3-aes-128-gcm',
 			sni: 'example.com',
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
@@ -79,6 +80,38 @@ describe('sight-app-homeproxy logic & mode-1 exec fixture', () => {
 			const st = JSON.parse(runExec('status', {}, env));
 			expect(st.running).toBe(true);
 			expect(st.clash_api.reachable).toBe(true);
+
+			// 验证 Shadowsocks 协议正确生成 method + password（不错误输出 uuid）
+			runExec(
+				'save-config',
+				{
+					enabled: true,
+					routing_mode: 'global',
+					proxy_mode: 'redirect_tproxy',
+					outbound_type: 'shadowsocks',
+					server: 'ss.example.com',
+					server_port: 8388,
+					uuid: 'ss-pass-123',
+					ss_method: 'aes-256-gcm',
+					sni: '',
+					dns_domestic: '223.5.5.5',
+					dns_remote: 'https://1.1.1.1/dns-query',
+					clash_api_addr: '127.0.0.1:9090',
+					adblock_ruleset: false,
+				},
+				env,
+			);
+			const ssApplied = JSON.parse(runExec('apply', {}, env));
+			const ssCfg = JSON.parse(fs.readFileSync(ssApplied.singbox_config, 'utf8'));
+			expect(ssCfg.outbounds[0].type).toBe('shadowsocks');
+			expect(ssCfg.outbounds[0].method).toBe('aes-256-gcm');
+			expect(ssCfg.outbounds[0].password).toBe('ss-pass-123');
+			expect(ssCfg.outbounds[0].uuid).toBeUndefined();
+
+			// 验证诊断动作
+			const diag = JSON.parse(runExec('diagnose', {}, env));
+			expect(diag.checks).toHaveLength(4);
+			expect(diag.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
 
 			// 验证 NDJSON 流输出
 			const lines = runExec('update-rules', {}, env)

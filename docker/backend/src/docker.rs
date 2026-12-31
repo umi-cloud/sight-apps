@@ -159,6 +159,150 @@ pub fn is_valid_docker_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-' | b'@'))
 }
 
+pub fn is_valid_image_ref(image: &str) -> bool {
+    !image.is_empty()
+        && image.len() <= 255
+        && !image.contains("..")
+        && image.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'.' | b'_' | b'-' | b'@')
+        })
+}
+
+pub fn is_valid_project_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContainerDetail {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub restart_policy: String,
+    pub cmd: Vec<String>,
+    pub env: Vec<String>,
+    pub mounts: Vec<String>,
+    pub networks: Vec<String>,
+}
+
+pub fn parse_container_detail(val: &Value) -> ContainerDetail {
+    let id = val
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let name = val
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_start_matches('/')
+        .to_string();
+    let config = val.get("Config");
+    let image = config
+        .and_then(|c| c.get("Image"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let state = val
+        .get("State")
+        .and_then(|s| s.get("Status"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let restart_policy = val
+        .get("HostConfig")
+        .and_then(|h| h.get("RestartPolicy"))
+        .and_then(|r| r.get("Name"))
+        .and_then(Value::as_str)
+        .unwrap_or("no")
+        .to_string();
+    let cmd = config
+        .and_then(|c| c.get("Cmd"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let env = config
+        .and_then(|c| c.get("Env"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(mask_sensitive_env)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mounts = val
+        .get("Mounts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let src = m.get("Source").and_then(Value::as_str)?;
+                    let dst = m.get("Destination").and_then(Value::as_str)?;
+                    let rw = m.get("RW").and_then(Value::as_bool).unwrap_or(true);
+                    Some(format!("{src}:{dst} ({})", if rw { "rw" } else { "ro" }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let networks = val
+        .get("NetworkSettings")
+        .and_then(|ns| ns.get("Networks"))
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(net, info)| {
+                    let ip = info.get("IPAddress").and_then(Value::as_str).unwrap_or("");
+                    if ip.is_empty() {
+                        net.clone()
+                    } else {
+                        format!("{net} ({ip})")
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    ContainerDetail {
+        id,
+        name,
+        image,
+        state,
+        restart_policy,
+        cmd,
+        env,
+        mounts,
+        networks,
+    }
+}
+
+/// 屏蔽常见密钥/口令环境变量明文，避免在详情接口意外回显敏感凭据。
+fn mask_sensitive_env(entry: &str) -> String {
+    let Some((k, _)) = entry.split_once('=') else {
+        return entry.to_string();
+    };
+    let upper = k.to_ascii_uppercase();
+    if upper.contains("PASS")
+        || upper.contains("SECRET")
+        || upper.contains("TOKEN")
+        || upper.contains("KEY")
+    {
+        format!("{k}=***")
+    } else {
+        entry.to_string()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ContainerSummary {
     pub id: String,

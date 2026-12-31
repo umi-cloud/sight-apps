@@ -28,6 +28,7 @@
       "save_config": ["/usr/libexec/sight/homeproxy", "save-config"],
       "apply": ["/usr/libexec/sight/homeproxy", "apply"],
       "service": ["/usr/libexec/sight/homeproxy", "service"],
+      "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],
       "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"],
       "update_singbox": ["/usr/libexec/sight/homeproxy", "update-singbox"]
     },

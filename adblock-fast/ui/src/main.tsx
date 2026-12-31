@@ -8,6 +8,7 @@ import {
 	PageHeader,
 	SectionCard,
 	createAppApi,
+	formatDateTime,
 	formatNumber,
 	type AppMountProps,
 } from '@sight/sdk';
@@ -35,6 +36,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [updating, setUpdating] = useState(false);
 	const [percent, setPercent] = useState(0);
 	const [logs, setLogs] = useState<string[]>([]);
+	const [checkInput, setCheckInput] = useState('');
+	const [checkResult, setCheckResult] = useState<{
+		domain: string;
+		result: 'allowed' | 'blocked' | 'clean';
+		effective_mode: string;
+	} | null>(null);
 	const closeStreamRef = useRef<(() => void) | null>(null);
 
 	const loadAll = async () => {
@@ -89,6 +96,29 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			await api.action('apply', cfg);
 			setNotice(tr('status.applied'));
 			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleCheckDomain = async () => {
+		const target = checkInput.trim();
+		const invalid = validateCustomDomains(target);
+		if (!target || invalid) {
+			setError(new Error(tr('error.invalid_domain')));
+			return;
+		}
+		setSaving(true);
+		setError(null);
+		try {
+			const res = await api.action<{
+				domain: string;
+				result: 'allowed' | 'blocked' | 'clean';
+				effective_mode: string;
+			}>('check_domain', { domain: target });
+			setCheckResult(res);
 		} catch (err) {
 			setError(err);
 		} finally {
@@ -194,6 +224,13 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							<div class="mt-1 text-base font-bold tabular-nums text-heading">
 								{formatNumber(status.blocked_domains)}
 							</div>
+							{status.last_updated_ts > 0 && (
+								<div class="text-muted">
+									{tr('status.last_updated', {
+										time: formatDateTime(status.last_updated_ts),
+									})}
+								</div>
+							)}
 						</div>
 					</div>
 				</SectionCard>
@@ -275,6 +312,44 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					</div>
 				</SectionCard>
 			)}
+
+			<SectionCard title={tr('section.check')}>
+				<div class="flex flex-wrap gap-2">
+					<input
+						type="text"
+						class={`${INPUT_CLS} max-w-sm`}
+						value={checkInput}
+						placeholder={tr('check.placeholder')}
+						onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
+						onKeyDown={e => {
+							if (e.key === 'Enter') {
+								e.preventDefault();
+								void handleCheckDomain();
+							}
+						}}
+					/>
+					<button
+						type="button"
+						disabled={saving || checkInput.trim() === ''}
+						class={BTN_PRIMARY_CLS}
+						onClick={() => void handleCheckDomain()}
+					>
+						{tr('action.check')}
+					</button>
+				</div>
+				{checkResult && (
+					<p class="mt-2 text-xs font-medium text-heading">
+						{checkResult.result === 'allowed'
+							? tr('check.allowed', { domain: checkResult.domain })
+							: checkResult.result === 'blocked'
+								? tr('check.blocked', {
+										domain: checkResult.domain,
+										mode: checkResult.effective_mode,
+									})
+								: tr('check.clean', { domain: checkResult.domain })}
+					</p>
+				)}
+			</SectionCard>
 
 			<SectionCard
 				title={tr('section.update')}

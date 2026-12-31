@@ -15,7 +15,7 @@ function runExec(action: string, payload?: unknown, env?: Record<string, string>
 	});
 }
 
-describe('sight-app-adblock-fast logic & mode-1 exec fixture', () => {
+describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 	it('parses and validates custom domain entries', () => {
 		expect(parseCustomDomains('ads.example.com, Tracker.Test.org')).toEqual([
 			'ads.example.com',
@@ -38,7 +38,7 @@ describe('sight-app-adblock-fast logic & mode-1 exec fixture', () => {
 		};
 
 		try {
-			// 1. 未启用 HomeProxy：auto 自动使用独立 dnsmasq 过滤
+			// 1. 未启用 HomeProxy：auto 自动使用独立 dnsmasq 过滤，并排除白名单域名
 			const res1 = JSON.parse(
 				runExec(
 					'apply',
@@ -46,16 +46,27 @@ describe('sight-app-adblock-fast logic & mode-1 exec fixture', () => {
 						enabled: true,
 						mode: 'auto',
 						sources: 'anti-ad',
-						blocked_custom: 'ad.test.local',
-						allowed_custom: '',
+						blocked_custom: 'ad.test.local,keep.test.local',
+						allowed_custom: 'keep.test.local',
 					},
 					env,
 				),
 			);
 			expect(res1.effective_mode).toBe('dnsmasq');
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
-			expect(fs.readFileSync(path.join(dnsmasqDir, 'sight-adblock.conf'), 'utf8')).toContain(
-				'local=/ad.test.local/',
+			const dnsmasqText = fs.readFileSync(path.join(dnsmasqDir, 'sight-adblock.conf'), 'utf8');
+			expect(dnsmasqText).toContain('local=/ad.test.local/');
+			expect(dnsmasqText).not.toContain('local=/keep.test.local/');
+
+			// 验证域名拦截查询（blocked / allowed / clean）
+			expect(JSON.parse(runExec('check-domain', { domain: 'ad.test.local' }, env)).result).toBe(
+				'blocked',
+			);
+			expect(JSON.parse(runExec('check-domain', { domain: 'keep.test.local' }, env)).result).toBe(
+				'allowed',
+			);
+			expect(JSON.parse(runExec('check-domain', { domain: 'clean.example.com' }, env)).result).toBe(
+				'clean',
 			);
 
 			// 2. 启用 HomeProxy 后：auto 自动切换为 singbox_ruleset 并清理 dnsmasq 规则避免冲突

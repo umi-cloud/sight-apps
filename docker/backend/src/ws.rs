@@ -322,6 +322,152 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
+/// 流式拉取镜像：转发 Docker `POST /images/create?fromImage=...` 的逐行进度 JSON 到 WebSocket。
+pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: String) {
+    let stream = match UnixStream::connect(client.socket_path()).await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker daemon unreachable: {e}") }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+            )
+            .await;
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let encoded = percent_encode_query(&image);
+    let req = match Request::builder()
+        .method(Method::POST)
+        .uri(format!("/images/create?fromImage={encoded}"))
+        .header("Host", "localhost")
+        .body(Full::new(Bytes::new()))
+    {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+
+    let resp = match sender.send_request(req).await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker pull HTTP {}", r.status().as_u16()) }),
+            )
+            .await;
+            return;
+        }
+        Err(e) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let mut body = resp.into_body();
+    let mut pending = Vec::<u8>::new();
+    let mut had_error = false;
+
+    loop {
+        tokio::select! {
+            frame = body.frame() => {
+                match frame {
+                    Some(Ok(f)) => {
+                        if let Some(chunk) = f.data_ref() {
+                            pending.extend_from_slice(chunk);
+                            while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                                let raw = String::from_utf8_lossy(&pending[..pos]).trim().to_string();
+                                pending.drain(..=pos);
+                                if raw.is_empty() {
+                                    continue;
+                                }
+                                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                                    if let Some(err_msg) = v.get("error").and_then(Value::as_str) {
+                                        let _ = send_ws_json(&mut ws, &json!({
+                                            "type": "error",
+                                            "code": "bad_gateway",
+                                            "message": err_msg
+                                        })).await;
+                                        return;
+                                    }
+                                    let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+                                    let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                                    let progress = v.get("progress").and_then(Value::as_str).unwrap_or("");
+                                    let line = if id.is_empty() {
+                                        format!("{status} {progress}").trim().to_string()
+                                    } else {
+                                        format!("{id}: {status} {progress}").trim().to_string()
+                                    };
+                                    if !line.is_empty()
+                                        && !send_ws_json(&mut ws, &json!({ "type": "log", "line": line })).await
+                                    {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        had_error = true;
+                        let _ = send_ws_json(&mut ws, &json!({
+                            "type": "error",
+                            "code": "bad_gateway",
+                            "message": e.to_string()
+                        })).await;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            incoming = ws.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if !had_error {
+        let _ = send_ws_json(
+            &mut ws,
+            &json!({ "type": "done", "data": { "image": image } }),
+        )
+        .await;
+    }
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 async fn send_ws_json(ws: &mut WebSocket, val: &Value) -> bool {
     let Ok(text) = serde_json::to_string(val) else {
         return false;

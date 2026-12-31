@@ -1,6 +1,7 @@
 use crate::docker::{
-    aggregate_compose_stacks, is_valid_docker_id, parse_containers, parse_images, parse_networks,
-    DockerClient, DockerError,
+    aggregate_compose_stacks, is_valid_docker_id, is_valid_image_ref, is_valid_project_name,
+    parse_container_detail, parse_containers, parse_images, parse_networks, DockerClient,
+    DockerError,
 };
 use crate::ws;
 use axum::body::Body;
@@ -56,18 +57,29 @@ pub struct ExecQuery {
     pub shell: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct PullQuery {
+    pub image: String,
+}
+
 pub fn build_router(state: Arc<DockerState>) -> Router {
     Router::new()
         .route("/status", get(get_status))
         .route("/containers", get(list_containers))
+        .route(
+            "/containers/{id}",
+            get(inspect_container).delete(remove_container),
+        )
         .route("/containers/{id}/{action}", post(container_action))
-        .route("/containers/{id}", delete(remove_container))
         .route("/containers/{id}/logs", get(ws_container_logs))
         .route("/containers/{id}/exec", get(ws_container_exec))
         .route("/images", get(list_images))
+        .route("/images/pull", get(ws_pull_image))
         .route("/images/{id}", delete(remove_image))
         .route("/networks", get(list_networks))
         .route("/compose", get(list_compose))
+        .route("/compose/{project}/{action}", post(compose_action))
+        .route("/prune", post(prune_unused))
         .layer(middleware::from_fn(require_sight_context))
         .with_state(state)
 }
@@ -171,6 +183,27 @@ async fn list_containers(State(state): State<Arc<DockerState>>) -> Response {
     }
 }
 
+async fn inspect_container(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_docker_id(&id) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid container identifier",
+        );
+    }
+    match state
+        .client
+        .get_json(&format!("/containers/{id}/json"))
+        .await
+    {
+        Ok(val) => Json(parse_container_detail(&val)).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
 async fn container_action(
     State(state): State<Arc<DockerState>>,
     AxumPath((id, action)): AxumPath<(String, String)>,
@@ -266,6 +299,93 @@ async fn list_compose(State(state): State<Arc<DockerState>>) -> Response {
         Ok(val) => Json(json!({ "stacks": aggregate_compose_stacks(&val) })).into_response(),
         Err(err) => docker_error_response(err),
     }
+}
+
+async fn compose_action(
+    State(state): State<Arc<DockerState>>,
+    AxumPath((project, action)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_project_name(&project) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Compose project name",
+        );
+    }
+    if !matches!(action.as_str(), "start" | "stop" | "restart") {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Unsupported Compose action",
+        );
+    }
+    let containers_raw = match state.client.get_json("/containers/json?all=1").await {
+        Ok(v) => v,
+        Err(err) => return docker_error_response(err),
+    };
+    let targets: Vec<String> = parse_containers(&containers_raw)
+        .into_iter()
+        .filter(|c| c.compose_project.as_deref() == Some(project.as_str()))
+        .map(|c| c.id)
+        .collect();
+    if targets.is_empty() {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Compose project not found",
+        );
+    }
+    let mut affected = 0usize;
+    for cid in &targets {
+        if state
+            .client
+            .post_json(&format!("/containers/{cid}/{action}"), None)
+            .await
+            .is_ok()
+        {
+            affected += 1;
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "project": project,
+        "action": action,
+        "affected": affected,
+        "total": targets.len(),
+    }))
+    .into_response()
+}
+
+async fn prune_unused(State(state): State<Arc<DockerState>>) -> Response {
+    let c_res = state.client.post_json("/containers/prune", None).await;
+    let i_res = state.client.post_json("/images/prune", None).await;
+    let mut reclaimed: u64 = 0;
+    if let Ok(v) = c_res {
+        reclaimed =
+            reclaimed.saturating_add(v.get("SpaceReclaimed").and_then(Value::as_u64).unwrap_or(0));
+    }
+    if let Ok(v) = i_res {
+        reclaimed =
+            reclaimed.saturating_add(v.get("SpaceReclaimed").and_then(Value::as_u64).unwrap_or(0));
+    }
+    Json(json!({ "ok": true, "reclaimed_bytes": reclaimed })).into_response()
+}
+
+async fn ws_pull_image(
+    State(state): State<Arc<DockerState>>,
+    Query(query): Query<PullQuery>,
+    ws_upgrade: WebSocketUpgrade,
+) -> Response {
+    let image = query.image.trim().to_string();
+    if !is_valid_image_ref(&image) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid image reference",
+        );
+    }
+    let client = state.client.clone();
+    ws_upgrade.on_upgrade(move |socket| ws::stream_image_pull(socket, client, image))
 }
 
 async fn ws_container_logs(
@@ -369,6 +489,32 @@ mod tests {
                         }
                     ]))
                 }),
+            )
+            .route(
+                "/containers/{id}/json",
+                get(|| async {
+                    Json(json!({
+                        "Id": "abcdef1234567890",
+                        "Name": "/web-app",
+                        "Config": {
+                            "Image": "nginx:alpine",
+                            "Cmd": ["nginx", "-g", "daemon off;"],
+                            "Env": ["TZ=Asia/Shanghai", "DB_PASSWORD=supersecret"]
+                        },
+                        "State": { "Status": "running" },
+                        "HostConfig": { "RestartPolicy": { "Name": "unless-stopped" } },
+                        "Mounts": [{ "Source": "/opt/web", "Destination": "/usr/share/nginx/html", "RW": false }],
+                        "NetworkSettings": { "Networks": { "bridge": { "IPAddress": "172.17.0.2" } } }
+                    }))
+                }),
+            )
+            .route(
+                "/containers/prune",
+                post(|| async { Json(json!({ "SpaceReclaimed": 1024 })) }),
+            )
+            .route(
+                "/images/prune",
+                post(|| async { Json(json!({ "SpaceReclaimed": 2048 })) }),
             )
             .route(
                 "/containers/{id}/start",
@@ -517,6 +663,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(comp["stacks"][0]["project"], "media");
         assert_eq!(comp["stacks"][0]["running"], 1);
+
+        let (status, detail) =
+            send_req(&app, Method::GET, "/containers/abcdef1234567890", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(detail["restart_policy"], "unless-stopped");
+        assert_eq!(detail["env"][1], "DB_PASSWORD=***");
+
+        let (status, comp_act) = send_req(&app, Method::POST, "/compose/media/start", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(comp_act["affected"], 1);
+
+        let (status, pruned) = send_req(&app, Method::POST, "/prune", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(pruned["reclaimed_bytes"], 3072);
 
         handle.abort();
         let _ = std::fs::remove_dir_all(sock.parent().unwrap());

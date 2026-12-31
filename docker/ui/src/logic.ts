@@ -50,8 +50,21 @@ export interface DockerComposeStack {
 	services: string[];
 }
 
+export interface DockerContainerDetail {
+	id: string;
+	name: string;
+	image: string;
+	state: string;
+	restart_policy: string;
+	cmd: string[];
+	env: string[];
+	mounts: string[];
+	networks: string[];
+}
+
 export type DockerTab = 'containers' | 'images' | 'networks' | 'compose';
 export type ContainerAction = 'start' | 'stop' | 'restart';
+export type ContainerStateFilter = 'all' | 'running' | 'stopped';
 
 export function buildAppWsUrl(
 	protocol: string,
@@ -71,19 +84,28 @@ export function primaryImageTag(img: DockerImage): string {
 	return img.repo_tags[0] ?? `<none> (${img.short_id})`;
 }
 
+export function isValidImageInput(raw: string): boolean {
+	const trimmed = raw.trim();
+	return trimmed.length > 0 && trimmed.length <= 255 && !trimmed.includes('..') && /^[a-zA-Z0-9/:._@-]+$/.test(trimmed);
+}
+
 export function filterContainers(
 	list: readonly DockerContainer[],
 	query: string,
+	stateFilter: ContainerStateFilter = 'all',
 ): DockerContainer[] {
 	const q = query.trim().toLowerCase();
-	if (!q) return [...list];
-	return list.filter(
-		c =>
+	return list.filter(c => {
+		if (stateFilter === 'running' && !isRunningState(c.state)) return false;
+		if (stateFilter === 'stopped' && isRunningState(c.state)) return false;
+		if (!q) return true;
+		return (
 			c.name.toLowerCase().includes(q) ||
 			c.image.toLowerCase().includes(q) ||
 			c.short_id.toLowerCase().includes(q) ||
-			(c.compose_project?.toLowerCase().includes(q) ?? false),
-	);
+			(c.compose_project?.toLowerCase().includes(q) ?? false)
+		);
+	});
 }
 
 export function interpolate(

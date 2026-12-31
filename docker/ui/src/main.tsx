@@ -18,10 +18,13 @@ import {
 	filterContainers,
 	interpolate,
 	isRunningState,
+	isValidImageInput,
 	primaryImageTag,
 	type ContainerAction,
+	type ContainerStateFilter,
 	type DockerComposeStack,
 	type DockerContainer,
+	type DockerContainerDetail,
 	type DockerImage,
 	type DockerNetwork,
 	type DockerStatus,
@@ -41,13 +44,24 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [networks, setNetworks] = useState<DockerNetwork[]>([]);
 	const [stacks, setStacks] = useState<DockerComposeStack[]>([]);
 	const [search, setSearch] = useState('');
+	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
 	const [loading, setLoading] = useState(true);
 	const [busyId, setBusyId] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
 
 	const [confirmRemove, setConfirmRemove] = useState<
 		{ kind: 'container'; id: string; label: string } | { kind: 'image'; id: string; label: string } | null
 	>(null);
+
+	// 容器详情
+	const [detail, setDetail] = useState<DockerContainerDetail | null>(null);
+
+	// 镜像拉取流
+	const [pullRef, setPullRef] = useState('');
+	const [pulling, setPulling] = useState(false);
+	const [pullLogs, setPullLogs] = useState<string[]>([]);
+	const pullWsRef = useRef<WebSocket | null>(null);
 
 	// 实时日志抽屉
 	const [logsTarget, setLogsTarget] = useState<DockerContainer | null>(null);
@@ -94,6 +108,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 	useEffect(() => {
 		void loadAll();
+		return () => {
+			pullWsRef.current?.close();
+		};
 	}, []);
 
 	useEffect(() => {
@@ -192,6 +209,88 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		}
 	};
 
+	const inspectContainer = async (id: string) => {
+		setBusyId(id);
+		setError(null);
+		try {
+			const res = await api.request<DockerContainerDetail>(`/containers/${encodeURIComponent(id)}`);
+			setDetail(res);
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const runComposeAction = async (project: string, action: ContainerAction) => {
+		setBusyId(`compose:${project}`);
+		setError(null);
+		try {
+			await api.request(`/compose/${encodeURIComponent(project)}/${action}`, { method: 'POST' });
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handlePrune = async () => {
+		setBusyId('prune');
+		setError(null);
+		setNotice(null);
+		try {
+			const res = await api.request<{ reclaimed_bytes: number }>('/prune', { method: 'POST' });
+			setNotice(tr('prune.done', { size: formatBytes(res.reclaimed_bytes ?? 0) }));
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const startPullImage = () => {
+		const image = pullRef.trim();
+		if (!isValidImageInput(image)) {
+			setError(new Error(tr('images.pull_invalid')));
+			return;
+		}
+		pullWsRef.current?.close();
+		setPulling(true);
+		setPullLogs([]);
+		setError(null);
+		const url = buildAppWsUrl(
+			window.location.protocol,
+			window.location.host,
+			`/images/pull?image=${encodeURIComponent(image)}`,
+		);
+		const ws = new WebSocket(url);
+		pullWsRef.current = ws;
+		ws.onmessage = ev => {
+			if (typeof ev.data !== 'string') return;
+			try {
+				const frame = JSON.parse(ev.data) as { type?: string; line?: string; message?: string };
+				if (frame.type === 'log' && typeof frame.line === 'string') {
+					setPullLogs(prev => [...prev.slice(-199), frame.line!]);
+				} else if (frame.type === 'done') {
+					setPulling(false);
+					setPullLogs(prev => [...prev, tr('images.pull_done')]);
+					setPullRef('');
+					void loadAll();
+				} else if (frame.type === 'error' && typeof frame.message === 'string') {
+					setPulling(false);
+					setPullLogs(prev => [...prev, `[error] ${frame.message}`]);
+				}
+			} catch {
+				// 忽略非法帧
+			}
+		};
+		ws.onclose = () => {
+			setPulling(false);
+		};
+	};
+
 	const executeRemove = async () => {
 		if (!confirmRemove) return;
 		setBusyId(confirmRemove.id);
@@ -223,25 +322,42 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		setExecInput('');
 	};
 
-	const visibleContainers = filterContainers(containers, search);
+	const visibleContainers = filterContainers(containers, search, stateFilter);
 
 	return (
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
 				actions={
-					<button
-						type="button"
-						class={BTN_DEFAULT_CLS}
-						disabled={loading}
-						onClick={() => void loadAll()}
-					>
-						{tr('action.refresh')}
-					</button>
+					<div class="flex flex-wrap gap-2">
+						{status?.running && (
+							<button
+								type="button"
+								class={BTN_DEFAULT_CLS}
+								disabled={busyId === 'prune'}
+								onClick={() => void handlePrune()}
+							>
+								{tr('action.prune')}
+							</button>
+						)}
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							disabled={loading}
+							onClick={() => void loadAll()}
+						>
+							{tr('action.refresh')}
+						</button>
+					</div>
 				}
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
+			{notice && (
+				<div class="sight-card border-[var(--status-success-text)] p-3 text-xs text-heading">
+					{notice}
+				</div>
+			)}
 
 			{status && !status.running && (
 				<section class="sight-card p-5 text-sm text-muted">{tr('daemon.offline')}</section>
@@ -305,13 +421,31 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						<SectionCard
 							title={tr('tab.containers')}
 							actions={
-								<input
-									type="search"
-									value={search}
-									onInput={e => setSearch((e.target as HTMLInputElement).value)}
-									placeholder={tr('containers.search')}
-									class={`${INPUT_CLS} max-w-xs`}
-								/>
+								<div class="flex flex-wrap items-center gap-2">
+									{(
+										[
+											['all', 'containers.filter_all'],
+											['running', 'containers.filter_running'],
+											['stopped', 'containers.filter_stopped'],
+										] as const
+									).map(([fKey, fLabel]) => (
+										<button
+											key={fKey}
+											type="button"
+											class={stateFilter === fKey ? BTN_PRIMARY_CLS : BTN_DEFAULT_CLS}
+											onClick={() => setStateFilter(fKey)}
+										>
+											{tr(fLabel)}
+										</button>
+									))}
+									<input
+										type="search"
+										value={search}
+										onInput={e => setSearch((e.target as HTMLInputElement).value)}
+										placeholder={tr('containers.search')}
+										class={`${INPUT_CLS} max-w-xs`}
+									/>
+								</div>
 							}
 							flush
 						>
@@ -384,6 +518,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																</button>
 																<button
 																	type="button"
+																	disabled={disabled}
+																	class={BTN_DEFAULT_CLS}
+																	onClick={() => void inspectContainer(c.id)}
+																>
+																	{tr('action.detail')}
+																</button>
+																<button
+																	type="button"
 																	class={BTN_DEFAULT_CLS}
 																	onClick={() => setLogsTarget(c)}
 																>
@@ -421,7 +563,34 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					)}
 
 					{tab === 'images' && (
-						<SectionCard title={tr('tab.images')} flush>
+						<SectionCard
+							title={tr('tab.images')}
+							actions={
+								<div class="flex items-center gap-2">
+									<input
+										type="text"
+										value={pullRef}
+										onInput={e => setPullRef((e.target as HTMLInputElement).value)}
+										placeholder={tr('images.pull_placeholder')}
+										class={`${INPUT_CLS} max-w-xs`}
+									/>
+									<button
+										type="button"
+										disabled={pulling || pullRef.trim() === ''}
+										class={BTN_PRIMARY_CLS}
+										onClick={startPullImage}
+									>
+										{tr('action.pull')}
+									</button>
+								</div>
+							}
+							flush
+						>
+							{pullLogs.length > 0 && (
+								<div class="p-4 pb-0">
+									<pre class="sight-docker-terminal">{pullLogs.join('\n')}</pre>
+								</div>
+							)}
 							{images.length === 0 ? (
 								<EmptyState message={tr('images.empty')} />
 							) : (
@@ -511,21 +680,53 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 												<th class="px-4 py-2.5">{tr('containers.state')}</th>
 												<th class="px-4 py-2.5">{tr('compose.services')}</th>
 												<th class="px-4 py-2.5">{tr('compose.workdir')}</th>
+												<th class="px-4 py-2.5 text-right">{tr('containers.actions')}</th>
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
-											{stacks.map(st => (
-												<tr key={st.project}>
-													<td class="px-4 py-2.5 font-semibold text-heading">{st.project}</td>
-													<td class="px-4 py-2.5 tabular-nums text-text">
-														{tr('compose.running', { running: st.running, total: st.total })}
-													</td>
-													<td class="px-4 py-2.5 font-mono text-text">
-														{st.services.join(', ') || '-'}
-													</td>
-													<td class="px-4 py-2.5 font-mono text-muted">{st.working_dir ?? '-'}</td>
-												</tr>
-											))}
+											{stacks.map(st => {
+												const disabled = busyId === `compose:${st.project}`;
+												return (
+													<tr key={st.project}>
+														<td class="px-4 py-2.5 font-semibold text-heading">{st.project}</td>
+														<td class="px-4 py-2.5 tabular-nums text-text">
+															{tr('compose.running', { running: st.running, total: st.total })}
+														</td>
+														<td class="px-4 py-2.5 font-mono text-text">
+															{st.services.join(', ') || '-'}
+														</td>
+														<td class="px-4 py-2.5 font-mono text-muted">{st.working_dir ?? '-'}</td>
+														<td class="px-4 py-2.5 text-right">
+															<div class="inline-flex gap-1">
+																<button
+																	type="button"
+																	disabled={disabled}
+																	class={BTN_DEFAULT_CLS}
+																	onClick={() => void runComposeAction(st.project, 'start')}
+																>
+																	{tr('action.start')}
+																</button>
+																<button
+																	type="button"
+																	disabled={disabled}
+																	class={BTN_DEFAULT_CLS}
+																	onClick={() => void runComposeAction(st.project, 'stop')}
+																>
+																	{tr('action.stop')}
+																</button>
+																<button
+																	type="button"
+																	disabled={disabled}
+																	class={BTN_DEFAULT_CLS}
+																	onClick={() => void runComposeAction(st.project, 'restart')}
+																>
+																	{tr('action.restart')}
+																</button>
+															</div>
+														</td>
+													</tr>
+												);
+											})}
 										</tbody>
 									</table>
 								</div>
@@ -533,6 +734,40 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						</SectionCard>
 					)}
 				</>
+			)}
+
+			{detail && (
+				<SectionCard
+					title={tr('detail.title', { name: detail.name })}
+					actions={
+						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setDetail(null)}>
+							{tr('common.close')}
+						</button>
+					}
+				>
+					<div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+						<div>
+							<div class="text-muted">{tr('detail.restart_policy')}</div>
+							<div class="mt-0.5 font-mono text-heading">{detail.restart_policy}</div>
+						</div>
+						<div>
+							<div class="text-muted">{tr('detail.cmd')}</div>
+							<div class="mt-0.5 font-mono text-heading">{detail.cmd.join(' ') || '-'}</div>
+						</div>
+						<div>
+							<div class="text-muted">{tr('detail.networks')}</div>
+							<div class="mt-0.5 font-mono text-heading">{detail.networks.join(', ') || '-'}</div>
+						</div>
+						<div>
+							<div class="text-muted">{tr('detail.mounts')}</div>
+							<div class="mt-0.5 font-mono text-heading">{detail.mounts.join('\n') || '-'}</div>
+						</div>
+						<div class="sm:col-span-2">
+							<div class="text-muted">{tr('detail.env')}</div>
+							<pre class="sight-docker-terminal mt-1">{detail.env.join('\n') || '-'}</pre>
+						</div>
+					</div>
+				</SectionCard>
 			)}
 
 			{logsTarget && (

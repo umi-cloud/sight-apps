@@ -13,7 +13,9 @@ import {
 } from '@sight/sdk';
 import {
 	interpolate,
+	usesPasswordAuth,
 	validateHomeProxyConfig,
+	type DiagnoseCheck,
 	type HomeProxyConfig,
 	type HomeProxyStatus,
 	type OutboundType,
@@ -38,6 +40,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [streamBusy, setStreamBusy] = useState(false);
 	const [streamPercent, setStreamPercent] = useState(0);
 	const [streamLogs, setStreamLogs] = useState<string[]>([]);
+	const [diagChecks, setDiagChecks] = useState<DiagnoseCheck[]>([]);
 	const streamCloseRef = useRef<(() => void) | null>(null);
 
 	const loadAll = async () => {
@@ -92,6 +95,19 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			await api.action('apply');
 			setNotice(tr('status.applied'));
 			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const runDiagnose = async () => {
+		setSaving(true);
+		setError(null);
+		try {
+			const res = await api.action<{ checks: DiagnoseCheck[] }>('diagnose');
+			setDiagChecks(res.checks ?? []);
 		} catch (err) {
 			setError(err);
 		} finally {
@@ -332,7 +348,9 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							/>
 						</FormField>
 
-						<FormField label={tr('field.uuid')}>
+						<FormField
+							label={usesPasswordAuth(cfg.outbound_type) ? tr('field.password') : tr('field.uuid')}
+						>
 							<input
 								type="password"
 								class={INPUT_CLS}
@@ -341,14 +359,31 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							/>
 						</FormField>
 
-						<FormField label={tr('field.sni')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.sni}
-								onInput={e => setCfg({ ...cfg, sni: (e.target as HTMLInputElement).value })}
-							/>
-						</FormField>
+						{cfg.outbound_type === 'shadowsocks' ? (
+							<FormField label={tr('field.ss_method')}>
+								<select
+									class={INPUT_CLS}
+									value={cfg.ss_method}
+									onChange={e =>
+										setCfg({ ...cfg, ss_method: (e.target as HTMLSelectElement).value })
+									}
+								>
+									<option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option>
+									<option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
+									<option value="aes-256-gcm">aes-256-gcm</option>
+									<option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
+								</select>
+							</FormField>
+						) : (
+							<FormField label={tr('field.sni')}>
+								<input
+									type="text"
+									class={INPUT_CLS}
+									value={cfg.sni}
+									onInput={e => setCfg({ ...cfg, sni: (e.target as HTMLInputElement).value })}
+								/>
+							</FormField>
+						)}
 
 						<FormField label={tr('field.dns_domestic')}>
 							<input
@@ -418,9 +453,29 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						>
 							{tr('action.update_singbox')}
 						</button>
+						<button
+							type="button"
+							disabled={saving}
+							class={BTN_DEFAULT_CLS}
+							onClick={() => void runDiagnose()}
+						>
+							{tr('action.diagnose')}
+						</button>
 					</div>
 				}
 			>
+				{diagChecks.length > 0 && (
+					<div class="mb-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+						{diagChecks.map(item => (
+							<div key={item.name} class="rounded-lg border border-border-subtle p-2.5">
+								<div class="font-mono text-muted">{item.name}</div>
+								<div class="mt-0.5 font-semibold text-heading">
+									{item.ok ? tr('diag.ok') : tr('diag.fail')}
+								</div>
+							</div>
+						))}
+					</div>
+				)}
 				{streamBusy && (
 					<p class="mb-2 text-xs text-muted">
 						{tr('stream.running', { percent: streamPercent })}

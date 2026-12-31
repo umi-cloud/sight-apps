@@ -10,11 +10,21 @@ export interface HomeProxyConfig {
 	server: string;
 	server_port: number;
 	uuid: string;
+	ss_method: string;
 	sni: string;
 	dns_domestic: string;
 	dns_remote: string;
 	clash_api_addr: string;
 	adblock_ruleset: boolean;
+}
+
+export interface DiagnoseCheck {
+	name: string;
+	ok: boolean;
+}
+
+export function usesPasswordAuth(otype: OutboundType): boolean {
+	return otype === 'trojan' || otype === 'shadowsocks' || otype === 'hysteria2';
 }
 
 export interface HomeProxyStatus {
