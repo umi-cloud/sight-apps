@@ -5,17 +5,19 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
-	Callout,
 	ConfirmModal,
+	CopyButton,
 	Drawer,
 	EmptyState,
 	ErrorBanner,
 	FormField,
 	INPUT_CLS,
 	PageHeader,
+	PageSkeleton,
 	SecretInput,
 	SectionCard,
 	SettingRow,
+	SortableTh,
 	StatCard,
 	StatusHero,
 	Switch,
@@ -23,10 +25,17 @@ import {
 	Tabs,
 	ToggleGroup,
 	createAppApi,
+	errorText,
 	formatNumber,
 	formatRateBps,
+	pushToast,
+	sortCollator,
+	toggleSort,
+	usePageRefresh,
 	useQueryTab,
+	useRequestSeq,
 	type AppMountProps,
+	type SortState,
 } from '@sight/sdk';
 import {
 	interpolate,
@@ -152,8 +161,12 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [subs, setSubs] = useState<HomeProxySubscription[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
-	const [notice, setNotice] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
+	const [nodeSort, setNodeSort] = useState<SortState<'label' | 'type' | 'server'>>({
+		key: 'label',
+		dir: 'asc',
+	});
+	const reqSeq = useRequestSeq();
 
 	// 节点抽屉、订阅表单与删除确认
 	const [showAddNode, setShowAddNode] = useState(false);
@@ -175,6 +188,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const streamCloseRef = useRef<(() => void) | null>(null);
 
 	const loadAll = async () => {
+		const seq = reqSeq.next();
 		setLoading(true);
 		setError(null);
 		try {
@@ -184,16 +198,20 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				api.action<{ nodes: HomeProxyNode[] }>('nodes'),
 				api.action<{ subscriptions: HomeProxySubscription[] }>('subscriptions'),
 			]);
+			if (!reqSeq.isCurrent(seq)) return;
 			setStatus(st);
 			setCfg(c);
 			setNodes(nRes.nodes ?? []);
 			setSubs(sRes.subscriptions ?? []);
 		} catch (err) {
+			if (!reqSeq.isCurrent(seq)) return;
 			setError(err);
 		} finally {
-			setLoading(false);
+			if (reqSeq.isCurrent(seq)) setLoading(false);
 		}
 	};
+
+	usePageRefresh(loadAll);
 
 	useEffect(() => {
 		void loadAll();
@@ -225,14 +243,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 		setSaving(true);
 		setError(null);
-		setNotice(null);
 		try {
 			await api.action('save_config', target);
 			await api.action('apply');
-			setNotice(tr('status.applied'));
+			pushToast(tr('status.applied'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}
@@ -314,13 +332,16 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const handleSyncSubs = async () => {
 		setSaving(true);
 		setError(null);
-		setNotice(null);
 		try {
 			const res = await api.action<{ synced: number; imported: number }>('sync_subscriptions');
-			setNotice(tr('subs.synced', { synced: res.synced ?? 0, imported: res.imported ?? 0 }));
+			pushToast(
+				tr('subs.synced', { synced: res.synced ?? 0, imported: res.imported ?? 0 }),
+				'success',
+			);
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}
@@ -386,10 +407,12 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					setStreamPercent(100);
 					setStreamBusy(false);
 					setStreamLogs(prev => [...prev, tr('stream.done')]);
+					pushToast(tr('stream.done'), 'success');
 					void loadAll();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					setStreamBusy(false);
 					setStreamLogs(prev => [...prev, `[error] ${frame.message}`]);
+					pushToast(frame.message, 'danger');
 				}
 			},
 			onClose() {
@@ -402,6 +425,21 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		});
 		streamCloseRef.current = handle.close;
 	};
+
+	const sortedNodes = [...nodes].sort((a, b) => {
+		const mult = nodeSort.dir === 'asc' ? 1 : -1;
+		if (nodeSort.key === 'type') return sortCollator.compare(a.type, b.type) * mult;
+		if (nodeSort.key === 'server') return sortCollator.compare(a.server, b.server) * mult;
+		return sortCollator.compare(a.label, b.label) * mult;
+	});
+
+	const nodeDrawerDirty = Boolean(
+		shareLink.trim() ||
+			nodeDraft.label.trim() ||
+			nodeDraft.server.trim() ||
+			nodeDraft.secret.trim() ||
+			nodeDraft.sni.trim(),
+	);
 
 	return (
 		<div class="space-y-4">
@@ -428,7 +466,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && <Callout tone="success">{notice}</Callout>}
+
+			{loading && !status && <PageSkeleton cards={3} />}
 
 			{status && (
 				<div class="space-y-3">
@@ -518,20 +557,52 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					flush
 				>
 					{nodes.length === 0 ? (
-						<EmptyState message={tr('nodes.empty')} />
+						<EmptyState
+							message={tr('nodes.empty')}
+							action={
+								<button
+									type="button"
+									class={BTN_PRIMARY_CLS}
+									onClick={() => setShowAddNode(true)}
+								>
+									{tr('action.add_node')}
+								</button>
+							}
+						/>
 					) : (
 						<div class="overflow-x-auto">
 							<table class="w-full text-left text-xs">
 								<thead class="border-b border-border-subtle text-muted">
 									<tr>
-										<th class="px-4 py-2.5 font-medium">{tr('field.node_label')}</th>
-										<th class="px-4 py-2.5 font-medium">{tr('field.outbound_type')}</th>
-										<th class="px-4 py-2.5 font-medium">{tr('field.server')}</th>
+										<SortableTh
+											col="label"
+											sort={nodeSort}
+											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
+											class="px-4 py-2.5 font-medium"
+										>
+											{tr('field.node_label')}
+										</SortableTh>
+										<SortableTh
+											col="type"
+											sort={nodeSort}
+											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
+											class="px-4 py-2.5 font-medium"
+										>
+											{tr('field.outbound_type')}
+										</SortableTh>
+										<SortableTh
+											col="server"
+											sort={nodeSort}
+											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
+											class="px-4 py-2.5 font-medium"
+										>
+											{tr('field.server')}
+										</SortableTh>
 										<th class="px-4 py-2.5 text-right font-medium">{tr('nodes.actions')}</th>
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-border-subtle">
-									{nodes.map(n => {
+									{sortedNodes.map(n => {
 										const active = cfg?.active_node === n.id;
 										const lat = latencies[n.id];
 										const latTone = !lat
@@ -670,14 +741,17 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 											{s.url}
 										</div>
 									</div>
-									<button
-										type="button"
-										disabled={saving}
-										class={BTN_DANGER_GHOST_CLS}
-										onClick={() => setConfirmDelete({ kind: 'sub', id: s.id, label: s.name })}
-									>
-										{tr('action.delete')}
-									</button>
+									<div class="flex items-center gap-1">
+										<CopyButton text={s.url} />
+										<button
+											type="button"
+											disabled={saving}
+											class={BTN_DANGER_GHOST_CLS}
+											onClick={() => setConfirmDelete({ kind: 'sub', id: s.id, label: s.name })}
+										>
+											{tr('action.delete')}
+										</button>
+									</div>
 								</div>
 							))}
 						</div>
@@ -878,8 +952,9 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								/>
 							</SettingRow>
 
-							<SettingRow label={tr('field.clash_api')}>
+							<SettingRow label={tr('field.clash_api')} htmlFor="hp-clash-api">
 								<input
+									id="hp-clash-api"
 									type="text"
 									class={`${INPUT_CLS} max-w-xs font-mono`}
 									value={cfg.clash_api_addr}
@@ -961,6 +1036,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			<Drawer
 				open={showAddNode}
 				title={tr('action.add_node')}
+				dirty={nodeDrawerDirty}
 				onClose={() => setShowAddNode(false)}
 				footer={
 					<div class="flex justify-end gap-2">

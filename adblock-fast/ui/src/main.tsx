@@ -9,6 +9,7 @@ import {
 	FormField,
 	INPUT_CLS,
 	PageHeader,
+	PageSkeleton,
 	SectionCard,
 	SettingRow,
 	StatusHero,
@@ -17,9 +18,13 @@ import {
 	Tabs,
 	ToggleGroup,
 	createAppApi,
+	errorText,
 	formatDateTime,
 	formatNumber,
+	pushToast,
+	usePageRefresh,
 	useQueryTab,
+	useRequestSeq,
 	type AppMountProps,
 } from '@sight/sdk';
 import {
@@ -69,8 +74,8 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [cfg, setCfg] = useState<AdblockConfig | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
-	const [notice, setNotice] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
+	const reqSeq = useRequestSeq();
 
 	const [updating, setUpdating] = useState(false);
 	const [percent, setPercent] = useState(0);
@@ -86,6 +91,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const closeStreamRef = useRef<(() => void) | null>(null);
 
 	const loadAll = async () => {
+		const seq = reqSeq.next();
 		setLoading(true);
 		setError(null);
 		try {
@@ -93,14 +99,18 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				api.action<AdblockStatus>('status'),
 				api.action<AdblockConfig>('config'),
 			]);
+			if (!reqSeq.isCurrent(seq)) return;
 			setStatus(st);
 			setCfg(c);
 		} catch (err) {
+			if (!reqSeq.isCurrent(seq)) return;
 			setError(err);
 		} finally {
-			setLoading(false);
+			if (reqSeq.isCurrent(seq)) setLoading(false);
 		}
 	};
+
+	usePageRefresh(loadAll);
 
 	useEffect(() => {
 		void loadAll();
@@ -145,13 +155,13 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		}
 		setSaving(true);
 		setError(null);
-		setNotice(null);
 		try {
 			await api.action('apply', { ...cfg, enabled: status?.enabled ?? cfg.enabled });
-			setNotice(tr('status.applied'));
+			pushToast(tr('status.applied'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}
@@ -199,10 +209,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					setPercent(100);
 					setUpdating(false);
 					setLogs(prev => [...prev, tr('stream.done')]);
+					pushToast(tr('stream.done'), 'success');
 					void loadAll();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					setUpdating(false);
 					setLogs(prev => [...prev, `[error] ${frame.message}`]);
+					pushToast(frame.message, 'danger');
 				}
 			},
 			onClose() {
@@ -246,7 +258,8 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && <Callout tone="success">{notice}</Callout>}
+
+			{loading && !status && <PageSkeleton cards={2} />}
 
 			{status && (
 				<div class="space-y-2.5">

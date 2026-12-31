@@ -7,6 +7,7 @@ import {
 	BTN_PRIMARY_SM_CLS,
 	Callout,
 	ConfirmModal,
+	CopyButton,
 	DescriptionList,
 	Drawer,
 	EmptyState,
@@ -14,17 +15,26 @@ import {
 	FormField,
 	INPUT_CLS,
 	PageHeader,
+	PageSkeleton,
 	SectionCard,
+	SortableTh,
 	StatCard,
 	TEXTAREA_CLS,
 	Tabs,
 	ToggleGroup,
 	Toolbar,
 	createAppApi,
+	errorText,
 	formatBytes,
 	formatNumber,
+	pushToast,
+	sortCollator,
+	toggleSort,
+	usePageRefresh,
 	useQueryTab,
+	useRequestSeq,
 	type AppMountProps,
+	type SortState,
 } from '@sight/sdk';
 import {
 	buildAppWsUrl,
@@ -119,8 +129,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
 	const [loading, setLoading] = useState(true);
 	const [busyId, setBusyId] = useState<string | null>(null);
-	const [notice, setNotice] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
+	const [containerSort, setContainerSort] = useState<SortState<'name' | 'image' | 'state'>>({
+		key: 'name',
+		dir: 'asc',
+	});
+	const [imageSort, setImageSort] = useState<SortState<'tag' | 'size'>>({
+		key: 'tag',
+		dir: 'asc',
+	});
+	const reqSeq = useRequestSeq();
 
 	const [confirmRemove, setConfirmRemove] = useState<
 		{ kind: 'container'; id: string; label: string } | { kind: 'image'; id: string; label: string } | null
@@ -157,10 +175,12 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const execPreRef = useRef<HTMLPreElement | null>(null);
 
 	const loadAll = async () => {
+		const seq = reqSeq.next();
 		setLoading(true);
 		setError(null);
 		try {
 			const st = await api.request<DockerStatus>('/status');
+			if (!reqSeq.isCurrent(seq)) return;
 			setStatus(st);
 			if (st.running) {
 				const [cRes, iRes, nRes, sRes, fRes, setRes] = await Promise.all([
@@ -171,6 +191,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					api.request<{ files: DockerComposeFile[] }>('/compose/files'),
 					api.request<DockerSettings>('/settings'),
 				]);
+				if (!reqSeq.isCurrent(seq)) return;
 				setContainers(cRes.containers ?? []);
 				setImages(iRes.images ?? []);
 				setNetworks(nRes.networks ?? []);
@@ -185,11 +206,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				setStacks([]);
 			}
 		} catch (err) {
+			if (!reqSeq.isCurrent(seq)) return;
 			setError(err);
 		} finally {
-			setLoading(false);
+			if (reqSeq.isCurrent(seq)) setLoading(false);
 		}
 	};
+
+	usePageRefresh(loadAll);
 
 	useEffect(() => {
 		void loadAll();
@@ -325,7 +349,6 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		if (!project || !composeYaml.trim()) return;
 		setBusyId('compose:save');
 		setError(null);
-		setNotice(null);
 		try {
 			await api.request('/compose/files', {
 				method: 'POST',
@@ -334,10 +357,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			if (deployAfter) {
 				await api.request(`/compose/${encodeURIComponent(project)}/deploy`, { method: 'POST' });
 			}
-			setNotice(tr('compose.saved'));
+			pushToast(tr('compose.saved'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setBusyId(null);
 		}
@@ -346,7 +370,6 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const handleSaveSettings = async () => {
 		setBusyId('settings');
 		setError(null);
-		setNotice(null);
 		try {
 			const registry_mirrors = mirrorsText
 				.split('\n')
@@ -356,10 +379,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				method: 'PUT',
 				body: { registry_mirrors, data_root: dataRoot.trim() },
 			});
-			setNotice(tr('settings.saved'));
+			pushToast(tr('settings.saved'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setBusyId(null);
 		}
@@ -407,13 +431,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const handlePrune = async () => {
 		setBusyId('prune');
 		setError(null);
-		setNotice(null);
 		try {
 			const res = await api.request<{ reclaimed_bytes: number }>('/prune', { method: 'POST' });
-			setNotice(tr('prune.done', { size: formatBytes(res.reclaimed_bytes ?? 0) }));
+			pushToast(tr('prune.done', { size: formatBytes(res.reclaimed_bytes ?? 0) }), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setBusyId(null);
 		}
@@ -445,11 +469,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				} else if (frame.type === 'done') {
 					setPulling(false);
 					setPullLogs(prev => [...prev, tr('images.pull_done')]);
+					pushToast(tr('images.pull_done'), 'success');
 					setPullRef('');
 					void loadAll();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					setPulling(false);
 					setPullLogs(prev => [...prev, `[error] ${frame.message}`]);
+					pushToast(frame.message, 'danger');
 				}
 			} catch {
 				// 忽略非法帧
@@ -497,7 +523,26 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		ws.send(new Uint8Array([0x03]));
 	};
 
-	const visibleContainers = filterContainers(containers, search, stateFilter);
+	const visibleContainers = [...filterContainers(containers, search, stateFilter)].sort((a, b) => {
+		const mult = containerSort.dir === 'asc' ? 1 : -1;
+		if (containerSort.key === 'image') return sortCollator.compare(a.image, b.image) * mult;
+		if (containerSort.key === 'state') return sortCollator.compare(a.state, b.state) * mult;
+		return sortCollator.compare(a.name, b.name) * mult;
+	});
+
+	const sortedImages = [...images].sort((a, b) => {
+		const mult = imageSort.dir === 'asc' ? 1 : -1;
+		if (imageSort.key === 'size') return (a.size_bytes - b.size_bytes) * mult;
+		return sortCollator.compare(primaryImageTag(a), primaryImageTag(b)) * mult;
+	});
+
+	const createDrawerDirty = Boolean(
+		createImage.trim() ||
+			createName.trim() ||
+			createPorts.trim() ||
+			createBinds.trim() ||
+			createEnv.trim(),
+	);
 
 	return (
 		<div class="space-y-4">
@@ -545,7 +590,8 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && <Callout tone="success">{notice}</Callout>}
+
+			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && !status.running && (
 				<Callout tone="warning">{tr('daemon.offline')}</Callout>
@@ -609,17 +655,51 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								/>
 							</div>
 							{visibleContainers.length === 0 ? (
-								<EmptyState message={tr('containers.empty')} />
+								<EmptyState
+									message={tr('containers.empty')}
+									action={
+										containers.length === 0 ? (
+											<button
+												type="button"
+												class={BTN_PRIMARY_CLS}
+												onClick={() => setShowCreate(true)}
+											>
+												{tr('action.create')}
+											</button>
+										) : undefined
+									}
+								/>
 							) : (
 								<div class="overflow-x-auto">
 									<table class="w-full text-left text-xs">
 										<thead class="border-b border-border-subtle text-muted">
 											<tr>
-												<th class="px-4 py-2.5">{tr('containers.name')}</th>
-												<th class="px-4 py-2.5">{tr('containers.image')}</th>
-												<th class="px-4 py-2.5">{tr('containers.state')}</th>
-												<th class="px-4 py-2.5">{tr('containers.ports')}</th>
-												<th class="px-4 py-2.5 text-right">{tr('containers.actions')}</th>
+												<SortableTh
+													col="name"
+													sort={containerSort}
+													onSort={col => setContainerSort(prev => toggleSort(prev, col))}
+													class="px-4 py-2.5 font-medium"
+												>
+													{tr('containers.name')}
+												</SortableTh>
+												<SortableTh
+													col="image"
+													sort={containerSort}
+													onSort={col => setContainerSort(prev => toggleSort(prev, col))}
+													class="px-4 py-2.5 font-medium"
+												>
+													{tr('containers.image')}
+												</SortableTh>
+												<SortableTh
+													col="state"
+													sort={containerSort}
+													onSort={col => setContainerSort(prev => toggleSort(prev, col))}
+													class="px-4 py-2.5 font-medium"
+												>
+													{tr('containers.state')}
+												</SortableTh>
+												<th class="px-4 py-2.5 font-medium">{tr('containers.ports')}</th>
+												<th class="px-4 py-2.5 text-right font-medium">{tr('containers.actions')}</th>
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
@@ -789,14 +869,29 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									<table class="w-full text-left text-xs">
 										<thead class="border-b border-border-subtle text-muted">
 											<tr>
-												<th class="px-4 py-2.5 font-medium">{tr('images.tag')}</th>
+												<SortableTh
+													col="tag"
+													sort={imageSort}
+													onSort={col => setImageSort(prev => toggleSort(prev, col))}
+													class="px-4 py-2.5 font-medium"
+												>
+													{tr('images.tag')}
+												</SortableTh>
 												<th class="px-4 py-2.5 font-medium">{tr('images.id')}</th>
-												<th class="px-4 py-2.5 text-right font-medium">{tr('images.size')}</th>
+												<SortableTh
+													col="size"
+													sort={imageSort}
+													onSort={col => setImageSort(prev => toggleSort(prev, col))}
+													align="right"
+													class="px-4 py-2.5 font-medium"
+												>
+													{tr('images.size')}
+												</SortableTh>
 												<th class="px-4 py-2.5 text-right font-medium">{tr('containers.actions')}</th>
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
-											{images.map(img => {
+											{sortedImages.map(img => {
 												const tag = primaryImageTag(img);
 												return (
 													<tr key={img.id} class="sight-docker-row">
@@ -1046,6 +1141,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<Drawer
 				open={showCreate && Boolean(status?.running)}
 				title={tr('create.title')}
+				dirty={createDrawerDirty}
 				onClose={() => setShowCreate(false)}
 				footer={
 					<div class="flex justify-end gap-2">
@@ -1175,6 +1271,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				onClose={() => setLogsTarget(null)}
 				footer={
 					<div class="flex justify-end gap-2">
+						{logLines.length > 0 && <CopyButton text={logLines.join('\n')} />}
 						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
 							{tr('action.clear')}
 						</button>

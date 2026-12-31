@@ -82,6 +82,7 @@ declare module '@sight/sdk' {
 	export function SettingRow(props: {
 		label: string;
 		description?: string;
+		htmlFor?: string;
 		children: ComponentChildren;
 	}): JSX.Element;
 
@@ -96,7 +97,41 @@ declare module '@sight/sdk' {
 		action?: ComponentChildren;
 	}): JSX.Element;
 
-	export function EmptyState(props: { message: string }): JSX.Element;
+	export function EmptyState(props: {
+		message: string;
+		action?: ComponentChildren;
+	}): JSX.Element;
+
+	export function Skeleton(props: { class?: string }): JSX.Element;
+	export function PageSkeleton(props: { cards?: number }): JSX.Element;
+	export function TableSkeleton(props: { rows?: number }): JSX.Element;
+
+	export function CopyButton(props: {
+		text: string;
+		label?: string;
+		class?: string;
+		silent?: boolean;
+	}): JSX.Element;
+
+	export type SortDir = 'asc' | 'desc';
+	export interface SortState<K extends string = string> {
+		key: K;
+		dir: SortDir;
+	}
+	export const sortCollator: Intl.Collator;
+	export function toggleSort<K extends string>(
+		prev: SortState<K>,
+		key: K,
+		defaultDir?: SortDir,
+	): SortState<K>;
+	export function SortableTh<K extends string>(props: {
+		col: K;
+		sort: SortState<K>;
+		onSort: (col: K) => void;
+		align?: 'left' | 'right';
+		class?: string;
+		children: ComponentChildren;
+	}): JSX.Element;
 
 	export function SecretInput(props: {
 		value: string;
@@ -112,6 +147,7 @@ declare module '@sight/sdk' {
 		label: string;
 		hint?: string;
 		error?: string;
+		asGroup?: boolean;
 		children: ComponentChildren;
 	}): JSX.Element;
 
@@ -201,6 +237,7 @@ declare module '@sight/sdk' {
 		open: boolean;
 		title: string;
 		badge?: ComponentChildren;
+		dirty?: boolean;
 		onClose: () => void;
 		footer?: ComponentChildren;
 		children: ComponentChildren;
@@ -221,7 +258,21 @@ declare module '@sight/sdk' {
 	export function t(key: string, params?: Record<string, string | number>): string;
 	export function errorText(err: unknown): string;
 	export function formatDateTime(ts: number): string;
-	export function formatNumber(val: number): string;
+	export function formatNumber(val: number, opts?: Intl.NumberFormatOptions): string;
+
+	export type ToastTone = 'success' | 'info' | 'warning' | 'danger';
+	export function pushToast(
+		message: string,
+		tone?: ToastTone,
+		opts?: { durationMs?: number },
+	): number;
+	export function dismissToast(id: number): void;
+	export function copyToClipboard(text: string): Promise<boolean>;
+	export function usePageRefresh(handler: () => Promise<void> | void): void;
+	export function useRequestSeq(): {
+		next: () => number;
+		isCurrent: (seq: number) => boolean;
+	};
 
 	export interface AppStreamCallbacks {
 		onFrame: (frame: Record<string, unknown>) => void;
