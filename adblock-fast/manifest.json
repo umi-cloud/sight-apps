@@ -1,0 +1,35 @@
+{
+  "id": "adblock-fast",
+  "version": "2.0.0",
+  "sdk": 1,
+  "minSdkMinor": 0,
+  "nav": {
+    "group": "apps",
+    "path": "/adblock-fast",
+    "icon": "shield",
+    "title": {
+      "en": "Adblock-Fast",
+      "zh-CN": "广告过滤"
+    }
+  },
+  "frontend": {
+    "entry": "page.js",
+    "css": "page.css",
+    "locales": {
+      "en": "en.json",
+      "zh-CN": "zh-CN.json"
+    }
+  },
+  "backend": {
+    "mode": "exec",
+    "actions": {
+      "status": ["/usr/libexec/sight/adblock-fast", "status"],
+      "config": ["/usr/libexec/sight/adblock-fast", "config"],
+      "apply": ["/usr/libexec/sight/adblock-fast", "apply"],
+      "toggle": ["/usr/libexec/sight/adblock-fast", "toggle"],
+      "update_lists": ["/usr/libexec/sight/adblock-fast", "update-lists"]
+    },
+    "streamActions": ["update_lists"],
+    "services": ["dnsmasq"]
+  }
+}

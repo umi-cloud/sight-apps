@@ -1,0 +1,30 @@
+{
+  "id": "docker",
+  "version": "2.0.0",
+  "sdk": 1,
+  "minSdkMinor": 0,
+  "nav": {
+    "group": "apps",
+    "path": "/docker",
+    "icon": "box",
+    "title": {
+      "en": "Docker",
+      "zh-CN": "Docker"
+    }
+  },
+  "frontend": {
+    "entry": "page.js",
+    "css": "page.css",
+    "locales": {
+      "en": "en.json",
+      "zh-CN": "zh-CN.json"
+    }
+  },
+  "backend": {
+    "mode": "uds",
+    "exec": ["/usr/libexec/sight/docker"],
+    "socket": "/run/sight/apps/docker.sock",
+    "idleTimeoutSec": 300,
+    "capabilities": ["terminal", "stream"]
+  }
+}

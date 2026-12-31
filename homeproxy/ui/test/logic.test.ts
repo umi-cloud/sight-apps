@@ -1,0 +1,95 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { validateHomeProxyConfig, type HomeProxyConfig } from '../src/logic';
+
+const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/homeproxy');
+
+function runExec(action: string, payload?: unknown, env?: Record<string, string>) {
+	return execFileSync(SCRIPT, [action], {
+		input: payload !== undefined ? JSON.stringify(payload) : '{}',
+		encoding: 'utf8',
+		env: { ...process.env, SIGHT_HOMEPROXY_MOCK: '1', ...env },
+	});
+}
+
+describe('sight-app-homeproxy logic & mode-1 exec fixture', () => {
+	it('validates port and required server when enabled', () => {
+		const base: HomeProxyConfig = {
+			enabled: true,
+			routing_mode: 'gfwlist',
+			proxy_mode: 'redirect_tproxy',
+			outbound_type: 'vless',
+			server: '',
+			server_port: 443,
+			uuid: 'u',
+			sni: 'example.com',
+			dns_domestic: '223.5.5.5',
+			dns_remote: 'https://1.1.1.1/dns-query',
+			clash_api_addr: '127.0.0.1:9090',
+			adblock_ruleset: false,
+		};
+		expect(validateHomeProxyConfig(base)).toBe('error.server_required');
+		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com', server_port: 70000 })).toBe(
+			'error.invalid_port',
+		);
+		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
+	});
+
+	it('saves config, generates sing-box JSON & nftables rules, and streams NDJSON', () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-test-'));
+		const env = {
+			SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
+			SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+		};
+
+		try {
+			const saved = JSON.parse(
+				runExec(
+					'save-config',
+					{
+						enabled: true,
+						routing_mode: 'bypass_cn',
+						proxy_mode: 'redirect_tproxy',
+						outbound_type: 'vless',
+						server: 'proxy.example.com',
+						server_port: 443,
+						uuid: '11111111-2222-3333-4444-555555555555',
+						sni: 'proxy.example.com',
+						dns_domestic: '223.5.5.5',
+						dns_remote: 'https://1.1.1.1/dns-query',
+						clash_api_addr: '127.0.0.1:9090',
+						adblock_ruleset: true,
+					},
+					env,
+				),
+			);
+			expect(saved.ok).toBe(true);
+
+			const applied = JSON.parse(runExec('apply', {}, env));
+			expect(applied.ok).toBe(true);
+			expect(applied.enabled).toBe(true);
+
+			const singboxJson = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
+			expect(singboxJson.outbounds[0].server).toBe('proxy.example.com');
+			expect(fs.readFileSync(applied.nft_rules, 'utf8')).toContain('table inet sight_homeproxy');
+
+			const st = JSON.parse(runExec('status', {}, env));
+			expect(st.running).toBe(true);
+			expect(st.clash_api.reachable).toBe(true);
+
+			// 验证 NDJSON 流输出
+			const lines = runExec('update-rules', {}, env)
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(lines.some(f => f.type === 'progress')).toBe(true);
+			expect(lines.some(f => f.type === 'log')).toBe(true);
+			expect(lines[lines.length - 1].type).toBe('done');
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+});

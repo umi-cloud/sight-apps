@@ -10,9 +10,9 @@ export default defineConfig({
 	test: {
 		environment: 'node',
 		include: [
-			'sight-app-docker/ui/test/**/*.test.ts',
-			'sight-app-homeproxy/ui/test/**/*.test.ts',
-			'sight-app-adblock-fast/ui/test/**/*.test.ts',
+			'docker/ui/test/**/*.test.ts',
+			'homeproxy/ui/test/**/*.test.ts',
+			'adblock-fast/ui/test/**/*.test.ts',
 		],
 	},
 });

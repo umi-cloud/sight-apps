@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""生成 Sight v1.0.0 多架构应用市场目录 catalog.json。
-扫描各新规范应用目录下的 manifest.json（自动跳过未纳入新规范的旧目录）。
-用法：catalog.py <插件仓库> <输出文件>；标准输出打印最高 SDK 版本号。"""
+"""生成 Sight v1.0.0 多架构应用市场目录 catalog.json（方案 A：目录名 <id>/，包名 sight-<id>）。
+用法：catalog.py <应用仓库> <输出文件>；标准输出打印最高 SDK 版本号。"""
 import json
 import pathlib
 import sys
@@ -9,13 +8,13 @@ import sys
 root, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 apps, sdks = [], set()
 
-for manifest_path in sorted(root.glob("sight-app-*/manifest.json")):
-    pkg_dir = manifest_path.parent
-    pkg_name = pkg_dir.name
+for manifest_path in sorted(root.glob("*/manifest.json")):
+    app_dir = manifest_path.parent
+    dir_name = app_dir.name
     m = json.loads(manifest_path.read_text(encoding="utf-8"))
     app_id = m["id"]
-    if pkg_name != f"sight-app-{app_id}":
-        sys.exit(f"{manifest_path}: package name {pkg_name} does not match id {app_id}")
+    if dir_name != app_id:
+        sys.exit(f"{manifest_path}: directory name {dir_name} does not match id {app_id}")
 
     sdks.add(m["sdk"])
     backend_mode = m.get("backend", {}).get("mode", "exec")
@@ -24,7 +23,7 @@ for manifest_path in sorted(root.glob("sight-app-*/manifest.json")):
     apps.append(
         {
             "id": app_id,
-            "package": pkg_name,
+            "package": f"sight-{app_id}",
             "version": m["version"],
             "sdk": m["sdk"],
             "minSdkMinor": m.get("minSdkMinor", 0),

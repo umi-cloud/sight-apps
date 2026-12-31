@@ -21,14 +21,14 @@
   },
   "include": [
     "types/**/*.d.ts",
-    "sight-app-docker/ui/src/**/*.ts",
-    "sight-app-docker/ui/src/**/*.tsx",
-    "sight-app-docker/ui/test/**/*.ts",
-    "sight-app-homeproxy/ui/src/**/*.ts",
-    "sight-app-homeproxy/ui/src/**/*.tsx",
-    "sight-app-homeproxy/ui/test/**/*.ts",
-    "sight-app-adblock-fast/ui/src/**/*.ts",
-    "sight-app-adblock-fast/ui/src/**/*.tsx",
-    "sight-app-adblock-fast/ui/test/**/*.ts"
+    "docker/ui/src/**/*.ts",
+    "docker/ui/src/**/*.tsx",
+    "docker/ui/test/**/*.ts",
+    "homeproxy/ui/src/**/*.ts",
+    "homeproxy/ui/src/**/*.tsx",
+    "homeproxy/ui/test/**/*.ts",
+    "adblock-fast/ui/src/**/*.ts",
+    "adblock-fast/ui/src/**/*.tsx",
+    "adblock-fast/ui/test/**/*.ts"
   ]
 }
