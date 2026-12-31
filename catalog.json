@@ -1,0 +1,50 @@
+{
+  "sdk": 1,
+  "apps": [
+    {
+      "id": "adblock-fast",
+      "package": "sight-adblock-fast",
+      "version": "2.0.0",
+      "sdk": 1,
+      "minSdkMinor": 0,
+      "mode": "exec",
+      "arch": "all",
+      "icon": "shield",
+      "path": "/adblock-fast",
+      "title": {
+        "en": "Adblock-Fast",
+        "zh-CN": "广告过滤"
+      }
+    },
+    {
+      "id": "docker",
+      "package": "sight-docker",
+      "version": "2.0.0",
+      "sdk": 1,
+      "minSdkMinor": 0,
+      "mode": "uds",
+      "arch": "arch",
+      "icon": "box",
+      "path": "/docker",
+      "title": {
+        "en": "Docker",
+        "zh-CN": "Docker"
+      }
+    },
+    {
+      "id": "homeproxy",
+      "package": "sight-homeproxy",
+      "version": "2.0.0",
+      "sdk": 1,
+      "minSdkMinor": 0,
+      "mode": "exec",
+      "arch": "all",
+      "icon": "globe",
+      "path": "/homeproxy",
+      "title": {
+        "en": "HomeProxy",
+        "zh-CN": "HomeProxy"
+      }
+    }
+  ]
+}
