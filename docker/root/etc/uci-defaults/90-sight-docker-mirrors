@@ -1,7 +1,6 @@
 #!/bin/sh
-# 首次安装时预置国内镜像加速：只在 registry_mirrors 从未设置过时写入。
-# 标记 dockerd.globals.sight_mirrors_seeded 保证只做一次，用户删光加速地址后不会再被加回来（dockerd 不读这一项）。
-# 地址与页面「设置」里的预设一致（sight/src/service.js 的 MIRROR_PRESETS）。
+# 首次安装时预置常用镜像加速：只在 registry_mirrors 从未设置过时写入。
+# 标记 dockerd.globals.sight_mirrors_seeded 保证只执行一次，用户清空后不再重复注入。
 
 uci -q get dockerd.globals >/dev/null || exit 0
 [ "$(uci -q get dockerd.globals.sight_mirrors_seeded)" = 1 ] && exit 0
