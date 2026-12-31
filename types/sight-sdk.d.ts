@@ -93,8 +93,10 @@ declare module '@sight/sdk' {
 
 	export function Callout(props: {
 		tone?: 'info' | 'warning' | 'danger' | 'success';
+		title?: string;
 		children: ComponentChildren;
 		action?: ComponentChildren;
+		onClose?: () => void;
 	}): JSX.Element;
 
 	export function EmptyState(props: {
@@ -248,6 +250,7 @@ declare module '@sight/sdk' {
 		title: string;
 		description: string;
 		confirmLabel: string;
+		tone?: 'danger' | 'warning';
 		busy?: boolean;
 		onCancel: () => void;
 		onConfirm: () => void;
