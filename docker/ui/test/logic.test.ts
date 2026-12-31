@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
 	buildAppWsUrl,
 	filterContainers,
-	interpolate,
 	isImagePulled,
 	isRunningState,
 	isValidImageInput,
@@ -59,7 +58,7 @@ describe('sight-docker logic', () => {
 		expect(isValidImageInput('../bad image')).toBe(false);
 	});
 
-	it('formats fallback image tags and interpolates i18n placeholders', () => {
+	it('formats fallback image tags and strips ANSI escape sequences', () => {
 		const untagged: DockerImage = {
 			id: 'sha256:1234567890ab',
 			short_id: '1234567890ab',
@@ -75,9 +74,6 @@ describe('sight-docker logic', () => {
 		expect(isImagePulled([tagged], 'nginx:alpine')).toBe(true);
 		expect(isImagePulled([tagged], 'redis')).toBe(true);
 		expect(isImagePulled([tagged], 'jellyfin/jellyfin:latest')).toBe(false);
-		expect(interpolate({ running: '{running} / {total}' }, 'running', { running: 2, total: 5 })).toBe(
-			'2 / 5',
-		);
 		expect(stripAnsi('\x1b[32mhello\x1b[0m world')).toBe('hello world');
 	});
 });

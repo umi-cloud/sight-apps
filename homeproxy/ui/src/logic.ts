@@ -173,15 +173,3 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 	}
 	return null;
 }
-
-export function interpolate(
-	dict: Record<string, string>,
-	key: string,
-	params?: Record<string, string | number>,
-): string {
-	const tpl = dict[key] ?? key;
-	if (!params) return tpl;
-	return tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k: string) =>
-		params[k] !== undefined ? String(params[k]) : `{${k}}`,
-	);
-}

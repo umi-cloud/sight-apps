@@ -26,6 +26,7 @@ import {
 	ToggleGroup,
 	Toolbar,
 	createAppApi,
+	createTranslator,
 	errorText,
 	formatDateTime,
 	formatNumber,
@@ -41,7 +42,6 @@ import {
 } from '@sight/sdk';
 import {
 	filterNodes,
-	interpolate,
 	parseShareLink,
 	usesPasswordAuth,
 	validateHomeProxyConfig,
@@ -218,8 +218,7 @@ function WrenchIcon() {
 }
 
 export default function HomeProxyAppPage({ dict }: AppMountProps) {
-	const tr = (key: string, params?: Record<string, string | number>) =>
-		interpolate(dict, key, params);
+	const tr = createTranslator(dict);
 
 	const [tab, setTab] = useQueryTab<HomeProxyTab>(HP_TABS, 'nodes');
 	const [status, setStatus] = useState<HomeProxyStatus | null>(null);

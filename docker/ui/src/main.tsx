@@ -25,6 +25,7 @@ import {
 	ToggleGroup,
 	Toolbar,
 	createAppApi,
+	createTranslator,
 	errorText,
 	formatBytes,
 	formatNumber,
@@ -40,7 +41,6 @@ import {
 import {
 	buildAppWsUrl,
 	filterContainers,
-	interpolate,
 	isImagePulled,
 	isRunningState,
 	isValidImageInput,
@@ -186,8 +186,7 @@ function StackIcon() {
 }
 
 export default function DockerAppPage({ dict }: AppMountProps) {
-	const tr = (key: string, params?: Record<string, string | number>) =>
-		interpolate(dict, key, params);
+	const tr = createTranslator(dict);
 
 	const [tab, setTab] = useQueryTab<DockerTab>(DOCKER_TABS, 'containers');
 	const [status, setStatus] = useState<DockerStatus | null>(null);

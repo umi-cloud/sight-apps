@@ -18,6 +18,7 @@ import {
 	Tabs,
 	ToggleGroup,
 	createAppApi,
+	createTranslator,
 	errorText,
 	formatDateTime,
 	formatNumber,
@@ -30,7 +31,6 @@ import {
 import {
 	PRESET_SOURCES,
 	PRESET_SOURCE_META,
-	interpolate,
 	isValidSourceUrl,
 	joinSources,
 	mutateDomainLists,
@@ -123,8 +123,7 @@ function SearchIcon() {
 }
 
 export default function AdblockFastAppPage({ dict }: AppMountProps) {
-	const tr = (key: string, params?: Record<string, string | number>) =>
-		interpolate(dict, key, params);
+	const tr = createTranslator(dict);
 
 	const [tab, setTab] = useQueryTab<AdblockTab>(ADBLOCK_TABS, 'sources');
 	const [status, setStatus] = useState<AdblockStatus | null>(null);
@@ -236,8 +235,8 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const handleCheckDomain = async (overrideDomain?: string) => {
-		const target = (overrideDomain ?? checkInput).trim();
+	const handleCheckDomain = async () => {
+		const target = checkInput.trim();
 		const invalid = validateCustomDomains(target);
 		if (!target || invalid) {
 			setError(new Error(tr('error.invalid_domain')));
