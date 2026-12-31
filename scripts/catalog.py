@@ -32,6 +32,7 @@ for manifest_path in sorted(root.glob("*/manifest.json")):
             "icon": m["nav"]["icon"],
             "path": m["nav"]["path"],
             "title": m["nav"]["title"],
+            "description": m.get("description", {}),
         }
     )
 

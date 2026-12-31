@@ -3,6 +3,10 @@
   "version": "2.0.0",
   "sdk": 1,
   "minSdkMinor": 0,
+  "description": {
+    "en": "Manage containers, images, networks, Compose stacks, live logs, and exec terminals via an on-demand Rust micro-app.",
+    "zh-CN": "通过按需拉起微应用管理容器、镜像、网络、Compose 编排、实时日志与交互终端。"
+  },
   "nav": {
     "group": "apps",
     "path": "/docker",

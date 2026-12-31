@@ -99,10 +99,13 @@ for (const pkg of APPS) {
 		}
 	}
 
-	// 校验 manifest.json 中的 nav.title 双语完备性
+	// 校验 manifest.json 中的 nav.title 与 description 双语完备性
 	const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, pkg, 'manifest.json'), 'utf8'));
 	if (!manifest.nav?.title?.en || !manifest.nav?.title?.['zh-CN']) {
 		fail(`${pkg}: manifest.json nav.title must provide both "en" and "zh-CN"`);
+	}
+	if (!manifest.description?.en || !manifest.description?.['zh-CN']) {
+		fail(`${pkg}: manifest.json description must provide both "en" and "zh-CN"`);
 	}
 	console.log(`OK ${pkg}: ${enKeys.length} keys verified`);
 }

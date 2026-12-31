@@ -1,10 +1,12 @@
+// @sight/sdk v1 权威类型声明（供外部应用仓直接引用，与 web/src/sdk/index.ts 保持一致）。
 declare module '@sight/sdk' {
-	import type { ComponentChildren } from 'preact';
+	import type { ComponentChildren, JSX } from 'preact';
 	import type { Signal } from '@preact/signals';
 
 	export * from '@sight/sdk/lib';
 
 	export type Locale = 'en' | 'zh-CN';
+	export type WsStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 	export interface PublicAppInfo {
 		id: string;
@@ -46,8 +48,10 @@ declare module '@sight/sdk' {
 	export const INPUT_CLS: string;
 	export const TEXTAREA_CLS: string;
 	export const BTN_PRIMARY_CLS: string;
+	export const BTN_PRIMARY_SM_CLS: string;
 	export const BTN_DANGER_CLS: string;
 	export const BTN_DEFAULT_CLS: string;
+	export const BTN_DEFAULT_SM_CLS: string;
 	export const BTN_DANGER_GHOST_CLS: string;
 
 	export function PageHeader(props: {
@@ -55,54 +59,7 @@ declare module '@sight/sdk' {
 		description?: string;
 		badge?: ComponentChildren;
 		actions?: ComponentChildren;
-	}): preact.JSX.Element;
-
-	export function Callout(props: {
-		tone?: 'info' | 'warning' | 'danger' | 'success';
-		children: ComponentChildren;
-		action?: ComponentChildren;
-	}): preact.JSX.Element;
-
-	export function StatusHero(props: {
-		tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral';
-		icon: ComponentChildren;
-		title: string;
-		subtitle?: string;
-		badge?: string;
-		actions?: ComponentChildren;
-	}): preact.JSX.Element;
-
-	export function Switch(props: {
-		checked: boolean;
-		onChange: (checked: boolean) => void;
-		label?: string;
-		disabled?: boolean;
-		ariaLabel?: string;
-	}): preact.JSX.Element;
-
-	export function ToggleGroup<T extends string>(props: {
-		items: ReadonlyArray<{ id: T; label: string }>;
-		value: T;
-		onChange: (value: T) => void;
-	}): preact.JSX.Element;
-
-	export function Toolbar(props: {
-		query?: string;
-		onQueryChange?: (value: string) => void;
-		searchPlaceholder?: string;
-		filters?: ComponentChildren;
-		meta?: ComponentChildren;
-		actions?: ComponentChildren;
-	}): preact.JSX.Element;
-
-	export function Drawer(props: {
-		open: boolean;
-		title: string;
-		badge?: ComponentChildren;
-		onClose: () => void;
-		footer?: ComponentChildren;
-		children: ComponentChildren;
-	}): preact.JSX.Element;
+	}): JSX.Element;
 
 	export function SectionCard(props: {
 		title: string;
@@ -110,19 +67,68 @@ declare module '@sight/sdk' {
 		actions?: ComponentChildren;
 		flush?: boolean;
 		children: ComponentChildren;
-	}): preact.JSX.Element;
+	}): JSX.Element;
+
+	export function StatCard(props: {
+		label: string;
+		value: ComponentChildren;
+		unit?: string;
+		icon: ComponentChildren;
+		tone?: 'normal' | 'warning' | 'danger';
+		progress?: number | null;
+		sub?: ComponentChildren;
+	}): JSX.Element;
+
+	export function SettingRow(props: {
+		label: string;
+		description?: string;
+		children: ComponentChildren;
+	}): JSX.Element;
 
 	export function ErrorBanner(props: {
 		error: unknown;
 		onRetry?: () => void;
-	}): preact.JSX.Element;
+	}): JSX.Element;
 
-	export function EmptyState(props: { message: string }): preact.JSX.Element;
+	export function Callout(props: {
+		tone?: 'info' | 'warning' | 'danger' | 'success';
+		children: ComponentChildren;
+		action?: ComponentChildren;
+	}): JSX.Element;
+
+	export function EmptyState(props: { message: string }): JSX.Element;
+
+	export function SecretInput(props: {
+		value: string;
+		placeholder?: string;
+		mono?: boolean;
+		required?: boolean;
+		minLength?: number;
+		disabled?: boolean;
+		onInput: (value: string) => void;
+	}): JSX.Element;
 
 	export function FormField(props: {
 		label: string;
+		hint?: string;
+		error?: string;
 		children: ComponentChildren;
-	}): preact.JSX.Element;
+	}): JSX.Element;
+
+	export function RadioGroup<T extends string>(props: {
+		items: ReadonlyArray<{ id: T; label: string }>;
+		value: T;
+		disabled?: boolean;
+		onChange: (value: T) => void;
+	}): JSX.Element;
+
+	export function DynamicList(props: {
+		values: readonly string[];
+		onChange: (next: string[]) => void;
+		placeholder?: string;
+		disabled?: boolean;
+		mono?: boolean;
+	}): JSX.Element;
 
 	export interface TabItem {
 		id: string;
@@ -134,12 +140,71 @@ declare module '@sight/sdk' {
 		items: readonly TabItem[];
 		active: string;
 		onChange: (id: string) => void;
-	}): preact.JSX.Element;
+	}): JSX.Element;
 
 	export function useQueryTab<T extends string>(
 		validTabs: readonly T[],
 		defaultTab: T,
 	): [T, (next: T) => void];
+
+	export function ToggleGroup<T extends string>(props: {
+		items: ReadonlyArray<{ id: T; label: string }>;
+		value: T;
+		onChange: (value: T) => void;
+	}): JSX.Element;
+
+	export function Toolbar(props: {
+		query?: string;
+		onQueryChange?: (value: string) => void;
+		searchPlaceholder?: string;
+		filters?: ComponentChildren;
+		meta?: ComponentChildren;
+		actions?: ComponentChildren;
+	}): JSX.Element;
+
+	export function Switch(props: {
+		checked: boolean;
+		onChange: (checked: boolean) => void;
+		label?: string;
+		disabled?: boolean;
+		ariaLabel?: string;
+	}): JSX.Element;
+
+	export interface DescriptionItem {
+		label: string;
+		value: ComponentChildren;
+		mono?: boolean;
+		copyText?: string;
+	}
+
+	export function DescriptionList(props: {
+		items: readonly DescriptionItem[];
+		cols?: 2 | 3;
+	}): JSX.Element;
+
+	export function Disclosure(props: {
+		summary: string;
+		defaultOpen?: boolean;
+		children: ComponentChildren;
+	}): JSX.Element;
+
+	export function StatusHero(props: {
+		tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+		icon: ComponentChildren;
+		title: string;
+		subtitle?: string;
+		badge?: string;
+		actions?: ComponentChildren;
+	}): JSX.Element;
+
+	export function Drawer(props: {
+		open: boolean;
+		title: string;
+		badge?: ComponentChildren;
+		onClose: () => void;
+		footer?: ComponentChildren;
+		children: ComponentChildren;
+	}): JSX.Element;
 
 	export function ConfirmModal(props: {
 		open: boolean;
@@ -149,7 +214,7 @@ declare module '@sight/sdk' {
 		busy?: boolean;
 		onCancel: () => void;
 		onConfirm: () => void;
-	}): preact.JSX.Element | null;
+	}): JSX.Element | null;
 
 	export const locale: Signal<Locale>;
 	export function getLocale(): Locale;
@@ -169,9 +234,37 @@ declare module '@sight/sdk' {
 			subPath: string,
 			init?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown },
 		) => Promise<T>;
+		wsUrl: (subPath: string) => string;
 		action: <T = unknown>(action: string, payload?: unknown) => Promise<T>;
 		streamAction: (action: string, cb: AppStreamCallbacks) => { close: () => void };
 	}
 
 	export function createAppApi(appId: string): AppApiClient;
+
+	export interface EventsSocketOptions {
+		topics: string[];
+		issueTicket: () => Promise<{ ticket: string; expires_in_secs: number }>;
+		onEvent: (topic: string, data: unknown) => void;
+		onStatus?: (status: WsStatus) => void;
+		onUnauthorized?: () => void;
+	}
+
+	export interface TerminalSocketOptions {
+		issueTicket: () => Promise<{ ticket: string; expires_in_secs: number }>;
+		onData: (chunk: string) => void;
+		onStatus?: (status: WsStatus) => void;
+		onExit?: (code: number) => void;
+		onError?: (message: string) => void;
+		onUnauthorized?: () => void;
+	}
+
+	export interface TerminalConnection {
+		sendInput: (data: string) => void;
+		resize: (cols: number, rows: number) => void;
+		close: () => void;
+	}
+
+	export function subscribe(opts: EventsSocketOptions): { close: () => void };
+	export function openTerminal(opts: TerminalSocketOptions): TerminalConnection;
+	export function markUnauthorized(): void;
 }
