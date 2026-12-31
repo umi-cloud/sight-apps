@@ -6,9 +6,11 @@ import {
 	ConfirmModal,
 	EmptyState,
 	ErrorBanner,
+	FormField,
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	TEXTAREA_CLS,
 	createAppApi,
 	formatBytes,
 	type AppMountProps,
@@ -56,8 +58,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		{ kind: 'container'; id: string; label: string } | { kind: 'image'; id: string; label: string } | null
 	>(null);
 
-	// 容器详情
+	// 容器详情与新建容器表单
 	const [detail, setDetail] = useState<DockerContainerDetail | null>(null);
+	const [showCreate, setShowCreate] = useState(false);
+	const [createImage, setCreateImage] = useState('');
+	const [createName, setCreateName] = useState('');
+	const [createRestart, setCreateRestart] = useState('unless-stopped');
+	const [createPorts, setCreatePorts] = useState('');
+	const [createBinds, setCreateBinds] = useState('');
+	const [createEnv, setCreateEnv] = useState('');
 
 	// 镜像拉取流
 	const [pullRef, setPullRef] = useState('');
@@ -238,6 +247,45 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		}
 	};
 
+	const handleCreateContainer = async () => {
+		const image = createImage.trim();
+		if (!isValidImageInput(image)) {
+			setError(new Error(tr('images.pull_invalid')));
+			return;
+		}
+		setBusyId('create');
+		setError(null);
+		try {
+			const splitLines = (s: string) =>
+				s
+					.split('\n')
+					.map(l => l.trim())
+					.filter(Boolean);
+			await api.request('/containers', {
+				method: 'POST',
+				body: {
+					image,
+					name: createName.trim(),
+					restart_policy: createRestart,
+					ports: splitLines(createPorts),
+					binds: splitLines(createBinds),
+					env: splitLines(createEnv),
+				},
+			});
+			setShowCreate(false);
+			setCreateImage('');
+			setCreateName('');
+			setCreatePorts('');
+			setCreateBinds('');
+			setCreateEnv('');
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
 	const handlePrune = async () => {
 		setBusyId('prune');
 		setError(null);
@@ -340,14 +388,23 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				actions={
 					<div class="flex flex-wrap gap-2">
 						{status?.running && (
-							<button
-								type="button"
-								class={BTN_DEFAULT_CLS}
-								disabled={busyId === 'prune'}
-								onClick={() => void handlePrune()}
-							>
-								{tr('action.prune')}
-							</button>
+							<>
+								<button
+									type="button"
+									class={BTN_PRIMARY_CLS}
+									onClick={() => setShowCreate(prev => !prev)}
+								>
+									{tr('action.create')}
+								</button>
+								<button
+									type="button"
+									class={BTN_DEFAULT_CLS}
+									disabled={busyId === 'prune'}
+									onClick={() => void handlePrune()}
+								>
+									{tr('action.prune')}
+								</button>
+							</>
 						)}
 						<button
 							type="button"
@@ -743,6 +800,82 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						</SectionCard>
 					)}
 				</>
+			)}
+
+			{showCreate && status?.running && (
+				<SectionCard
+					title={tr('create.title')}
+					actions={
+						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setShowCreate(false)}>
+							{tr('common.close')}
+						</button>
+					}
+				>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<FormField label={tr('create.image')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={createImage}
+								onInput={e => setCreateImage((e.target as HTMLInputElement).value)}
+							/>
+						</FormField>
+						<FormField label={tr('create.name')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={createName}
+								onInput={e => setCreateName((e.target as HTMLInputElement).value)}
+							/>
+						</FormField>
+						<FormField label={tr('create.restart')}>
+							<select
+								class={INPUT_CLS}
+								value={createRestart}
+								onChange={e => setCreateRestart((e.target as HTMLSelectElement).value)}
+							>
+								<option value="unless-stopped">unless-stopped</option>
+								<option value="always">always</option>
+								<option value="on-failure">on-failure</option>
+								<option value="no">no</option>
+							</select>
+						</FormField>
+						<FormField label={tr('create.ports')}>
+							<textarea
+								rows={3}
+								class={TEXTAREA_CLS}
+								value={createPorts}
+								onInput={e => setCreatePorts((e.target as HTMLTextAreaElement).value)}
+							/>
+						</FormField>
+						<FormField label={tr('create.binds')}>
+							<textarea
+								rows={3}
+								class={TEXTAREA_CLS}
+								value={createBinds}
+								onInput={e => setCreateBinds((e.target as HTMLTextAreaElement).value)}
+							/>
+						</FormField>
+						<FormField label={tr('create.env')}>
+							<textarea
+								rows={3}
+								class={TEXTAREA_CLS}
+								value={createEnv}
+								onInput={e => setCreateEnv((e.target as HTMLTextAreaElement).value)}
+							/>
+						</FormField>
+					</div>
+					<div class="mt-3 flex justify-end">
+						<button
+							type="button"
+							disabled={busyId === 'create' || createImage.trim() === ''}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleCreateContainer()}
+						>
+							{tr('create.submit')}
+						</button>
+					</div>
+				</SectionCard>
 			)}
 
 			{detail && (

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sight v1.0.0 Adblock-Fast 形态 1 轻量编排入口（零常驻内存）。
-# 支持独立 dnsmasq 过滤、HomeProxy sing-box 规则集协同、白名单排除与域名拦截测试。
+# 支持独立 dnsmasq 过滤、HomeProxy sing-box 规则集协同、限时暂停、强制 DNS、自动更新计划与域名测试。
 set -eu
 
 CONF_DIR="${SIGHT_ADBLOCK_DIR:-/etc/sight-adblock}"
@@ -9,12 +9,61 @@ HOMEPROXY_CONF="${SIGHT_HOMEPROXY_CONF:-/etc/sight-homeproxy/config.json}"
 HOMEPROXY_RULESET_DIR="${SIGHT_HOMEPROXY_RULESET_DIR:-/etc/sight-homeproxy/ruleset}"
 CONF_FILE="$CONF_DIR/config.json"
 DOMAINS_FILE="$CONF_DIR/blocked_domains.txt"
+PAUSE_FILE="$CONF_DIR/.paused_until"
 DNSMASQ_CONF="$DNSMASQ_DIR/sight-adblock.conf"
 SINGBOX_RULESET="$HOMEPROXY_RULESET_DIR/adblock.json"
 MOCK_MODE="${SIGHT_ADBLOCK_MOCK:-0}"
 SOURCE_ANTI_AD="${SIGHT_ADBLOCK_URL_ANTI_AD:-https://anti-ad.net/domains.txt}"
 SOURCE_OISD_SMALL="${SIGHT_ADBLOCK_URL_OISD_SMALL:-https://small.oisd.nl/domainswild2}"
 SOURCE_ADGUARD="${SIGHT_ADBLOCK_URL_ADGUARD:-https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt}"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
+}
+
+json_str() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+json_num() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+}
+
+json_bool() {
+	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
+	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
+}
+
+ensure_dirs() {
+	mkdir -p "$CONF_DIR" "$DNSMASQ_DIR"
+}
+
+now_secs() {
+	date +%s 2>/dev/null || printf '0'
+}
+
+default_config() {
+	cat <<'EOF'
+{
+  "enabled": false,
+  "mode": "auto",
+  "force_dns": true,
+  "schedule": "daily",
+  "schedule_hour": 4,
+  "sources": "anti-ad,oisd-small",
+  "blocked_custom": "",
+  "allowed_custom": ""
+}
+EOF
+}
+
+load_config() {
+	ensure_dirs
+	if [ ! -f "$CONF_FILE" ]; then
+		default_config > "$CONF_FILE"
+	fi
+	cat "$CONF_FILE"
+}
 
 resolve_source_url() {
 	case "$1" in
@@ -38,7 +87,6 @@ download_list() {
 	fi
 }
 
-# 提取常见规则格式（纯域名 / hosts / AdBlock ||domain^ / dnsmasq local=/domain/）中的合法域名
 extract_domains_from_file() {
 	sed -n \
 		-e 's/\r$//' \
@@ -53,43 +101,6 @@ extract_domains_from_file() {
 		-e 'p' "$1" \
 		| tr 'A-Z' 'a-z' \
 		| grep -E '^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+$' || true
-}
-
-json_escape() {
-	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
-}
-
-json_str() {
-	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
-}
-
-json_bool() {
-	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
-	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
-}
-
-ensure_dirs() {
-	mkdir -p "$CONF_DIR" "$DNSMASQ_DIR"
-}
-
-default_config() {
-	cat <<'EOF'
-{
-  "enabled": false,
-  "mode": "auto",
-  "sources": "anti-ad,oisd-small",
-  "blocked_custom": "",
-  "allowed_custom": ""
-}
-EOF
-}
-
-load_config() {
-	ensure_dirs
-	if [ ! -f "$CONF_FILE" ]; then
-		default_config > "$CONF_FILE"
-	fi
-	cat "$CONF_FILE"
 }
 
 is_homeproxy_active() {
@@ -114,12 +125,25 @@ resolve_effective_mode() {
 	esac
 }
 
-# 将自定义域名列表规范化为小写单行列表
+pause_remaining_secs() {
+	if [ ! -f "$PAUSE_FILE" ]; then
+		printf '0'
+		return 0
+	fi
+	until_ts="$(cat "$PAUSE_FILE" 2>/dev/null || printf '0')"
+	now="$(now_secs)"
+	if [ "$until_ts" -gt "$now" ] 2>/dev/null; then
+		printf '%s' "$((until_ts - now))"
+	else
+		rm -f "$PAUSE_FILE"
+		printf '0'
+	fi
+}
+
 normalize_csv_domains() {
 	printf '%s' "$1" | tr ', \t' '\n\n\n' | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9.-]//g' | grep -E '^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+$' || true
 }
 
-# 合并拦截源 + 自定义黑名单并排除白名单，输出去重排序后的有效拦截列表
 compute_effective_domains() {
 	custom_block="$1"
 	custom_allow="$2"
@@ -149,8 +173,12 @@ materialize_rules() {
 		printf 'ads.example.com\ntracker.example.net\n' > "$DOMAINS_FILE"
 	fi
 
-	if [ "$enabled" != "true" ]; then
+	rem="$(pause_remaining_secs)"
+	if [ "$enabled" != "true" ] || [ "$rem" -gt 0 ]; then
 		rm -f "$DNSMASQ_CONF" "$SINGBOX_RULESET"
+		if [ "$MOCK_MODE" != "1" ] && [ -x /etc/init.d/dnsmasq ]; then
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+		fi
 		return 0
 	fi
 
@@ -189,7 +217,7 @@ materialize_rules() {
 cmd="${1:-}"
 body="{}"
 case "$cmd" in
-	apply|check-domain)
+	apply|check-domain|pause)
 		raw_body="$(cat 2>/dev/null || true)"
 		[ -n "$raw_body" ] && body="$raw_body"
 		;;
@@ -213,8 +241,11 @@ case "$cmd" in
 		if [ -f "$CONF_DIR/.last_updated" ]; then
 			updated_ts="$(cat "$CONF_DIR/.last_updated" 2>/dev/null || printf '0')"
 		fi
-		printf '{"enabled":%s,"configured_mode":"%s","effective_mode":"%s","homeproxy_active":%s,"blocked_domains":%s,"last_updated_ts":%s}\n' \
-			"$enabled" "$(json_escape "$configured_mode")" "$eff_mode" "$hp_active" "$count" "$updated_ts"
+		rem="$(pause_remaining_secs)"
+		paused="false"
+		[ "$rem" -gt 0 ] && paused="true"
+		printf '{"enabled":%s,"paused":%s,"pause_remaining_secs":%s,"configured_mode":"%s","effective_mode":"%s","homeproxy_active":%s,"blocked_domains":%s,"last_updated_ts":%s}\n' \
+			"$enabled" "$paused" "$rem" "$(json_escape "$configured_mode")" "$eff_mode" "$hp_active" "$count" "$updated_ts"
 		;;
 
 	config)
@@ -223,12 +254,27 @@ case "$cmd" in
 
 	apply)
 		ensure_dirs
+		prev="$(load_config)"
 		enabled="$(json_bool "$body" enabled)"
+		if ! printf '%s' "$body" | grep -q '"enabled"'; then
+			enabled="$(json_bool "$prev" enabled)"
+		fi
 		mode="$(json_str "$body" mode)"
 		case "$mode" in
 			auto|dnsmasq|singbox_ruleset) ;;
 			*) mode="auto" ;;
 		esac
+		force_dns="$(json_bool "$body" force_dns)"
+		schedule="$(json_str "$body" schedule)"
+		case "$schedule" in
+			off|daily|weekly) ;;
+			*) schedule="daily" ;;
+		esac
+		schedule_hour="$(json_num "$body" schedule_hour)"
+		[ -n "$schedule_hour" ] || schedule_hour="4"
+		if [ "$schedule_hour" -gt 23 ]; then
+			schedule_hour="4"
+		fi
 		sources="$(json_str "$body" sources)"
 		[ -n "$sources" ] || sources="anti-ad,oisd-small"
 		blocked_custom="$(json_str "$body" blocked_custom)"
@@ -238,6 +284,9 @@ case "$cmd" in
 {
   "enabled": $enabled,
   "mode": "$(json_escape "$mode")",
+  "force_dns": $force_dns,
+  "schedule": "$(json_escape "$schedule")",
+  "schedule_hour": $schedule_hour,
   "sources": "$(json_escape "$sources")",
   "blocked_custom": "$(json_escape "$blocked_custom")",
   "allowed_custom": "$(json_escape "$allowed_custom")"
@@ -255,8 +304,14 @@ EOF
 		if [ "$cur" = "true" ]; then
 			next="false"
 		fi
+		rm -f "$PAUSE_FILE"
 		mode="$(json_str "$cfg" mode)"
 		[ -n "$mode" ] || mode="auto"
+		force_dns="$(json_bool "$cfg" force_dns)"
+		schedule="$(json_str "$cfg" schedule)"
+		[ -n "$schedule" ] || schedule="daily"
+		schedule_hour="$(json_num "$cfg" schedule_hour)"
+		[ -n "$schedule_hour" ] || schedule_hour="4"
 		sources="$(json_str "$cfg" sources)"
 		blocked_custom="$(json_str "$cfg" blocked_custom)"
 		allowed_custom="$(json_str "$cfg" allowed_custom)"
@@ -264,6 +319,9 @@ EOF
 {
   "enabled": $next,
   "mode": "$(json_escape "$mode")",
+  "force_dns": $force_dns,
+  "schedule": "$(json_escape "$schedule")",
+  "schedule_hour": $schedule_hour,
   "sources": "$(json_escape "${sources:-anti-ad,oisd-small}")",
   "blocked_custom": "$(json_escape "$blocked_custom")",
   "allowed_custom": "$(json_escape "$allowed_custom")"
@@ -272,6 +330,33 @@ EOF
 		eff_mode="$(resolve_effective_mode "$mode")"
 		materialize_rules "$next" "$eff_mode" "$blocked_custom" "$allowed_custom"
 		printf '{"ok":true,"enabled":%s,"effective_mode":"%s"}\n' "$next" "$eff_mode"
+		;;
+
+	pause)
+		minutes="$(json_num "$body" minutes)"
+		[ -n "$minutes" ] || minutes="0"
+		if [ "$minutes" -gt 1440 ]; then
+			printf '{"code":"invalid_input","message":"minutes must be between 0 and 1440"}\n'
+			exit 1
+		fi
+		cfg="$(load_config)"
+		enabled="$(json_bool "$cfg" enabled)"
+		mode="$(json_str "$cfg" mode)"
+		[ -n "$mode" ] || mode="auto"
+		blocked_custom="$(json_str "$cfg" blocked_custom)"
+		allowed_custom="$(json_str "$cfg" allowed_custom)"
+		eff_mode="$(resolve_effective_mode "$mode")"
+		if [ "$minutes" -eq 0 ]; then
+			rm -f "$PAUSE_FILE"
+			materialize_rules "$enabled" "$eff_mode" "$blocked_custom" "$allowed_custom"
+			printf '{"ok":true,"paused":false,"pause_remaining_secs":0}\n'
+		else
+			now="$(now_secs)"
+			until_ts="$((now + minutes * 60))"
+			printf '%s\n' "$until_ts" > "$PAUSE_FILE"
+			materialize_rules "$enabled" "$eff_mode" "$blocked_custom" "$allowed_custom"
+			printf '{"ok":true,"paused":true,"pause_remaining_secs":%s}\n' "$((minutes * 60))"
+		fi
 		;;
 
 	check-domain)
@@ -340,7 +425,7 @@ EOF
 			rm -f "$tmp_merged"
 			printf '{"type":"progress","percent":85,"message":"Compiled deduplicated blocklists"}\n'
 		fi
-		now_ts="$(date +%s 2>/dev/null || printf '0')"
+		now_ts="$(now_secs)"
 		printf '%s\n' "$now_ts" > "$CONF_DIR/.last_updated"
 		materialize_rules "$enabled" "$eff_mode" "$blocked_custom" "$allowed_custom"
 		count="$(compute_effective_domains "$blocked_custom" "$allowed_custom" | wc -l | tr -d ' ')"

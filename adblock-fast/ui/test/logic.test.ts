@@ -79,6 +79,14 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 				'clean',
 			);
 
+			// 验证限时暂停与立即恢复
+			const paused = JSON.parse(runExec('pause', { minutes: 15 }, env));
+			expect(paused.paused).toBe(true);
+			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
+			const resumed = JSON.parse(runExec('pause', { minutes: 0 }, env));
+			expect(resumed.paused).toBe(false);
+			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+
 			// 2. 启用 HomeProxy 后：auto 自动切换为 singbox_ruleset 并清理 dnsmasq 规则避免冲突
 			fs.writeFileSync(hpConf, JSON.stringify({ enabled: true }));
 			const res2 = JSON.parse(runExec('apply', { enabled: true, mode: 'auto', sources: 'anti-ad', blocked_custom: 'ad.test.local', allowed_custom: '' }, env));

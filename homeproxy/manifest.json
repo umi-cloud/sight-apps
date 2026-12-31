@@ -29,6 +29,13 @@
       "apply": ["/usr/libexec/sight/homeproxy", "apply"],
       "service": ["/usr/libexec/sight/homeproxy", "service"],
       "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],
+      "nodes": ["/usr/libexec/sight/homeproxy", "nodes"],
+      "save_node": ["/usr/libexec/sight/homeproxy", "save-node"],
+      "delete_node": ["/usr/libexec/sight/homeproxy", "delete-node"],
+      "select_node": ["/usr/libexec/sight/homeproxy", "select-node"],
+      "subscriptions": ["/usr/libexec/sight/homeproxy", "subscriptions"],
+      "save_subscription": ["/usr/libexec/sight/homeproxy", "save-subscription"],
+      "delete_subscription": ["/usr/libexec/sight/homeproxy", "delete-subscription"],
       "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"]
     },
     "streamActions": ["update_rules"],

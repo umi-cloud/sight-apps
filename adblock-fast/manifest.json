@@ -27,6 +27,7 @@
       "config": ["/usr/libexec/sight/adblock-fast", "config"],
       "apply": ["/usr/libexec/sight/adblock-fast", "apply"],
       "toggle": ["/usr/libexec/sight/adblock-fast", "toggle"],
+      "pause": ["/usr/libexec/sight/adblock-fast", "pause"],
       "check_domain": ["/usr/libexec/sight/adblock-fast", "check-domain"],
       "update_lists": ["/usr/libexec/sight/adblock-fast", "update-lists"]
     },

@@ -20,6 +20,7 @@ import {
 	validateCustomDomains,
 	type AdblockConfig,
 	type AdblockMode,
+	type AdblockSchedule,
 	type AdblockStatus,
 	type PresetSource,
 } from './logic';
@@ -85,6 +86,19 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		}
 	};
 
+	const handlePause = async (minutes: number) => {
+		setSaving(true);
+		setError(null);
+		try {
+			await api.action('pause', { minutes });
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	const handleApply = async () => {
 		if (!cfg) return;
 		const badBlocked = validateCustomDomains(cfg.blocked_custom);
@@ -97,7 +111,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		setError(null);
 		setNotice(null);
 		try {
-			await api.action('apply', cfg);
+			await api.action('apply', { ...cfg, enabled: status?.enabled ?? cfg.enabled });
 			setNotice(tr('status.applied'));
 			await loadAll();
 		} catch (err) {
@@ -193,21 +207,75 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				<SectionCard
 					title={tr('section.status')}
 					actions={
-						<button
-							type="button"
-							disabled={saving}
-							class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
-							onClick={() => void handleToggle()}
-						>
-							{status.enabled ? tr('action.disable') : tr('action.enable')}
-						</button>
+						<div class="flex flex-wrap gap-1.5">
+							<button
+								type="button"
+								disabled={updating}
+								class={BTN_DEFAULT_CLS}
+								onClick={handleUpdateLists}
+							>
+								{tr('action.update_lists')}
+							</button>
+							{status.enabled &&
+								(status.paused ? (
+									<button
+										type="button"
+										disabled={saving}
+										class={BTN_PRIMARY_CLS}
+										onClick={() => void handlePause(0)}
+									>
+										{tr('action.resume')}
+									</button>
+								) : (
+									<>
+										<button
+											type="button"
+											disabled={saving}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void handlePause(5)}
+										>
+											{tr('action.pause_5')}
+										</button>
+										<button
+											type="button"
+											disabled={saving}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void handlePause(15)}
+										>
+											{tr('action.pause_15')}
+										</button>
+										<button
+											type="button"
+											disabled={saving}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void handlePause(30)}
+										>
+											{tr('action.pause_30')}
+										</button>
+									</>
+								))}
+							<button
+								type="button"
+								disabled={saving}
+								class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
+								onClick={() => void handleToggle()}
+							>
+								{status.enabled ? tr('action.disable') : tr('action.enable')}
+							</button>
+						</div>
 					}
 				>
 					<div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
 						<div>
 							<div class="text-muted">{tr('section.status')}</div>
 							<div class="mt-1 text-base font-bold text-heading">
-								{status.enabled ? tr('status.on') : tr('status.off')}
+								{!status.enabled
+									? tr('status.off')
+									: status.paused
+										? tr('status.paused', {
+												mins: Math.max(1, Math.ceil(status.pause_remaining_secs / 60)),
+											})
+										: tr('status.on')}
 							</div>
 						</div>
 						<div>
@@ -237,8 +305,50 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							)}
 						</div>
 					</div>
+					{updating && (
+						<p class="mt-3 text-xs text-muted">{tr('stream.running', { percent })}</p>
+					)}
+					{logs.length > 0 && <pre class="sight-ab-log mt-2">{logs.join('\n')}</pre>}
 				</SectionCard>
 			)}
+
+			<SectionCard title={tr('section.check')}>
+				<div class="flex flex-wrap gap-2">
+					<input
+						type="text"
+						class={`${INPUT_CLS} max-w-sm`}
+						value={checkInput}
+						placeholder={tr('check.placeholder')}
+						onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
+						onKeyDown={e => {
+							if (e.key === 'Enter') {
+								e.preventDefault();
+								void handleCheckDomain();
+							}
+						}}
+					/>
+					<button
+						type="button"
+						disabled={saving || checkInput.trim() === ''}
+						class={BTN_PRIMARY_CLS}
+						onClick={() => void handleCheckDomain()}
+					>
+						{tr('action.check')}
+					</button>
+				</div>
+				{checkResult && (
+					<p class="mt-2 text-xs font-medium text-heading">
+						{checkResult.result === 'allowed'
+							? tr('check.allowed', { domain: checkResult.domain })
+							: checkResult.result === 'blocked'
+								? tr('check.blocked', {
+										domain: checkResult.domain,
+										mode: checkResult.effective_mode,
+									})
+								: tr('check.clean', { domain: checkResult.domain })}
+					</p>
+				)}
+			</SectionCard>
 
 			{cfg && (
 				<SectionCard
@@ -283,7 +393,10 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										setCfg({ ...cfg, sources: joinSources(next, custom) });
 									};
 									return PRESET_SOURCES.map(src => (
-										<label key={src} class="flex cursor-pointer items-center gap-1.5 text-xs text-heading">
+										<label
+											key={src}
+											class="flex cursor-pointer items-center gap-1.5 text-xs text-heading"
+										>
 											<input
 												type="checkbox"
 												checked={presets.includes(src)}
@@ -332,66 +445,58 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								}
 							/>
 						</FormField>
+
+						<FormField label={tr('field.schedule')}>
+							<select
+								class={INPUT_CLS}
+								value={cfg.schedule}
+								onChange={e =>
+									setCfg({
+										...cfg,
+										schedule: (e.target as HTMLSelectElement).value as AdblockSchedule,
+									})
+								}
+							>
+								<option value="off">{tr('schedule.off')}</option>
+								<option value="daily">{tr('schedule.daily')}</option>
+								<option value="weekly">{tr('schedule.weekly')}</option>
+							</select>
+						</FormField>
+
+						{cfg.schedule !== 'off' && (
+							<FormField label={tr('field.schedule_hour')}>
+								<input
+									type="number"
+									min={0}
+									max={23}
+									class={INPUT_CLS}
+									value={cfg.schedule_hour}
+									onInput={e =>
+										setCfg({
+											...cfg,
+											schedule_hour: Math.min(
+												23,
+												Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
+											),
+										})
+									}
+								/>
+							</FormField>
+						)}
+
+						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
+							<input
+								type="checkbox"
+								checked={cfg.force_dns}
+								onChange={e =>
+									setCfg({ ...cfg, force_dns: (e.target as HTMLInputElement).checked })
+								}
+							/>
+							<span>{tr('field.force_dns')}</span>
+						</label>
 					</div>
 				</SectionCard>
 			)}
-
-			<SectionCard title={tr('section.check')}>
-				<div class="flex flex-wrap gap-2">
-					<input
-						type="text"
-						class={`${INPUT_CLS} max-w-sm`}
-						value={checkInput}
-						placeholder={tr('check.placeholder')}
-						onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
-						onKeyDown={e => {
-							if (e.key === 'Enter') {
-								e.preventDefault();
-								void handleCheckDomain();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						disabled={saving || checkInput.trim() === ''}
-						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleCheckDomain()}
-					>
-						{tr('action.check')}
-					</button>
-				</div>
-				{checkResult && (
-					<p class="mt-2 text-xs font-medium text-heading">
-						{checkResult.result === 'allowed'
-							? tr('check.allowed', { domain: checkResult.domain })
-							: checkResult.result === 'blocked'
-								? tr('check.blocked', {
-										domain: checkResult.domain,
-										mode: checkResult.effective_mode,
-									})
-								: tr('check.clean', { domain: checkResult.domain })}
-					</p>
-				)}
-			</SectionCard>
-
-			<SectionCard
-				title={tr('section.update')}
-				actions={
-					<button
-						type="button"
-						disabled={updating}
-						class={BTN_DEFAULT_CLS}
-						onClick={handleUpdateLists}
-					>
-						{tr('action.update_lists')}
-					</button>
-				}
-			>
-				{updating && (
-					<p class="mb-2 text-xs text-muted">{tr('stream.running', { percent })}</p>
-				)}
-				{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
-			</SectionCard>
 		</div>
 	);
 }

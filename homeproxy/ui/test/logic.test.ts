@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { validateHomeProxyConfig, type HomeProxyConfig } from '../src/logic';
+import { parseShareLink, validateHomeProxyConfig, type HomeProxyConfig } from '../src/logic';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +23,7 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 	it('validates port and required server when enabled', () => {
 		const base: HomeProxyConfig = {
 			enabled: true,
+			active_node: '',
 			routing_mode: 'gfwlist',
 			proxy_mode: 'redirect_tproxy',
 			outbound_type: 'vless',
@@ -35,12 +36,35 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			dns_remote: 'https://1.1.1.1/dns-query',
 			clash_api_addr: '127.0.0.1:9090',
 			adblock_ruleset: false,
+			direct_domains: '',
+			proxy_domains: '',
+			device_mode: 'all',
+			device_ips: '',
 		};
 		expect(validateHomeProxyConfig(base)).toBe('error.server_required');
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com', server_port: 70000 })).toBe(
 			'error.invalid_port',
 		);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
+
+		const vless = parseShareLink('vless://uuid-123@hk.example.com:443?sni=cdn.example.com#HK-01');
+		expect(vless).toMatchObject({
+			label: 'HK-01',
+			type: 'vless',
+			server: 'hk.example.com',
+			server_port: 443,
+			secret: 'uuid-123',
+			sni: 'cdn.example.com',
+		});
+		const ss = parseShareLink('ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@ss.example.com:8388#SS-Node');
+		expect(ss).toMatchObject({
+			label: 'SS-Node',
+			type: 'shadowsocks',
+			server: 'ss.example.com',
+			server_port: 8388,
+			ss_method: 'aes-256-gcm',
+			secret: 'password',
+		});
 	});
 
 	it('saves config, generates sing-box JSON & nftables rules, and streams NDJSON', () => {
@@ -111,6 +135,55 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			expect(ssCfg.outbounds[0].method).toBe('aes-256-gcm');
 			expect(ssCfg.outbounds[0].password).toBe('ss-pass-123');
 			expect(ssCfg.outbounds[0].uuid).toBeUndefined();
+
+			// 验证多节点添加、选中节点与设备白名单规则直出
+			const added = JSON.parse(
+				runExec(
+					'save-node',
+					{
+						label: 'SG-01',
+						type: 'trojan',
+						server: 'sg.example.com',
+						server_port: 443,
+						secret: 'trj-pass',
+						sni: 'sg.example.com',
+					},
+					env,
+				),
+			);
+			expect(added.ok).toBe(true);
+			runExec('select-node', { id: added.id }, env);
+			runExec(
+				'save-config',
+				{
+					enabled: true,
+					active_node: added.id,
+					routing_mode: 'gfwlist',
+					proxy_mode: 'redirect_tproxy',
+					outbound_type: 'vless',
+					server: '',
+					server_port: 443,
+					uuid: '',
+					ss_method: '2022-blake3-aes-128-gcm',
+					sni: '',
+					dns_domestic: '223.5.5.5',
+					dns_remote: 'https://1.1.1.1/dns-query',
+					clash_api_addr: '127.0.0.1:9090',
+					adblock_ruleset: false,
+					direct_domains: 'cn.example.com',
+					proxy_domains: 'openai.com',
+					device_mode: 'whitelist',
+					device_ips: '192.168.1.10,192.168.1.20',
+				},
+				env,
+			);
+			const nodeApplied = JSON.parse(runExec('apply', {}, env));
+			const nodeCfg = JSON.parse(fs.readFileSync(nodeApplied.singbox_config, 'utf8'));
+			expect(nodeCfg.outbounds[0].type).toBe('trojan');
+			expect(nodeCfg.outbounds[0].server).toBe('sg.example.com');
+			expect(fs.readFileSync(nodeApplied.nft_rules, 'utf8')).toContain(
+				'ip saddr != { 192.168.1.10, 192.168.1.20 } return',
+			);
 
 			// 验证诊断动作
 			const diag = JSON.parse(runExec('diagnose', {}, env));

@@ -1,11 +1,13 @@
 #!/bin/sh
 # Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存）。
-# 支持多协议直出 sing-box JSON 与 nftables 规则、配置校验、运行诊断与 NDJSON 流更新。
+# 支持多节点管理、订阅管理、分流规则、设备代理控制、直出 sing-box JSON 与 nftables 规则及 NDJSON 更新流。
 set -eu
 
 CONF_DIR="${SIGHT_HOMEPROXY_DIR:-/etc/sight-homeproxy}"
 RUN_DIR="${SIGHT_HOMEPROXY_RUN_DIR:-/var/run/sight-homeproxy}"
 CONF_FILE="$CONF_DIR/config.json"
+NODES_FILE="$CONF_DIR/nodes.tsv"
+SUBS_FILE="$CONF_DIR/subscriptions.tsv"
 SINGBOX_CFG="$RUN_DIR/sing-box.json"
 NFT_FILE="$RUN_DIR/homeproxy.nft"
 RULESET_DIR="$CONF_DIR/ruleset"
@@ -13,6 +15,33 @@ SINGBOX_BIN="${SIGHT_SINGBOX_BIN:-/usr/bin/sing-box}"
 MOCK_MODE="${SIGHT_HOMEPROXY_MOCK:-0}"
 GEOSITE_BASE="${SIGHT_HOMEPROXY_GEOSITE_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set}"
 GEOIP_BASE="${SIGHT_HOMEPROXY_GEOIP_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set}"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
+}
+
+tsv_clean() {
+	printf '%s' "$1" | tr '\t\r\n' '   '
+}
+
+json_str() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+json_num() {
+	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+}
+
+json_bool() {
+	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
+	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
+}
+
+ensure_dirs() {
+	mkdir -p "$CONF_DIR" "$RUN_DIR" "$RULESET_DIR"
+	[ -f "$NODES_FILE" ] || : > "$NODES_FILE"
+	[ -f "$SUBS_FILE" ] || : > "$SUBS_FILE"
+}
 
 download_file() {
 	url="$1"
@@ -33,31 +62,11 @@ download_file() {
 	mv "$tmp" "$dest"
 }
 
-json_escape() {
-	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
-}
-
-json_str() {
-	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
-}
-
-json_num() {
-	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
-}
-
-json_bool() {
-	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
-	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
-}
-
-ensure_dirs() {
-	mkdir -p "$CONF_DIR" "$RUN_DIR" "$RULESET_DIR"
-}
-
 default_config() {
 	cat <<'EOF'
 {
   "enabled": false,
+  "active_node": "",
   "routing_mode": "gfwlist",
   "proxy_mode": "redirect_tproxy",
   "outbound_type": "vless",
@@ -69,7 +78,11 @@ default_config() {
   "dns_domestic": "223.5.5.5",
   "dns_remote": "https://1.1.1.1/dns-query",
   "clash_api_addr": "127.0.0.1:9090",
-  "adblock_ruleset": false
+  "adblock_ruleset": false,
+  "direct_domains": "",
+  "proxy_domains": "",
+  "device_mode": "all",
+  "device_ips": ""
 }
 EOF
 }
@@ -160,9 +173,25 @@ EOF
 	esac
 }
 
+csv_to_json_array() {
+	first=1
+	printf '['
+	for item in $(printf '%s' "$1" | tr ', \t' '\n\n\n' | sed 's/[^a-zA-Z0-9.:/-]//g'); do
+		[ -n "$item" ] || continue
+		if [ "$first" -eq 1 ]; then
+			first=0
+		else
+			printf ','
+		fi
+		printf '"%s"' "$(json_escape "$item")"
+	done
+	printf ']'
+}
+
 generate_artifacts() {
 	cfg="$1"
 	enabled="$(json_bool "$cfg" enabled)"
+	active_node="$(json_str "$cfg" active_node)"
 	routing_mode="$(json_str "$cfg" routing_mode)"
 	[ -n "$routing_mode" ] || routing_mode="gfwlist"
 	outbound_type="$(json_str "$cfg" outbound_type)"
@@ -174,6 +203,20 @@ generate_artifacts() {
 	ss_method="$(json_str "$cfg" ss_method)"
 	[ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
 	sni="$(json_str "$cfg" sni)"
+
+	# 若选中了多节点列表中的节点，优先使用该节点参数
+	if [ -n "$active_node" ] && [ -f "$NODES_FILE" ]; then
+		node_line="$(awk -F '\t' -v id="$active_node" '$1 == id { print; exit }' "$NODES_FILE" || true)"
+		if [ -n "$node_line" ]; then
+			outbound_type="$(printf '%s' "$node_line" | cut -f3)"
+			server="$(printf '%s' "$node_line" | cut -f4)"
+			server_port="$(printf '%s' "$node_line" | cut -f5)"
+			uuid="$(printf '%s' "$node_line" | cut -f6)"
+			ss_method="$(printf '%s' "$node_line" | cut -f7)"
+			sni="$(printf '%s' "$node_line" | cut -f8)"
+		fi
+	fi
+
 	dns_domestic="$(json_str "$cfg" dns_domestic)"
 	[ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
 	dns_remote="$(json_str "$cfg" dns_remote)"
@@ -181,10 +224,23 @@ generate_artifacts() {
 	clash_api_addr="$(json_str "$cfg" clash_api_addr)"
 	[ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
 	adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
+	direct_domains="$(json_str "$cfg" direct_domains)"
+	proxy_domains="$(json_str "$cfg" proxy_domains)"
+	device_mode="$(json_str "$cfg" device_mode)"
+	[ -n "$device_mode" ] || device_mode="all"
+	device_ips="$(json_str "$cfg" device_ips)"
 
-	adblock_rule=""
+	extra_rules=""
 	if [ "$adblock_ruleset" = "true" ] && { [ -f "$RULESET_DIR/adblock.srs" ] || [ -f "$RULESET_DIR/adblock.json" ]; }; then
-		adblock_rule='{"rule_set":"adblock","outbound":"block"},'
+		extra_rules="$extra_rules{\"rule_set\":\"adblock\",\"outbound\":\"block\"},"
+	fi
+	if [ -n "$direct_domains" ]; then
+		arr="$(csv_to_json_array "$direct_domains")"
+		[ "$arr" != "[]" ] && extra_rules="$extra_rules{\"domain_suffix\":$arr,\"outbound\":\"direct\"},"
+	fi
+	if [ -n "$proxy_domains" ]; then
+		arr="$(csv_to_json_array "$proxy_domains")"
+		[ "$arr" != "[]" ] && extra_rules="$extra_rules{\"domain_suffix\":$arr,\"outbound\":\"proxy\"},"
 	fi
 
 	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni")"
@@ -214,7 +270,7 @@ $outbound_block,
   ],
   "route": {
     "rules": [
-      $adblock_rule
+      $extra_rules
       { "ip_is_private": true, "outbound": "direct" }
     ],
     "final": "$( [ "$routing_mode" = "direct" ] && printf 'direct' || printf 'proxy' )",
@@ -223,6 +279,16 @@ $outbound_block,
 }
 EOF
 
+	nft_device_rule=""
+	clean_ips="$(printf '%s' "$device_ips" | tr ',' ' ' | sed 's/[^0-9. ]//g' | awk '{for(i=1;i<=NF;i++) printf "%s%s",(i>1?", ":""),$i}')"
+	if [ -n "$clean_ips" ]; then
+		if [ "$device_mode" = "blacklist" ]; then
+			nft_device_rule="    ip saddr { $clean_ips } return"
+		elif [ "$device_mode" = "whitelist" ]; then
+			nft_device_rule="    ip saddr != { $clean_ips } return"
+		fi
+	fi
+
 	cat > "$NFT_FILE" <<EOF
 #!/usr/sbin/nft -f
 table inet sight_homeproxy {
@@ -230,6 +296,7 @@ table inet sight_homeproxy {
     type filter hook prerouting priority mangle; policy accept;
     meta mark 0x100 return
     ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+$nft_device_rule
     meta l4proto { tcp, udp } tproxy to :7893 meta mark set 0x1 accept
   }
 }
@@ -238,10 +305,46 @@ EOF
 	printf '%s' "$enabled"
 }
 
+emit_nodes_json() {
+	ensure_dirs
+	printf '{"nodes":['
+	first=1
+	while IFS="$(printf '\t')" read -r nid label otype srv port secret method sni; do
+		[ -n "$nid" ] || continue
+		if [ "$first" -eq 1 ]; then
+			first=0
+		else
+			printf ','
+		fi
+		printf '{"id":"%s","label":"%s","type":"%s","server":"%s","server_port":%s,"secret":"%s","ss_method":"%s","sni":"%s"}' \
+			"$(json_escape "$nid")" "$(json_escape "$label")" "$(json_escape "$otype")" \
+			"$(json_escape "$srv")" "${port:-443}" "$(json_escape "$secret")" \
+			"$(json_escape "$method")" "$(json_escape "$sni")"
+	done < "$NODES_FILE"
+	printf ']}\n'
+}
+
+emit_subs_json() {
+	ensure_dirs
+	printf '{"subscriptions":['
+	first=1
+	while IFS="$(printf '\t')" read -r sid name url updated_ts; do
+		[ -n "$sid" ] || continue
+		if [ "$first" -eq 1 ]; then
+			first=0
+		else
+			printf ','
+		fi
+		printf '{"id":"%s","name":"%s","url":"%s","updated_ts":%s}' \
+			"$(json_escape "$sid")" "$(json_escape "$name")" "$(json_escape "$url")" "${updated_ts:-0}"
+	done < "$SUBS_FILE"
+	printf ']}\n'
+}
+
 cmd="${1:-}"
 body="{}"
 case "$cmd" in
-	save-config|service)
+	save-config|service|save-node|delete-node|select-node|save-subscription|delete-subscription)
 		raw_body="$(cat 2>/dev/null || true)"
 		[ -n "$raw_body" ] && body="$raw_body"
 		;;
@@ -251,6 +354,7 @@ case "$cmd" in
 	status)
 		cfg="$(load_config)"
 		enabled="$(json_bool "$cfg" enabled)"
+		active_node="$(json_str "$cfg" active_node)"
 		routing_mode="$(json_str "$cfg" routing_mode)"
 		clash_addr="$(json_str "$cfg" clash_api_addr)"
 		[ -n "$clash_addr" ] || clash_addr="127.0.0.1:9090"
@@ -261,8 +365,10 @@ case "$cmd" in
 		ver="$(detect_singbox_version)"
 		clash_json="$(query_clash_api "$clash_addr")"
 		rules_count="$(find "$RULESET_DIR" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')"
-		printf '{"running":%s,"enabled":%s,"routing_mode":"%s","singbox_version":"%s","rules_count":%s,"clash_api":%s}\n' \
-			"$running" "$enabled" "$(json_escape "${routing_mode:-gfwlist}")" "$(json_escape "$ver")" "$rules_count" "$clash_json"
+		nodes_count="$(wc -l < "$NODES_FILE" | tr -d ' ')"
+		printf '{"running":%s,"enabled":%s,"active_node":"%s","nodes_count":%s,"routing_mode":"%s","singbox_version":"%s","rules_count":%s,"clash_api":%s}\n' \
+			"$running" "$enabled" "$(json_escape "$active_node")" "$nodes_count" \
+			"$(json_escape "${routing_mode:-gfwlist}")" "$(json_escape "$ver")" "$rules_count" "$clash_json"
 		;;
 
 	get-config)
@@ -272,6 +378,7 @@ case "$cmd" in
 	save-config)
 		ensure_dirs
 		enabled="$(json_bool "$body" enabled)"
+		active_node="$(json_str "$body" active_node)"
 		routing_mode="$(json_str "$body" routing_mode)"
 		case "$routing_mode" in
 			gfwlist|global|bypass_cn|direct) ;;
@@ -305,10 +412,19 @@ case "$cmd" in
 		clash_api_addr="$(json_str "$body" clash_api_addr)"
 		[ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
 		adblock_ruleset="$(json_bool "$body" adblock_ruleset)"
+		direct_domains="$(json_str "$body" direct_domains)"
+		proxy_domains="$(json_str "$body" proxy_domains)"
+		device_mode="$(json_str "$body" device_mode)"
+		case "$device_mode" in
+			all|whitelist|blacklist) ;;
+			*) device_mode="all" ;;
+		esac
+		device_ips="$(json_str "$body" device_ips)"
 
 		cat > "$CONF_FILE" <<EOF
 {
   "enabled": $enabled,
+  "active_node": "$(json_escape "$active_node")",
   "routing_mode": "$(json_escape "$routing_mode")",
   "proxy_mode": "$(json_escape "$proxy_mode")",
   "outbound_type": "$(json_escape "$outbound_type")",
@@ -320,10 +436,102 @@ case "$cmd" in
   "dns_domestic": "$(json_escape "$dns_domestic")",
   "dns_remote": "$(json_escape "$dns_remote")",
   "clash_api_addr": "$(json_escape "$clash_api_addr")",
-  "adblock_ruleset": $adblock_ruleset
+  "adblock_ruleset": $adblock_ruleset,
+  "direct_domains": "$(json_escape "$direct_domains")",
+  "proxy_domains": "$(json_escape "$proxy_domains")",
+  "device_mode": "$(json_escape "$device_mode")",
+  "device_ips": "$(json_escape "$device_ips")"
 }
 EOF
 		printf '{"ok":true}\n'
+		;;
+
+	nodes)
+		emit_nodes_json
+		;;
+
+	save-node)
+		ensure_dirs
+		nid="$(tsv_clean "$(json_str "$body" id)")"
+		[ -n "$nid" ] || nid="node-$(date +%s)-$$"
+		label="$(tsv_clean "$(json_str "$body" label)")"
+		otype="$(tsv_clean "$(json_str "$body" type)")"
+		case "$otype" in
+			vless|vmess|trojan|shadowsocks|hysteria2) ;;
+			*) otype="vless" ;;
+		esac
+		srv="$(tsv_clean "$(json_str "$body" server)")"
+		port="$(json_num "$body" server_port)"
+		[ -n "$port" ] || port="443"
+		if [ -z "$srv" ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+			printf '{"code":"invalid_input","message":"Valid server and port are required"}\n'
+			exit 1
+		fi
+		[ -n "$label" ] || label="$srv:$port"
+		secret="$(tsv_clean "$(json_str "$body" secret)")"
+		method="$(tsv_clean "$(json_str "$body" ss_method)")"
+		[ -n "$method" ] || method="2022-blake3-aes-128-gcm"
+		sni="$(tsv_clean "$(json_str "$body" sni)")"
+
+		tmp="${NODES_FILE}.tmp.$$"
+		awk -F '\t' -v id="$nid" '$1 != id' "$NODES_FILE" > "$tmp" || true
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$nid" "$label" "$otype" "$srv" "$port" "$secret" "$method" "$sni" >> "$tmp"
+		mv "$tmp" "$NODES_FILE"
+		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$nid")"
+		;;
+
+	delete-node)
+		ensure_dirs
+		nid="$(tsv_clean "$(json_str "$body" id)")"
+		tmp="${NODES_FILE}.tmp.$$"
+		awk -F '\t' -v id="$nid" '$1 != id' "$NODES_FILE" > "$tmp" || true
+		mv "$tmp" "$NODES_FILE"
+		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$nid")"
+		;;
+
+	select-node)
+		ensure_dirs
+		nid="$(tsv_clean "$(json_str "$body" id)")"
+		cfg="$(load_config)"
+		tmp="${CONF_FILE}.tmp.$$"
+		sed "s/\"active_node\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"active_node\": \"$(json_escape "$nid")\"/" "$CONF_FILE" > "$tmp"
+		mv "$tmp" "$CONF_FILE"
+		printf '{"ok":true,"active_node":"%s"}\n' "$(json_escape "$nid")"
+		;;
+
+	subscriptions)
+		emit_subs_json
+		;;
+
+	save-subscription)
+		ensure_dirs
+		sid="$(tsv_clean "$(json_str "$body" id)")"
+		[ -n "$sid" ] || sid="sub-$(date +%s)-$$"
+		name="$(tsv_clean "$(json_str "$body" name)")"
+		url="$(tsv_clean "$(json_str "$body" url)")"
+		case "$url" in
+			http://*|https://*) ;;
+			*)
+				printf '{"code":"invalid_input","message":"Subscription URL must start with http:// or https://"}\n'
+				exit 1
+				;;
+		esac
+		[ -n "$name" ] || name="$url"
+		ts="$(date +%s 2>/dev/null || printf '0')"
+		tmp="${SUBS_FILE}.tmp.$$"
+		awk -F '\t' -v id="$sid" '$1 != id' "$SUBS_FILE" > "$tmp" || true
+		printf '%s\t%s\t%s\t%s\n' "$sid" "$name" "$url" "$ts" >> "$tmp"
+		mv "$tmp" "$SUBS_FILE"
+		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$sid")"
+		;;
+
+	delete-subscription)
+		ensure_dirs
+		sid="$(tsv_clean "$(json_str "$body" id)")"
+		tmp="${SUBS_FILE}.tmp.$$"
+		awk -F '\t' -v id="$sid" '$1 != id' "$SUBS_FILE" > "$tmp" || true
+		mv "$tmp" "$SUBS_FILE"
+		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$sid")"
 		;;
 
 	apply)

@@ -62,10 +62,25 @@ pub struct PullQuery {
     pub image: String,
 }
 
+#[derive(Deserialize)]
+pub struct CreateContainerReq {
+    pub image: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub restart_policy: String,
+    #[serde(default)]
+    pub ports: Vec<String>,
+    #[serde(default)]
+    pub binds: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<String>,
+}
+
 pub fn build_router(state: Arc<DockerState>) -> Router {
     Router::new()
         .route("/status", get(get_status))
-        .route("/containers", get(list_containers))
+        .route("/containers", get(list_containers).post(create_container))
         .route(
             "/containers/{id}",
             get(inspect_container).delete(remove_container),
@@ -181,6 +196,142 @@ async fn list_containers(State(state): State<Arc<DockerState>>) -> Response {
         Ok(val) => Json(json!({ "containers": parse_containers(&val) })).into_response(),
         Err(err) => docker_error_response(err),
     }
+}
+
+async fn create_container(
+    State(state): State<Arc<DockerState>>,
+    Json(req): Json<CreateContainerReq>,
+) -> Response {
+    let image = req.image.trim();
+    if !is_valid_image_ref(image) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid image reference",
+        );
+    }
+    let name = req.name.trim();
+    if !name.is_empty() && !is_valid_docker_id(name) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid container name",
+        );
+    }
+    let restart_policy = match req.restart_policy.as_str() {
+        "" | "no" => "no",
+        "always" => "always",
+        "unless-stopped" => "unless-stopped",
+        "on-failure" => "on-failure",
+        _ => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Unsupported restart policy",
+            );
+        }
+    };
+
+    let mut exposed_ports = serde_json::Map::new();
+    let mut port_bindings = serde_json::Map::new();
+    for raw in &req.ports {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((host_p, rest)) = entry.split_once(':') else {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Port mapping must be host_port:container_port[/tcp|udp]",
+            );
+        };
+        let (cont_p, proto) = match rest.split_once('/') {
+            Some((p, pr)) if pr == "tcp" || pr == "udp" => (p, pr),
+            Some(_) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "Port protocol must be tcp or udp",
+                );
+            }
+            None => (rest, "tcp"),
+        };
+        if host_p.parse::<u16>().is_err() || cont_p.parse::<u16>().is_err() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Port numbers must be valid 1-65535 integers",
+            );
+        }
+        let key = format!("{cont_p}/{proto}");
+        exposed_ports.insert(key.clone(), json!({}));
+        port_bindings.insert(key, json!([{ "HostPort": host_p }]));
+    }
+
+    let mut binds = Vec::new();
+    for raw in &req.binds {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry.contains("..") || !entry.starts_with('/') || !entry.contains(':') {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Volume bind must be /host/path:/container/path",
+            );
+        }
+        binds.push(entry.to_string());
+    }
+
+    let env: Vec<String> = req
+        .env
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.contains('='))
+        .collect();
+
+    let payload = json!({
+        "Image": image,
+        "Env": env,
+        "ExposedPorts": exposed_ports,
+        "HostConfig": {
+            "Binds": binds,
+            "PortBindings": port_bindings,
+            "RestartPolicy": { "Name": restart_policy }
+        }
+    });
+
+    let create_path = if name.is_empty() {
+        "/containers/create".to_string()
+    } else {
+        format!("/containers/create?name={name}")
+    };
+    let created = match state.client.post_json(&create_path, Some(&payload)).await {
+        Ok(v) => v,
+        Err(err) => return docker_error_response(err),
+    };
+    let id = created
+        .get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if id.is_empty() {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            "Docker did not return created container id",
+        );
+    }
+    if let Err(err) = state
+        .client
+        .post_json(&format!("/containers/{id}/start"), None)
+        .await
+    {
+        return docker_error_response(err);
+    }
+    Json(json!({ "ok": true, "id": id })).into_response()
 }
 
 async fn inspect_container(
@@ -507,6 +658,10 @@ mod tests {
                         "NetworkSettings": { "Networks": { "bridge": { "IPAddress": "172.17.0.2" } } }
                     }))
                 }),
+            )
+            .route(
+                "/containers/create",
+                post(|| async { Json(json!({ "Id": "new1234567890" })) }),
             )
             .route(
                 "/containers/prune",

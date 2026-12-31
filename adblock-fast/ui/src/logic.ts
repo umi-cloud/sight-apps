@@ -1,9 +1,13 @@
 export type AdblockMode = 'auto' | 'dnsmasq' | 'singbox_ruleset';
 export type EffectiveAdblockMode = 'dnsmasq' | 'singbox_ruleset';
+export type AdblockSchedule = 'off' | 'daily' | 'weekly';
 
 export interface AdblockConfig {
 	enabled: boolean;
 	mode: AdblockMode;
+	force_dns: boolean;
+	schedule: AdblockSchedule;
+	schedule_hour: number;
 	sources: string;
 	blocked_custom: string;
 	allowed_custom: string;
@@ -11,6 +15,8 @@ export interface AdblockConfig {
 
 export interface AdblockStatus {
 	enabled: boolean;
+	paused: boolean;
+	pause_remaining_secs: number;
 	configured_mode: AdblockMode;
 	effective_mode: EffectiveAdblockMode;
 	homeproxy_active: boolean;
