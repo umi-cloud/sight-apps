@@ -33,6 +33,7 @@ import {
 	interpolate,
 	isValidSourceUrl,
 	joinSources,
+	mutateDomainLists,
 	splitSources,
 	validateCustomDomains,
 	type AdblockConfig,
@@ -167,8 +168,8 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const handleCheckDomain = async () => {
-		const target = checkInput.trim();
+	const handleCheckDomain = async (overrideDomain?: string) => {
+		const target = (overrideDomain ?? checkInput).trim();
 		const invalid = validateCustomDomains(target);
 		if (!target || invalid) {
 			setError(new Error(tr('error.invalid_domain')));
@@ -185,6 +186,34 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			setCheckResult(res);
 		} catch (err) {
 			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleQuickDomainAction = async (
+		domain: string,
+		action: 'block' | 'allow' | 'unallow',
+	) => {
+		if (!cfg) return;
+		const nextLists = mutateDomainLists(cfg.blocked_custom, cfg.allowed_custom, domain, action);
+		const nextCfg: AdblockConfig = { ...cfg, ...nextLists };
+		setSaving(true);
+		setError(null);
+		try {
+			await api.action('apply', { ...nextCfg, enabled: status?.enabled ?? nextCfg.enabled });
+			setCfg(nextCfg);
+			pushToast(tr('status.applied'), 'success');
+			await loadAll();
+			const res = await api.action<{
+				domain: string;
+				result: 'allowed' | 'blocked' | 'clean';
+				effective_mode: string;
+			}>('check_domain', { domain });
+			setCheckResult(res);
+		} catch (err) {
+			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}
@@ -668,6 +697,31 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										: checkResult.result === 'blocked'
 											? 'warning'
 											: 'info'
+								}
+								action={
+									cfg && (
+										<button
+											type="button"
+											disabled={saving}
+											class={BTN_DEFAULT_SM_CLS}
+											onClick={() =>
+												void handleQuickDomainAction(
+													checkResult.domain,
+													checkResult.result === 'allowed'
+														? 'unallow'
+														: checkResult.result === 'blocked'
+															? 'allow'
+															: 'block',
+												)
+											}
+										>
+											{checkResult.result === 'allowed'
+												? tr('check.action_unallow')
+												: checkResult.result === 'blocked'
+													? tr('check.action_allow')
+													: tr('check.action_block')}
+										</button>
+									)
 								}
 							>
 								{checkResult.result === 'allowed'

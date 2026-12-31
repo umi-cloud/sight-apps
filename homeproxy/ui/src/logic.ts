@@ -1,6 +1,7 @@
 export type RoutingMode = 'gfwlist' | 'global' | 'bypass_cn' | 'direct';
 export type ProxyMode = 'redirect_tproxy' | 'tun';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
+export type NodeTypeFilter = 'all' | OutboundType;
 export type DeviceMode = 'all' | 'whitelist' | 'blacklist';
 export type HomeProxyTab = 'nodes' | 'subscriptions' | 'routing' | 'devices' | 'maintenance';
 
@@ -66,6 +67,23 @@ export interface HomeProxyStatus {
 
 export function usesPasswordAuth(otype: OutboundType): boolean {
 	return otype === 'trojan' || otype === 'shadowsocks' || otype === 'hysteria2';
+}
+
+export function filterNodes(
+	nodes: readonly HomeProxyNode[],
+	query: string,
+	typeFilter: NodeTypeFilter,
+): HomeProxyNode[] {
+	const q = query.trim().toLowerCase();
+	return nodes.filter(n => {
+		if (typeFilter !== 'all' && n.type !== typeFilter) return false;
+		if (!q) return true;
+		return (
+			n.label.toLowerCase().includes(q) ||
+			n.server.toLowerCase().includes(q) ||
+			n.type.toLowerCase().includes(q)
+		);
+	});
 }
 
 export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {

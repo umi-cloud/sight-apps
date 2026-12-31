@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	isValidSourceUrl,
 	joinSources,
+	mutateDomainLists,
 	parseCustomDomains,
 	splitSources,
 	validateCustomDomains,
@@ -52,6 +53,18 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		).toBe('anti-ad,My List|https://example.com/named.txt,https://example.com/list.txt');
 		expect(isValidSourceUrl('https://example.com/ad.txt')).toBe(true);
 		expect(isValidSourceUrl('ftp://invalid')).toBe(false);
+		expect(mutateDomainLists('a.test', 'b.test', 'b.test', 'block')).toEqual({
+			blocked_custom: 'a.test, b.test',
+			allowed_custom: '',
+		});
+		expect(mutateDomainLists('a.test', '', 'a.test', 'allow')).toEqual({
+			blocked_custom: '',
+			allowed_custom: 'a.test',
+		});
+		expect(mutateDomainLists('', 'a.test, b.test', 'a.test', 'unallow')).toEqual({
+			blocked_custom: '',
+			allowed_custom: 'b.test',
+		});
 	});
 
 	it('supports standalone dnsmasq mode and auto-switches to sing-box ruleset when HomeProxy is enabled', () => {

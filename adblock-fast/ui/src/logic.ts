@@ -104,6 +104,26 @@ export function parseCustomDomains(raw: string): string[] {
 		.filter(Boolean);
 }
 
+export function mutateDomainLists(
+	blockedRaw: string,
+	allowedRaw: string,
+	domain: string,
+	action: 'block' | 'allow' | 'unallow',
+): { blocked_custom: string; allowed_custom: string } {
+	const d = domain.trim().toLowerCase();
+	const blocked = parseCustomDomains(blockedRaw).filter(x => x !== d);
+	const allowed = parseCustomDomains(allowedRaw).filter(x => x !== d);
+	if (action === 'block') {
+		blocked.push(d);
+	} else if (action === 'allow') {
+		allowed.push(d);
+	}
+	return {
+		blocked_custom: blocked.join(', '),
+		allowed_custom: allowed.join(', '),
+	};
+}
+
 export function validateCustomDomains(raw: string): string | null {
 	for (const d of parseCustomDomains(raw)) {
 		if (!DOMAIN_RE.test(d)) {

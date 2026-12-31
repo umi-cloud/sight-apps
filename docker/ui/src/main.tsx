@@ -126,6 +126,8 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [mirrorsText, setMirrorsText] = useState('');
 	const [dataRoot, setDataRoot] = useState('');
 	const [search, setSearch] = useState('');
+	const [imageSearch, setImageSearch] = useState('');
+	const [networkSearch, setNetworkSearch] = useState('');
 	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
 	const [loading, setLoading] = useState(true);
 	const [busyId, setBusyId] = useState<string | null>(null);
@@ -163,6 +165,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	// 实时日志抽屉
 	const [logsTarget, setLogsTarget] = useState<DockerContainer | null>(null);
 	const [logLines, setLogLines] = useState<string[]>([]);
+	const [logsFollow, setLogsFollow] = useState(true);
 	const logsPreRef = useRef<HTMLPreElement | null>(null);
 
 	// 交互式 exec 终端抽屉
@@ -250,10 +253,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	}, [logsTarget]);
 
 	useEffect(() => {
-		if (logsPreRef.current) {
+		if (logsFollow && logsPreRef.current) {
 			logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
 		}
-	}, [logLines]);
+	}, [logLines, logsFollow]);
 
 	useEffect(() => {
 		if (!execTarget) return;
@@ -530,10 +533,26 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		return sortCollator.compare(a.name, b.name) * mult;
 	});
 
-	const sortedImages = [...images].sort((a, b) => {
-		const mult = imageSort.dir === 'asc' ? 1 : -1;
-		if (imageSort.key === 'size') return (a.size_bytes - b.size_bytes) * mult;
-		return sortCollator.compare(primaryImageTag(a), primaryImageTag(b)) * mult;
+	const imageQuery = imageSearch.trim().toLowerCase();
+	const sortedImages = images
+		.filter(img => {
+			if (!imageQuery) return true;
+			const tag = primaryImageTag(img).toLowerCase();
+			return tag.includes(imageQuery) || img.short_id.toLowerCase().includes(imageQuery);
+		})
+		.sort((a, b) => {
+			const mult = imageSort.dir === 'asc' ? 1 : -1;
+			if (imageSort.key === 'size') return (a.size_bytes - b.size_bytes) * mult;
+			return sortCollator.compare(primaryImageTag(a), primaryImageTag(b)) * mult;
+		});
+
+	const networkQuery = networkSearch.trim().toLowerCase();
+	const visibleNetworks = networks.filter(net => {
+		if (!networkQuery) return true;
+		return (
+			net.name.toLowerCase().includes(networkQuery) ||
+			net.driver.toLowerCase().includes(networkQuery)
+		);
 	});
 
 	const createDrawerDirty = Boolean(
@@ -862,7 +881,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									</div>
 								</div>
 							)}
-							{images.length === 0 ? (
+							{images.length > 0 && (
+								<div class="border-b border-border-subtle px-5 py-3">
+									<Toolbar
+										query={imageSearch}
+										onQueryChange={setImageSearch}
+										searchPlaceholder={tr('images.search')}
+									/>
+								</div>
+							)}
+							{sortedImages.length === 0 ? (
 								<EmptyState message={tr('images.empty')} />
 							) : (
 								<div class="overflow-x-auto">
@@ -928,7 +956,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 					{tab === 'networks' && (
 						<SectionCard title={tr('tab.networks')} flush>
-							{networks.length === 0 ? (
+							{networks.length > 0 && (
+								<div class="border-b border-border-subtle px-5 py-3">
+									<Toolbar
+										query={networkSearch}
+										onQueryChange={setNetworkSearch}
+										searchPlaceholder={tr('networks.search')}
+									/>
+								</div>
+							)}
+							{visibleNetworks.length === 0 ? (
 								<EmptyState message={tr('networks.empty')} />
 							) : (
 								<div class="overflow-x-auto">
@@ -942,7 +979,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
-											{networks.map(net => (
+											{visibleNetworks.map(net => (
 												<tr key={net.id} class="sight-docker-row">
 													<td class="px-4 py-2.5 font-medium text-heading">{net.name}</td>
 													<td class="px-4 py-2.5 font-mono text-text">{net.driver}</td>
@@ -1268,16 +1305,40 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<Drawer
 				open={logsTarget != null}
 				title={logsTarget ? tr('logs.title', { name: logsTarget.name }) : ''}
-				onClose={() => setLogsTarget(null)}
+				badge={
+					<span class="sight-docker-pill tabular-nums">
+						{tr('logs.lines', { count: formatNumber(logLines.length) })}
+					</span>
+				}
+				onClose={() => {
+					setLogsTarget(null);
+					setLogsFollow(true);
+				}}
 				footer={
-					<div class="flex justify-end gap-2">
-						{logLines.length > 0 && <CopyButton text={logLines.join('\n')} />}
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
-							{tr('action.clear')}
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							onClick={() => setLogsFollow(prev => !prev)}
+						>
+							{logsFollow ? tr('logs.pause_follow') : tr('logs.resume_follow')}
 						</button>
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogsTarget(null)}>
-							{tr('common.close')}
-						</button>
+						<div class="flex gap-2">
+							{logLines.length > 0 && <CopyButton text={logLines.join('\n')} />}
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
+								{tr('action.clear')}
+							</button>
+							<button
+								type="button"
+								class={BTN_DEFAULT_CLS}
+								onClick={() => {
+									setLogsTarget(null);
+									setLogsFollow(true);
+								}}
+							>
+								{tr('common.close')}
+							</button>
+						</div>
 					</div>
 				}
 			>

@@ -5,7 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { parseShareLink, validateHomeProxyConfig, type HomeProxyConfig } from '../src/logic';
+import {
+	filterNodes,
+	parseShareLink,
+	validateHomeProxyConfig,
+	type HomeProxyConfig,
+	type HomeProxyNode,
+} from '../src/logic';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,6 +48,30 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			device_ips: '',
 		};
 		expect(validateHomeProxyConfig(base)).toBe('error.server_required');
+		const sampleNodes: HomeProxyNode[] = [
+			{
+				id: '1',
+				label: 'Tokyo Edge',
+				type: 'vless',
+				server: 'jp.example.com',
+				server_port: 443,
+				secret: 'u',
+				ss_method: '',
+				sni: '',
+			},
+			{
+				id: '2',
+				label: 'US Fast',
+				type: 'trojan',
+				server: 'us.example.com',
+				server_port: 443,
+				secret: 'p',
+				ss_method: '',
+				sni: '',
+			},
+		];
+		expect(filterNodes(sampleNodes, 'tokyo', 'all').map(n => n.id)).toEqual(['1']);
+		expect(filterNodes(sampleNodes, '', 'trojan').map(n => n.id)).toEqual(['2']);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com', server_port: 70000 })).toBe(
 			'error.invalid_port',
 		);

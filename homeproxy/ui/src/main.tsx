@@ -24,6 +24,7 @@ import {
 	TEXTAREA_CLS,
 	Tabs,
 	ToggleGroup,
+	Toolbar,
 	createAppApi,
 	errorText,
 	formatNumber,
@@ -38,6 +39,7 @@ import {
 	type SortState,
 } from '@sight/sdk';
 import {
+	filterNodes,
 	interpolate,
 	parseShareLink,
 	usesPasswordAuth,
@@ -49,6 +51,7 @@ import {
 	type HomeProxyStatus,
 	type HomeProxySubscription,
 	type HomeProxyTab,
+	type NodeTypeFilter,
 	type OutboundType,
 	type ProxyMode,
 	type RoutingMode,
@@ -162,7 +165,9 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<unknown>(null);
-	const [nodeSort, setNodeSort] = useState<SortState<'label' | 'type' | 'server'>>({
+	const [nodeSearch, setNodeSearch] = useState('');
+	const [nodeTypeFilter, setNodeTypeFilter] = useState<NodeTypeFilter>('all');
+	const [nodeSort, setNodeSort] = useState<SortState<'label' | 'type' | 'server' | 'latency'>>({
 		key: 'label',
 		dir: 'asc',
 	});
@@ -170,6 +175,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 	// 节点抽屉、订阅表单与删除确认
 	const [showAddNode, setShowAddNode] = useState(false);
+	const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
 	const [nodeDraft, setNodeDraft] = useState<Omit<HomeProxyNode, 'id'>>(EMPTY_DRAFT);
 	const [shareLink, setShareLink] = useState('');
 	const [subName, setSubName] = useState('');
@@ -184,6 +190,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [streamLogs, setStreamLogs] = useState<string[]>([]);
 	const [diagChecks, setDiagChecks] = useState<DiagnoseCheck[]>([]);
 	const [latencies, setLatencies] = useState<Record<string, { ok: boolean; ms: number }>>({});
+	const [testingAll, setTestingAll] = useState(false);
 	const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
 	const streamCloseRef = useRef<(() => void) | null>(null);
 
@@ -256,16 +263,44 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const handleAddNode = async (draft: Omit<HomeProxyNode, 'id'>) => {
+	const openAddNode = () => {
+		setEditingNodeId(null);
+		setNodeDraft(EMPTY_DRAFT);
+		setShareLink('');
+		setShowAddNode(true);
+	};
+
+	const openEditNode = (node: HomeProxyNode) => {
+		setEditingNodeId(node.id);
+		setNodeDraft({
+			label: node.label,
+			type: node.type,
+			server: node.server,
+			server_port: node.server_port,
+			secret: node.secret,
+			ss_method: node.ss_method,
+			sni: node.sni,
+		});
+		setShareLink('');
+		setShowAddNode(true);
+	};
+
+	const handleAddNode = async (draft: Omit<HomeProxyNode, 'id'>, id?: string | null) => {
 		setSaving(true);
 		setError(null);
 		try {
-			await api.action('save_node', draft);
+			await api.action('save_node', id ? { ...draft, id } : draft);
+			if (id && cfg?.active_node === id) {
+				await api.action('apply');
+			}
 			setNodeDraft(EMPTY_DRAFT);
+			setEditingNodeId(null);
 			setShowAddNode(false);
+			pushToast(tr(id ? 'nodes.updated' : 'nodes.added'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}
@@ -362,6 +397,39 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 	};
 
+	const handleTestAllNodes = async () => {
+		if (nodes.length === 0 || testingAll) return;
+		setTestingAll(true);
+		let okCount = 0;
+		const queue = [...nodes];
+		const worker = async () => {
+			while (queue.length > 0) {
+				const node = queue.shift();
+				if (!node) break;
+				try {
+					const res = await api.action<{ reachable: boolean; latency_ms: number }>('test_node', {
+						id: node.id,
+					});
+					const ok = Boolean(res.reachable);
+					if (ok) okCount += 1;
+					setLatencies(prev => ({
+						...prev,
+						[node.id]: { ok, ms: Number(res.latency_ms) || 0 },
+					}));
+				} catch {
+					setLatencies(prev => ({ ...prev, [node.id]: { ok: false, ms: 0 } }));
+				}
+			}
+		};
+		try {
+			const concurrency = Math.min(4, nodes.length);
+			await Promise.all(Array.from({ length: concurrency }, () => worker()));
+			pushToast(tr('nodes.test_all_done', { ok: okCount, total: nodes.length }), 'success');
+		} finally {
+			setTestingAll(false);
+		}
+	};
+
 	const loadRuntimeLogs = async () => {
 		setSaving(true);
 		setError(null);
@@ -426,10 +494,18 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		streamCloseRef.current = handle.close;
 	};
 
-	const sortedNodes = [...nodes].sort((a, b) => {
+	const visibleNodes = filterNodes(nodes, nodeSearch, nodeTypeFilter);
+	const sortedNodes = [...visibleNodes].sort((a, b) => {
 		const mult = nodeSort.dir === 'asc' ? 1 : -1;
 		if (nodeSort.key === 'type') return sortCollator.compare(a.type, b.type) * mult;
 		if (nodeSort.key === 'server') return sortCollator.compare(a.server, b.server) * mult;
+		if (nodeSort.key === 'latency') {
+			const la = latencies[a.id];
+			const lb = latencies[b.id];
+			const va = la?.ok ? la.ms : Number.POSITIVE_INFINITY;
+			const vb = lb?.ok ? lb.ms : Number.POSITIVE_INFINITY;
+			return (va - vb) * mult;
+		}
 		return sortCollator.compare(a.label, b.label) * mult;
 	});
 
@@ -546,27 +622,56 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				<SectionCard
 					title={tr('section.nodes')}
 					actions={
-						<button
-							type="button"
-							class={BTN_PRIMARY_CLS}
-							onClick={() => setShowAddNode(true)}
-						>
-							{tr('action.add_node')}
-						</button>
+						<div class="flex flex-wrap gap-2">
+							{nodes.length > 0 && (
+								<button
+									type="button"
+									disabled={testingAll || saving}
+									class={BTN_DEFAULT_CLS}
+									onClick={() => void handleTestAllNodes()}
+								>
+									{testingAll ? tr('action.testing_all') : tr('action.test_all')}
+								</button>
+							)}
+							<button type="button" class={BTN_PRIMARY_CLS} onClick={openAddNode}>
+								{tr('action.add_node')}
+							</button>
+						</div>
 					}
 					flush
 				>
-					{nodes.length === 0 ? (
+					{nodes.length > 0 && (
+						<div class="border-b border-border-subtle px-5 py-3">
+							<Toolbar
+								query={nodeSearch}
+								onQueryChange={setNodeSearch}
+								searchPlaceholder={tr('nodes.search')}
+								filters={
+									<ToggleGroup<NodeTypeFilter>
+										value={nodeTypeFilter}
+										onChange={setNodeTypeFilter}
+										items={[
+											{ id: 'all', label: tr('nodes.filter_all') },
+											{ id: 'vless', label: 'VLESS' },
+											{ id: 'vmess', label: 'VMess' },
+											{ id: 'trojan', label: 'Trojan' },
+											{ id: 'shadowsocks', label: 'SS' },
+											{ id: 'hysteria2', label: 'Hy2' },
+										]}
+									/>
+								}
+							/>
+						</div>
+					)}
+					{sortedNodes.length === 0 ? (
 						<EmptyState
 							message={tr('nodes.empty')}
 							action={
-								<button
-									type="button"
-									class={BTN_PRIMARY_CLS}
-									onClick={() => setShowAddNode(true)}
-								>
-									{tr('action.add_node')}
-								</button>
+								nodes.length === 0 ? (
+									<button type="button" class={BTN_PRIMARY_CLS} onClick={openAddNode}>
+										{tr('action.add_node')}
+									</button>
+								) : undefined
 							}
 						/>
 					) : (
@@ -598,7 +703,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 										>
 											{tr('field.server')}
 										</SortableTh>
-										<th class="px-4 py-2.5 text-right font-medium">{tr('nodes.actions')}</th>
+										<SortableTh
+											col="latency"
+											sort={nodeSort}
+											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
+											align="right"
+											class="px-4 py-2.5 font-medium"
+										>
+											{tr('nodes.actions')}
+										</SortableTh>
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-border-subtle">
@@ -644,11 +757,19 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 														)}
 														<button
 															type="button"
-															disabled={saving}
+															disabled={saving || testingAll}
 															class={BTN_DEFAULT_SM_CLS}
 															onClick={() => void handleTestNode(n.id)}
 														>
 															{tr('action.test_node')}
+														</button>
+														<button
+															type="button"
+															disabled={saving}
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => openEditNode(n)}
+														>
+															{tr('action.edit')}
 														</button>
 														{!active && (
 															<button
@@ -1035,15 +1156,21 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 			<Drawer
 				open={showAddNode}
-				title={tr('action.add_node')}
+				title={editingNodeId ? tr('action.edit_node') : tr('action.add_node')}
 				dirty={nodeDrawerDirty}
-				onClose={() => setShowAddNode(false)}
+				onClose={() => {
+					setShowAddNode(false);
+					setEditingNodeId(null);
+				}}
 				footer={
 					<div class="flex justify-end gap-2">
 						<button
 							type="button"
 							class={BTN_DEFAULT_CLS}
-							onClick={() => setShowAddNode(false)}
+							onClick={() => {
+								setShowAddNode(false);
+								setEditingNodeId(null);
+							}}
 						>
 							{tr('common.close')}
 						</button>
@@ -1051,36 +1178,42 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							type="button"
 							disabled={saving || nodeDraft.server.trim() === ''}
 							class={BTN_PRIMARY_CLS}
-							onClick={() => void handleAddNode(nodeDraft)}
+							onClick={() => void handleAddNode(nodeDraft, editingNodeId)}
 						>
-							{tr('action.add_node')}
+							{editingNodeId ? tr('action.save') : tr('action.add_node')}
 						</button>
 					</div>
 				}
 			>
 				<div class="space-y-4">
-					<div class="flex items-end gap-2">
-						<div class="flex-1">
-							<FormField label={tr('field.share_link')}>
-								<input
-									type="text"
-									class={INPUT_CLS}
-									value={shareLink}
-									onInput={e => setShareLink((e.target as HTMLInputElement).value)}
-								/>
-							</FormField>
+					{!editingNodeId && (
+						<div class="flex items-end gap-2">
+							<div class="flex-1">
+								<FormField label={tr('field.share_link')}>
+									<input
+										type="text"
+										class={INPUT_CLS}
+										value={shareLink}
+										onInput={e => setShareLink((e.target as HTMLInputElement).value)}
+									/>
+								</FormField>
+							</div>
+							<button
+								type="button"
+								disabled={saving || shareLink.trim() === ''}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void handleImportLink()}
+							>
+								{tr('action.import')}
+							</button>
 						</div>
-						<button
-							type="button"
-							disabled={saving || shareLink.trim() === ''}
-							class={BTN_DEFAULT_CLS}
-							onClick={() => void handleImportLink()}
-						>
-							{tr('action.import')}
-						</button>
-					</div>
+					)}
 
-					<div class="grid grid-cols-1 gap-3 border-t border-border-subtle pt-4 sm:grid-cols-2">
+					<div
+						class={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+							editingNodeId ? '' : 'border-t border-border-subtle pt-4'
+						}`}
+					>
 						<FormField label={tr('field.node_label')}>
 							<input
 								type="text"
