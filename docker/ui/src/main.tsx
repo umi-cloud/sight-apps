@@ -19,6 +19,7 @@ import {
 	SectionCard,
 	SortableTh,
 	StatCard,
+	Switch,
 	TEXTAREA_CLS,
 	Tabs,
 	ToggleGroup,
@@ -52,18 +53,28 @@ import {
 	type DockerComposeStack,
 	type DockerContainer,
 	type DockerContainerDetail,
+	type DockerContainerStats,
 	type DockerImage,
 	type DockerImageSearchItem,
 	type DockerNetwork,
 	type DockerSettings,
 	type DockerStatus,
 	type DockerTab,
+	type DockerVolume,
 	type ExecShell,
 	type ImageSubView,
 } from './logic';
 
 const api = createAppApi('docker');
-const DOCKER_TABS: readonly DockerTab[] = ['containers', 'images', 'networks', 'compose', 'settings'];
+const DOCKER_TABS: readonly DockerTab[] = [
+	'containers',
+	'images',
+	'volumes',
+	'networks',
+	'compose',
+	'settings',
+];
+const BUILTIN_NETWORKS = new Set(['bridge', 'host', 'none']);
 const CONTAINER_STATE_KEYS: Record<string, string> = {
 	running: 'state.running',
 	exited: 'state.exited',
@@ -122,6 +133,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [status, setStatus] = useState<DockerStatus | null>(null);
 	const [containers, setContainers] = useState<DockerContainer[]>([]);
 	const [images, setImages] = useState<DockerImage[]>([]);
+	const [volumes, setVolumes] = useState<DockerVolume[]>([]);
 	const [networks, setNetworks] = useState<DockerNetwork[]>([]);
 	const [stacks, setStacks] = useState<DockerComposeStack[]>([]);
 	const [composeFiles, setComposeFiles] = useState<DockerComposeFile[]>([]);
@@ -131,6 +143,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [dataRoot, setDataRoot] = useState('');
 	const [search, setSearch] = useState('');
 	const [imageSearch, setImageSearch] = useState('');
+	const [volumeSearch, setVolumeSearch] = useState('');
 	const [networkSearch, setNetworkSearch] = useState('');
 	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
 	const [loading, setLoading] = useState(true);
@@ -147,18 +160,41 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const reqSeq = useRequestSeq();
 
 	const [confirmRemove, setConfirmRemove] = useState<
-		{ kind: 'container'; id: string; label: string } | { kind: 'image'; id: string; label: string } | null
+		| { kind: 'container'; id: string; label: string }
+		| { kind: 'image'; id: string; label: string }
+		| { kind: 'volume'; id: string; label: string }
+		| { kind: 'network'; id: string; label: string }
+		| { kind: 'compose_down'; id: string; label: string }
+		| { kind: 'compose_file'; id: string; label: string }
+		| null
 	>(null);
 
-	// 容器详情与新建容器表单
+	// 容器详情与实时资源统计
 	const [detail, setDetail] = useState<DockerContainerDetail | null>(null);
+	const [detailStats, setDetailStats] = useState<DockerContainerStats | null>(null);
+	const [detailStatsLoading, setDetailStatsLoading] = useState(false);
+
+	// 新建容器 / 网络 / 存储卷表单
 	const [showCreate, setShowCreate] = useState(false);
 	const [createImage, setCreateImage] = useState('');
 	const [createName, setCreateName] = useState('');
 	const [createRestart, setCreateRestart] = useState('unless-stopped');
+	const [createNetworkMode, setCreateNetworkMode] = useState('bridge');
+	const [createPrivileged, setCreatePrivileged] = useState(false);
+	const [createCmd, setCreateCmd] = useState('');
 	const [createPorts, setCreatePorts] = useState('');
 	const [createBinds, setCreateBinds] = useState('');
 	const [createEnv, setCreateEnv] = useState('');
+
+	const [showCreateNetwork, setShowCreateNetwork] = useState(false);
+	const [netName, setNetName] = useState('');
+	const [netDriver, setNetDriver] = useState('bridge');
+	const [netSubnet, setNetSubnet] = useState('');
+	const [netGateway, setNetGateway] = useState('');
+
+	const [showCreateVolume, setShowCreateVolume] = useState(false);
+	const [volName, setVolName] = useState('');
+	const [volDriver, setVolDriver] = useState('local');
 
 	// 镜像拉取流与镜像市场搜索
 	const [imageView, setImageView] = useState<ImageSubView>('local');
@@ -195,9 +231,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			if (!reqSeq.isCurrent(seq)) return;
 			setStatus(st);
 			if (st.running) {
-				const [cRes, iRes, nRes, sRes, fRes, setRes] = await Promise.all([
+				const [cRes, iRes, vRes, nRes, sRes, fRes, setRes] = await Promise.all([
 					api.request<{ containers: DockerContainer[] }>('/containers'),
 					api.request<{ images: DockerImage[] }>('/images'),
+					api.request<{ volumes: DockerVolume[] }>('/volumes'),
 					api.request<{ networks: DockerNetwork[] }>('/networks'),
 					api.request<{ stacks: DockerComposeStack[] }>('/compose'),
 					api.request<{ files: DockerComposeFile[] }>('/compose/files'),
@@ -206,6 +243,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				if (!reqSeq.isCurrent(seq)) return;
 				setContainers(cRes.containers ?? []);
 				setImages(iRes.images ?? []);
+				setVolumes(vRes.volumes ?? []);
 				setNetworks(nRes.networks ?? []);
 				setStacks(sRes.stacks ?? []);
 				setComposeFiles(fRes.files ?? []);
@@ -214,6 +252,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			} else {
 				setContainers([]);
 				setImages([]);
+				setVolumes([]);
 				setNetworks([]);
 				setStacks([]);
 			}
@@ -330,12 +369,30 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		}
 	};
 
+	const loadContainerStats = async (id: string) => {
+		setDetailStatsLoading(true);
+		try {
+			const stats = await api.request<DockerContainerStats>(
+				`/containers/${encodeURIComponent(id)}/stats`,
+			);
+			setDetailStats(stats);
+		} catch {
+			setDetailStats(null);
+		} finally {
+			setDetailStatsLoading(false);
+		}
+	};
+
 	const inspectContainer = async (id: string) => {
 		setBusyId(id);
 		setError(null);
+		setDetailStats(null);
 		try {
 			const res = await api.request<DockerContainerDetail>(`/containers/${encodeURIComponent(id)}`);
 			setDetail(res);
+			if (isRunningState(res.state)) {
+				void loadContainerStats(id);
+			}
 		} catch (err) {
 			setError(err);
 		} finally {
@@ -415,12 +472,19 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					.split('\n')
 					.map(l => l.trim())
 					.filter(Boolean);
+			const cmd = createCmd
+				.trim()
+				.split(/\s+/)
+				.filter(Boolean);
 			await api.request('/containers', {
 				method: 'POST',
 				body: {
 					image,
 					name: createName.trim(),
 					restart_policy: createRestart,
+					network_mode: createNetworkMode,
+					privileged: createPrivileged,
+					cmd,
 					ports: splitLines(createPorts),
 					binds: splitLines(createBinds),
 					env: splitLines(createEnv),
@@ -429,12 +493,70 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			setShowCreate(false);
 			setCreateImage('');
 			setCreateName('');
+			setCreateNetworkMode('bridge');
+			setCreatePrivileged(false);
+			setCreateCmd('');
 			setCreatePorts('');
 			setCreateBinds('');
 			setCreateEnv('');
+			pushToast(tr('create.done'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleCreateNetwork = async () => {
+		const name = netName.trim();
+		if (!name) return;
+		setBusyId('create-network');
+		setError(null);
+		try {
+			await api.request('/networks', {
+				method: 'POST',
+				body: {
+					name,
+					driver: netDriver,
+					subnet: netSubnet.trim(),
+					gateway: netGateway.trim(),
+				},
+			});
+			setShowCreateNetwork(false);
+			setNetName('');
+			setNetDriver('bridge');
+			setNetSubnet('');
+			setNetGateway('');
+			pushToast(tr('networks.created'), 'success');
+			await loadAll();
+		} catch (err) {
+			setError(err);
+			pushToast(errorText(err), 'danger');
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleCreateVolume = async () => {
+		const name = volName.trim();
+		if (!name) return;
+		setBusyId('create-volume');
+		setError(null);
+		try {
+			await api.request('/volumes', {
+				method: 'POST',
+				body: { name, driver: volDriver.trim() || 'local' },
+			});
+			setShowCreateVolume(false);
+			setVolName('');
+			setVolDriver('local');
+			pushToast(tr('volumes.created'), 'success');
+			await loadAll();
+		} catch (err) {
+			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setBusyId(null);
 		}
@@ -538,15 +660,37 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await api.request(`/containers/${encodeURIComponent(confirmRemove.id)}?force=true`, {
 					method: 'DELETE',
 				});
-			} else {
+			} else if (confirmRemove.kind === 'image') {
 				await api.request(`/images/${encodeURIComponent(confirmRemove.id)}?force=true`, {
 					method: 'DELETE',
 				});
+			} else if (confirmRemove.kind === 'volume') {
+				await api.request(`/volumes/${encodeURIComponent(confirmRemove.id)}`, {
+					method: 'DELETE',
+				});
+			} else if (confirmRemove.kind === 'network') {
+				await api.request(`/networks/${encodeURIComponent(confirmRemove.id)}`, {
+					method: 'DELETE',
+				});
+			} else if (confirmRemove.kind === 'compose_down') {
+				await api.request(`/compose/${encodeURIComponent(confirmRemove.id)}/down`, {
+					method: 'POST',
+				});
+			} else if (confirmRemove.kind === 'compose_file') {
+				await api.request(`/compose/files/${encodeURIComponent(confirmRemove.id)}`, {
+					method: 'DELETE',
+				});
+				if (composeName === confirmRemove.id) {
+					setComposeName('');
+					setComposeYaml('');
+				}
 			}
 			setConfirmRemove(null);
+			pushToast(tr('action.done'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setBusyId(null);
 		}
@@ -585,6 +729,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			if (imageSort.key === 'size') return (a.size_bytes - b.size_bytes) * mult;
 			return sortCollator.compare(primaryImageTag(a), primaryImageTag(b)) * mult;
 		});
+
+	const volumeQuery = volumeSearch.trim().toLowerCase();
+	const visibleVolumes = volumes.filter(vol => {
+		if (!volumeQuery) return true;
+		return (
+			vol.name.toLowerCase().includes(volumeQuery) ||
+			vol.driver.toLowerCase().includes(volumeQuery) ||
+			vol.mountpoint.toLowerCase().includes(volumeQuery)
+		);
+	});
 
 	const networkQuery = networkSearch.trim().toLowerCase();
 	const visibleNetworks = networks.filter(net => {
@@ -685,6 +839,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						items={[
 							{ id: 'containers', label: tr('tab.containers') },
 							{ id: 'images', label: tr('tab.images') },
+							{ id: 'volumes', label: tr('tab.volumes') },
 							{ id: 'networks', label: tr('tab.networks') },
 							{ id: 'compose', label: tr('tab.compose') },
 							{ id: 'settings', label: tr('tab.settings') },
@@ -1199,8 +1354,107 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						</SectionCard>
 					)}
 
+					{tab === 'volumes' && (
+						<SectionCard
+							title={tr('tab.volumes')}
+							actions={
+								<button
+									type="button"
+									class={BTN_PRIMARY_CLS}
+									onClick={() => setShowCreateVolume(true)}
+								>
+									{tr('volumes.create')}
+								</button>
+							}
+							flush
+						>
+							{volumes.length > 0 && (
+								<div class="border-b border-border-subtle px-5 py-3">
+									<Toolbar
+										query={volumeSearch}
+										onQueryChange={setVolumeSearch}
+										searchPlaceholder={tr('volumes.search')}
+									/>
+								</div>
+							)}
+							{visibleVolumes.length === 0 ? (
+								<EmptyState
+									message={tr('volumes.empty')}
+									action={
+										volumes.length === 0 ? (
+											<button
+												type="button"
+												class={BTN_PRIMARY_CLS}
+												onClick={() => setShowCreateVolume(true)}
+											>
+												{tr('volumes.create')}
+											</button>
+										) : undefined
+									}
+								/>
+							) : (
+								<div class="sight-table-wrap">
+									<table class="sight-table">
+										<thead>
+											<tr>
+												<th>{tr('volumes.name')}</th>
+												<th>{tr('volumes.driver')}</th>
+												<th>{tr('volumes.mountpoint')}</th>
+												<th class="text-right">{tr('containers.actions')}</th>
+											</tr>
+										</thead>
+										<tbody>
+											{visibleVolumes.map(vol => (
+												<tr key={vol.name}>
+													<td class="max-w-52 font-medium text-heading">
+														<div class="truncate" title={vol.name}>
+															{vol.name}
+														</div>
+													</td>
+													<td class="font-mono text-text">{vol.driver}</td>
+													<td class="max-w-80 font-mono text-[11px] text-muted">
+														<div class="flex items-center gap-1.5">
+															<span class="truncate" title={vol.mountpoint || undefined}>
+																{vol.mountpoint || '—'}
+															</span>
+															{vol.mountpoint && <CopyButton text={vol.mountpoint} />}
+														</div>
+													</td>
+													<td class="text-right">
+														<button
+															type="button"
+															disabled={busyId === vol.name}
+															class={BTN_DANGER_GHOST_CLS}
+															onClick={() =>
+																setConfirmRemove({ kind: 'volume', id: vol.name, label: vol.name })
+															}
+														>
+															{tr('action.remove')}
+														</button>
+													</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</div>
+							)}
+						</SectionCard>
+					)}
+
 					{tab === 'networks' && (
-						<SectionCard title={tr('tab.networks')} flush>
+						<SectionCard
+							title={tr('tab.networks')}
+							actions={
+								<button
+									type="button"
+									class={BTN_PRIMARY_CLS}
+									onClick={() => setShowCreateNetwork(true)}
+								>
+									{tr('networks.create')}
+								</button>
+							}
+							flush
+						>
 							{networks.length > 0 && (
 								<div class="border-b border-border-subtle px-5 py-3">
 									<Toolbar
@@ -1221,19 +1475,41 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 												<th>{tr('networks.driver')}</th>
 												<th>{tr('networks.scope')}</th>
 												<th class="text-right">{tr('networks.containers')}</th>
+												<th class="text-right">{tr('containers.actions')}</th>
 											</tr>
 										</thead>
 										<tbody>
-											{visibleNetworks.map(net => (
-												<tr key={net.id}>
-													<td class="font-medium text-heading">{net.name}</td>
-													<td class="font-mono text-text">{net.driver}</td>
-													<td class="text-muted">{net.scope}</td>
-													<td class="text-right tabular-nums text-text">
-														{formatNumber(net.containers_count)}
-													</td>
-												</tr>
-											))}
+											{visibleNetworks.map(net => {
+												const builtin = BUILTIN_NETWORKS.has(net.name);
+												return (
+													<tr key={net.id}>
+														<td class="font-medium text-heading">{net.name}</td>
+														<td class="font-mono text-text">{net.driver}</td>
+														<td class="text-muted">{net.scope}</td>
+														<td class="text-right tabular-nums text-text">
+															{formatNumber(net.containers_count)}
+														</td>
+														<td class="text-right">
+															{!builtin && (
+																<button
+																	type="button"
+																	disabled={busyId === net.id}
+																	class={BTN_DANGER_GHOST_CLS}
+																	onClick={() =>
+																		setConfirmRemove({
+																			kind: 'network',
+																			id: net.id,
+																			label: net.name,
+																		})
+																	}
+																>
+																	{tr('action.remove')}
+																</button>
+															)}
+														</td>
+													</tr>
+												);
+											})}
 										</tbody>
 									</table>
 								</div>
@@ -1301,6 +1577,20 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																	>
 																		{tr('action.restart')}
 																	</button>
+																	<button
+																		type="button"
+																		disabled={disabled}
+																		class={BTN_DANGER_GHOST_CLS}
+																		onClick={() =>
+																			setConfirmRemove({
+																				kind: 'compose_down',
+																				id: st.project,
+																				label: st.project,
+																			})
+																		}
+																	>
+																		{tr('action.down')}
+																	</button>
 																</div>
 															</td>
 														</tr>
@@ -1317,17 +1607,32 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								actions={
 									<div class="flex flex-wrap gap-2">
 										{composeFiles.map(f => (
-											<button
-												key={f.project}
-												type="button"
-												class={BTN_DEFAULT_CLS}
-												onClick={() => {
-													setComposeName(f.project);
-													setComposeYaml(f.content);
-												}}
-											>
-												{f.project}
-											</button>
+											<div key={f.project} class="inline-flex items-center gap-1">
+												<button
+													type="button"
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => {
+														setComposeName(f.project);
+														setComposeYaml(f.content);
+													}}
+												>
+													{f.project}
+												</button>
+												<button
+													type="button"
+													class={BTN_DANGER_GHOST_CLS}
+													aria-label={`${tr('action.remove')} ${f.project}`}
+													onClick={() =>
+														setConfirmRemove({
+															kind: 'compose_file',
+															id: f.project,
+															label: f.project,
+														})
+													}
+												>
+													×
+												</button>
+											</div>
 										))}
 									</div>
 								}
@@ -1470,6 +1775,37 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							<option value="no">no</option>
 						</select>
 					</FormField>
+					<FormField label={tr('create.network_mode')}>
+						<select
+							class={INPUT_CLS}
+							value={createNetworkMode}
+							onChange={e => setCreateNetworkMode((e.target as HTMLSelectElement).value)}
+						>
+							<option value="bridge">bridge</option>
+							<option value="host">host</option>
+							<option value="none">none</option>
+							{networks
+								.filter(n => !BUILTIN_NETWORKS.has(n.name))
+								.map(n => (
+									<option key={n.id} value={n.name}>
+										{n.name}
+									</option>
+								))}
+						</select>
+					</FormField>
+					<Switch
+						checked={createPrivileged}
+						onChange={setCreatePrivileged}
+						label={tr('create.privileged')}
+					/>
+					<FormField label={tr('create.cmd')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={createCmd}
+							onInput={e => setCreateCmd((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
 					<FormField label={tr('create.ports')}>
 						<textarea
 							rows={3}
@@ -1500,15 +1836,62 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<Drawer
 				open={detail != null}
 				title={detail ? tr('detail.title', { name: detail.name }) : ''}
-				onClose={() => setDetail(null)}
+				onClose={() => {
+					setDetail(null);
+					setDetailStats(null);
+				}}
 				footer={
-					<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setDetail(null)}>
-						{tr('common.close')}
-					</button>
+					<div class="flex justify-end gap-2">
+						{detail && isRunningState(detail.state) && (
+							<button
+								type="button"
+								disabled={detailStatsLoading}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void loadContainerStats(detail.id)}
+							>
+								{tr('action.refresh')}
+							</button>
+						)}
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							onClick={() => {
+								setDetail(null);
+								setDetailStats(null);
+							}}
+						>
+							{tr('common.close')}
+						</button>
+					</div>
 				}
 			>
 				{detail && (
 					<div class="space-y-4 text-xs">
+						{detailStats && (
+							<div class="grid grid-cols-2 gap-2.5">
+								<div class="sight-card p-3">
+									<div class="text-[11px] text-muted">{tr('stats.cpu')}</div>
+									<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
+										{detailStats.cpu_percent.toFixed(1)}%
+									</div>
+								</div>
+								<div class="sight-card p-3">
+									<div class="text-[11px] text-muted">{tr('stats.memory')}</div>
+									<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
+										{formatBytes(detailStats.mem_usage_bytes)}
+									</div>
+									<div class="text-[11px] tabular-nums text-muted">
+										{detailStats.mem_percent.toFixed(1)}% · {tr('stats.pids', { count: detailStats.pids })}
+									</div>
+								</div>
+								<div class="sight-card col-span-2 p-3">
+									<div class="text-[11px] text-muted">{tr('stats.net_io')}</div>
+									<div class="mt-0.5 font-mono text-xs tabular-nums text-heading">
+										↓ {formatBytes(detailStats.rx_bytes)} / ↑ {formatBytes(detailStats.tx_bytes)}
+									</div>
+								</div>
+							</div>
+						)}
 						<DescriptionList
 							cols={2}
 							items={[
@@ -1664,19 +2047,148 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				</div>
 			</Drawer>
 
+			<Drawer
+				open={showCreateNetwork}
+				title={tr('networks.create')}
+				dirty={Boolean(netName.trim() || netSubnet.trim() || netGateway.trim())}
+				onClose={() => setShowCreateNetwork(false)}
+				footer={
+					<div class="flex justify-end gap-2">
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							onClick={() => setShowCreateNetwork(false)}
+						>
+							{tr('common.close')}
+						</button>
+						<button
+							type="button"
+							disabled={busyId === 'create-network' || netName.trim() === ''}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleCreateNetwork()}
+						>
+							{tr('networks.create')}
+						</button>
+					</div>
+				}
+			>
+				<div class="space-y-3">
+					<FormField label={tr('networks.name')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={netName}
+							onInput={e => setNetName((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('networks.driver')}>
+						<select
+							class={INPUT_CLS}
+							value={netDriver}
+							onChange={e => setNetDriver((e.target as HTMLSelectElement).value)}
+						>
+							<option value="bridge">bridge</option>
+							<option value="macvlan">macvlan</option>
+							<option value="ipvlan">ipvlan</option>
+						</select>
+					</FormField>
+					<FormField label={tr('networks.subnet')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={netSubnet}
+							placeholder="172.28.0.0/16"
+							onInput={e => setNetSubnet((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('networks.gateway')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={netGateway}
+							placeholder="172.28.0.1"
+							onInput={e => setNetGateway((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+				</div>
+			</Drawer>
+
+			<Drawer
+				open={showCreateVolume}
+				title={tr('volumes.create')}
+				dirty={Boolean(volName.trim())}
+				onClose={() => setShowCreateVolume(false)}
+				footer={
+					<div class="flex justify-end gap-2">
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							onClick={() => setShowCreateVolume(false)}
+						>
+							{tr('common.close')}
+						</button>
+						<button
+							type="button"
+							disabled={busyId === 'create-volume' || volName.trim() === ''}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleCreateVolume()}
+						>
+							{tr('volumes.create')}
+						</button>
+					</div>
+				}
+			>
+				<div class="space-y-3">
+					<FormField label={tr('volumes.name')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={volName}
+							onInput={e => setVolName((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('volumes.driver')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={volDriver}
+							onInput={e => setVolDriver((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+				</div>
+			</Drawer>
+
 			<ConfirmModal
 				open={confirmRemove != null}
 				title={
 					confirmRemove?.kind === 'image'
 						? tr('images.remove_title')
-						: tr('containers.remove_title')
+						: confirmRemove?.kind === 'volume'
+							? tr('volumes.remove_title')
+							: confirmRemove?.kind === 'network'
+								? tr('networks.remove_title')
+								: confirmRemove?.kind === 'compose_down'
+									? tr('compose.down_title')
+									: confirmRemove?.kind === 'compose_file'
+										? tr('compose.delete_file_title')
+										: tr('containers.remove_title')
 				}
 				description={
 					confirmRemove?.kind === 'image'
 						? tr('images.remove_confirm', { tag: confirmRemove.label })
-						: tr('containers.remove_confirm', { name: confirmRemove?.label ?? '' })
+						: confirmRemove?.kind === 'volume'
+							? tr('volumes.remove_confirm', { name: confirmRemove.label })
+							: confirmRemove?.kind === 'network'
+								? tr('networks.remove_confirm', { name: confirmRemove.label })
+								: confirmRemove?.kind === 'compose_down'
+									? tr('compose.down_confirm', { project: confirmRemove.label })
+									: confirmRemove?.kind === 'compose_file'
+										? tr('compose.delete_file_confirm', { project: confirmRemove.label })
+										: tr('containers.remove_confirm', { name: confirmRemove?.label ?? '' })
 				}
-				confirmLabel={tr('action.remove')}
+				confirmLabel={
+					confirmRemove?.kind === 'compose_down' ? tr('action.down') : tr('action.remove')
+				}
 				busy={busyId != null}
 				onCancel={() => setConfirmRemove(null)}
 				onConfirm={() => void executeRemove()}

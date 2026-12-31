@@ -186,6 +186,150 @@ pub struct ImageSearchItem {
     pub is_automated: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct VolumeSummary {
+    pub name: String,
+    pub driver: String,
+    pub mountpoint: String,
+    pub scope: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContainerStats {
+    pub cpu_percent: f64,
+    pub mem_usage_bytes: u64,
+    pub mem_limit_bytes: u64,
+    pub mem_percent: f64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub pids: u64,
+}
+
+pub fn parse_volumes(val: &Value) -> Vec<VolumeSummary> {
+    let Some(arr) = val.get("Volumes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| {
+            let name = v.get("Name").and_then(Value::as_str)?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(VolumeSummary {
+                name,
+                driver: v
+                    .get("Driver")
+                    .and_then(Value::as_str)
+                    .unwrap_or("local")
+                    .to_string(),
+                mountpoint: v
+                    .get("Mountpoint")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                scope: v
+                    .get("Scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("local")
+                    .to_string(),
+                created_at: v
+                    .get("CreatedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_container_stats(val: &Value) -> ContainerStats {
+    let cpu_total = val
+        .pointer("/cpu_stats/cpu_usage/total_usage")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pre_cpu_total = val
+        .pointer("/precpu_stats/cpu_usage/total_usage")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let sys_cpu = val
+        .pointer("/cpu_stats/system_cpu_usage")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let pre_sys_cpu = val
+        .pointer("/precpu_stats/system_cpu_usage")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let online_cpus = val
+        .pointer("/cpu_stats/online_cpus")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            val.pointer("/cpu_stats/cpu_usage/percpu_usage")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u64)
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(1);
+
+    let cpu_delta = cpu_total.saturating_sub(pre_cpu_total) as f64;
+    let sys_delta = sys_cpu.saturating_sub(pre_sys_cpu) as f64;
+    let cpu_percent = if sys_delta > 0.0 && cpu_delta > 0.0 {
+        ((cpu_delta / sys_delta) * (online_cpus as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+
+    let mem_usage_bytes = val
+        .pointer("/memory_stats/usage")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mem_cache = val
+        .pointer("/memory_stats/stats/cache")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            val.pointer("/memory_stats/stats/inactive_file")
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
+    let net_mem = mem_usage_bytes.saturating_sub(mem_cache);
+    let mem_limit_bytes = val
+        .pointer("/memory_stats/limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mem_percent = if mem_limit_bytes > 0 {
+        (((net_mem as f64) / (mem_limit_bytes as f64)) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+
+    let mut rx_bytes = 0u64;
+    let mut tx_bytes = 0u64;
+    if let Some(nets) = val.get("networks").and_then(Value::as_object) {
+        for iface in nets.values() {
+            rx_bytes =
+                rx_bytes.saturating_add(iface.get("rx_bytes").and_then(Value::as_u64).unwrap_or(0));
+            tx_bytes =
+                tx_bytes.saturating_add(iface.get("tx_bytes").and_then(Value::as_u64).unwrap_or(0));
+        }
+    }
+
+    let pids = val
+        .pointer("/pids_stats/current")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    ContainerStats {
+        cpu_percent,
+        mem_usage_bytes: net_mem,
+        mem_limit_bytes,
+        mem_percent,
+        rx_bytes,
+        tx_bytes,
+        pids,
+    }
+}
+
 pub fn parse_image_search(val: &Value) -> Vec<ImageSearchItem> {
     let Some(arr) = val.as_array() else {
         return Vec::new();

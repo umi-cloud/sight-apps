@@ -73,6 +73,24 @@ export interface DockerSettings {
 	data_root: string;
 }
 
+export interface DockerVolume {
+	name: string;
+	driver: string;
+	mountpoint: string;
+	scope: string;
+	created_at: string;
+}
+
+export interface DockerContainerStats {
+	cpu_percent: number;
+	mem_usage_bytes: number;
+	mem_limit_bytes: number;
+	mem_percent: number;
+	rx_bytes: number;
+	tx_bytes: number;
+	pids: number;
+}
+
 export interface DockerImageSearchItem {
 	name: string;
 	description: string;
@@ -151,7 +169,7 @@ export const CURATED_MARKET_IMAGES: readonly MarketImageItem[] = [
 	},
 ];
 
-export type DockerTab = 'containers' | 'images' | 'networks' | 'compose' | 'settings';
+export type DockerTab = 'containers' | 'images' | 'volumes' | 'networks' | 'compose' | 'settings';
 export type ImageSubView = 'local' | 'market';
 export type ContainerAction = 'start' | 'stop' | 'restart';
 export type ContainerStateFilter = 'all' | 'running' | 'stopped';

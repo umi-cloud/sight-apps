@@ -1,7 +1,7 @@
 use crate::docker::{
     aggregate_compose_stacks, is_valid_docker_id, is_valid_image_ref, is_valid_project_name,
-    is_valid_search_term, parse_container_detail, parse_containers, parse_image_search,
-    parse_images, parse_networks, DockerClient, DockerError,
+    is_valid_search_term, parse_container_detail, parse_container_stats, parse_containers,
+    parse_image_search, parse_images, parse_networks, parse_volumes, DockerClient, DockerError,
 };
 use crate::ws;
 use axum::body::Body;
@@ -93,11 +93,35 @@ pub struct CreateContainerReq {
     #[serde(default)]
     pub restart_policy: String,
     #[serde(default)]
+    pub network_mode: String,
+    #[serde(default)]
+    pub privileged: bool,
+    #[serde(default)]
+    pub cmd: Vec<String>,
+    #[serde(default)]
     pub ports: Vec<String>,
     #[serde(default)]
     pub binds: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateNetworkReq {
+    pub name: String,
+    #[serde(default)]
+    pub driver: String,
+    #[serde(default)]
+    pub subnet: String,
+    #[serde(default)]
+    pub gateway: String,
+}
+
+#[derive(Deserialize)]
+pub struct CreateVolumeReq {
+    pub name: String,
+    #[serde(default)]
+    pub driver: String,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +146,7 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
             "/containers/{id}",
             get(inspect_container).delete(remove_container),
         )
+        .route("/containers/{id}/stats", get(container_stats))
         .route("/containers/{id}/{action}", post(container_action))
         .route("/containers/{id}/logs", get(ws_container_logs))
         .route("/containers/{id}/exec", get(ws_container_exec))
@@ -129,13 +154,18 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
         .route("/images/search", get(search_images))
         .route("/images/pull", get(ws_pull_image))
         .route("/images/{id}", delete(remove_image))
-        .route("/networks", get(list_networks))
+        .route("/networks", get(list_networks).post(create_network))
+        .route("/networks/{id}", delete(remove_network))
+        .route("/volumes", get(list_volumes).post(create_volume))
+        .route("/volumes/{name}", delete(remove_volume))
         .route("/compose", get(list_compose))
         .route(
             "/compose/files",
             get(list_compose_files).post(save_compose_file),
         )
+        .route("/compose/files/{project}", delete(delete_compose_file))
         .route("/compose/{project}/deploy", post(deploy_compose_project))
+        .route("/compose/{project}/down", post(down_compose_project))
         .route("/compose/{project}/{action}", post(compose_action))
         .route("/settings", get(get_settings).put(save_settings))
         .route("/prune", post(prune_unused))
@@ -319,11 +349,11 @@ async fn create_container(
         if entry.is_empty() {
             continue;
         }
-        if entry.contains("..") || !entry.starts_with('/') || !entry.contains(':') {
+        if entry.contains("..") || !entry.contains(':') {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_input",
-                "Volume bind must be /host/path:/container/path",
+                "Volume bind must be /host/path:/container/path or volume_name:/container/path",
             );
         }
         binds.push(entry.to_string());
@@ -336,16 +366,40 @@ async fn create_container(
         .filter(|s| s.contains('='))
         .collect();
 
-    let payload = json!({
+    let network_mode = req.network_mode.trim();
+    if !network_mode.is_empty() && !is_valid_docker_id(network_mode) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid network_mode value",
+        );
+    }
+
+    let mut host_config = json!({
+        "Binds": binds,
+        "PortBindings": port_bindings,
+        "RestartPolicy": { "Name": restart_policy },
+        "Privileged": req.privileged
+    });
+    if !network_mode.is_empty() {
+        host_config["NetworkMode"] = json!(network_mode);
+    }
+
+    let mut payload = json!({
         "Image": image,
         "Env": env,
         "ExposedPorts": exposed_ports,
-        "HostConfig": {
-            "Binds": binds,
-            "PortBindings": port_bindings,
-            "RestartPolicy": { "Name": restart_policy }
-        }
+        "HostConfig": host_config
     });
+    let cmd_args: Vec<String> = req
+        .cmd
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !cmd_args.is_empty() {
+        payload["Cmd"] = json!(cmd_args);
+    }
 
     let create_path = if name.is_empty() {
         "/containers/create".to_string()
@@ -395,6 +449,27 @@ async fn inspect_container(
         .await
     {
         Ok(val) => Json(parse_container_detail(&val)).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn container_stats(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_docker_id(&id) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid container identifier",
+        );
+    }
+    match state
+        .client
+        .get_json(&format!("/containers/{id}/stats?stream=false"))
+        .await
+    {
+        Ok(val) => Json(parse_container_stats(&val)).into_response(),
         Err(err) => docker_error_response(err),
     }
 }
@@ -506,6 +581,147 @@ async fn remove_image(
 async fn list_networks(State(state): State<Arc<DockerState>>) -> Response {
     match state.client.get_json("/networks").await {
         Ok(val) => Json(json!({ "networks": parse_networks(&val) })).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn create_network(
+    State(state): State<Arc<DockerState>>,
+    Json(req): Json<CreateNetworkReq>,
+) -> Response {
+    let name = req.name.trim();
+    if !is_valid_project_name(name) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid network name",
+        );
+    }
+    let driver = match req.driver.trim() {
+        "" => "bridge",
+        d @ ("bridge" | "macvlan" | "ipvlan" | "overlay") => d,
+        _ => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Unsupported network driver",
+            );
+        }
+    };
+    let mut payload = json!({
+        "Name": name,
+        "Driver": driver,
+    });
+    let subnet = req.subnet.trim();
+    let gateway = req.gateway.trim();
+    if !subnet.is_empty() {
+        let mut cfg = json!({ "Subnet": subnet });
+        if !gateway.is_empty() {
+            cfg["Gateway"] = json!(gateway);
+        }
+        payload["IPAM"] = json!({ "Config": [cfg] });
+    }
+    match state
+        .client
+        .post_json("/networks/create", Some(&payload))
+        .await
+    {
+        Ok(val) => Json(json!({
+            "ok": true,
+            "id": val.get("Id").and_then(Value::as_str).unwrap_or_default(),
+            "name": name,
+        }))
+        .into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn remove_network(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_docker_id(&id) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid network identifier",
+        );
+    }
+    if matches!(id.as_str(), "bridge" | "host" | "none") {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Built-in Docker networks cannot be removed",
+        );
+    }
+    match state.client.delete_path(&format!("/networks/{id}")).await {
+        Ok(()) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn list_volumes(State(state): State<Arc<DockerState>>) -> Response {
+    match state.client.get_json("/volumes").await {
+        Ok(val) => Json(json!({ "volumes": parse_volumes(&val) })).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn create_volume(
+    State(state): State<Arc<DockerState>>,
+    Json(req): Json<CreateVolumeReq>,
+) -> Response {
+    let name = req.name.trim();
+    if !is_valid_project_name(name) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid volume name",
+        );
+    }
+    let driver = match req.driver.trim() {
+        "" => "local",
+        d if is_valid_project_name(d) => d,
+        _ => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Invalid volume driver",
+            );
+        }
+    };
+    let payload = json!({ "Name": name, "Driver": driver });
+    match state
+        .client
+        .post_json("/volumes/create", Some(&payload))
+        .await
+    {
+        Ok(val) => Json(json!({
+            "ok": true,
+            "name": val.get("Name").and_then(Value::as_str).unwrap_or(name),
+        }))
+        .into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn remove_volume(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    if !is_valid_docker_id(&name) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid volume name",
+        );
+    }
+    match state
+        .client
+        .delete_path(&format!("/volumes/{name}?force=1"))
+        .await
+    {
+        Ok(()) => Json(json!({ "ok": true, "name": name })).into_response(),
         Err(err) => docker_error_response(err),
     }
 }
@@ -745,6 +961,95 @@ async fn save_compose_file(
     }
     Json(json!({ "ok": true, "project": project, "path": file_path.to_string_lossy() }))
         .into_response()
+}
+
+async fn delete_compose_file(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(project): AxumPath<String>,
+) -> Response {
+    if !is_valid_project_name(&project) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Compose project name",
+        );
+    }
+    let dir = state.compose_dir.join(&project);
+    if !dir.exists() {
+        return api_error(StatusCode::NOT_FOUND, "not_found", "Compose file not found");
+    }
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("Failed to delete compose project directory: {e}"),
+        );
+    }
+    Json(json!({ "ok": true, "project": project })).into_response()
+}
+
+async fn down_compose_project(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(project): AxumPath<String>,
+) -> Response {
+    if !is_valid_project_name(&project) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Compose project name",
+        );
+    }
+    let file_path = state.compose_dir.join(&project).join("compose.yaml");
+    if file_path.is_file() {
+        let mut cmd = tokio::process::Command::new("/usr/bin/docker");
+        cmd.env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .args([
+                "compose",
+                "-p",
+                &project,
+                "-f",
+                &file_path.to_string_lossy(),
+                "down",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
+            if out.status.success() {
+                return Json(json!({ "ok": true, "project": project })).into_response();
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                if stderr.is_empty() {
+                    "docker compose down failed".into()
+                } else {
+                    stderr
+                },
+            );
+        }
+    }
+    // 无本地 compose.yaml 时回退为强制移除该项目下全部容器
+    let containers_raw = match state.client.get_json("/containers/json?all=1").await {
+        Ok(v) => v,
+        Err(err) => return docker_error_response(err),
+    };
+    let targets: Vec<String> = parse_containers(&containers_raw)
+        .into_iter()
+        .filter(|c| c.compose_project.as_deref() == Some(project.as_str()))
+        .map(|c| c.id)
+        .collect();
+    for cid in &targets {
+        let _ = state
+            .client
+            .delete_path(&format!("/containers/{cid}?force=1"))
+            .await;
+    }
+    Json(json!({ "ok": true, "project": project, "removed": targets.len() })).into_response()
 }
 
 async fn deploy_compose_project(
