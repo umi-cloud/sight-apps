@@ -48,6 +48,15 @@ for arch_dir in bin/packages/*/sight_apps; do
 			cd "$arch_out"
 			"$apk" mkndx --root "$sdk_root" --keys-dir "$sdk_root" --allow-untrusted --sign "$key" --output packages.adb sight-*.apk
 		)
+		# 纯静态 aarch64-musl 二进制同步镜像至 aarch64_cortex-a53 目录，兼容主力 arm64 路由机型
+		if [ "$arch" = "aarch64_generic" ]; then
+			mkdir -p "$out/aarch64_cortex-a53"
+			cp "$arch_out"/sight-*.apk "$out/aarch64_cortex-a53/"
+			(
+				cd "$out/aarch64_cortex-a53"
+				"$apk" mkndx --root "$sdk_root" --keys-dir "$sdk_root" --allow-untrusted --sign "$key" --output packages.adb sight-*.apk
+			)
+		fi
 	else
 		rmdir "$arch_out" 2>/dev/null || true
 	fi

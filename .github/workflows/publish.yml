@@ -56,7 +56,7 @@ jobs:
       - name: OpenWrt SDK 编包并签名索引
         env:
           SIGN_KEY: ${{ secrets.SIGHT_APPS_SIGN_KEY }}
-          SDK_IMAGE: ${{ vars.SDK_IMAGE || 'immortalwrt/sdk:mediatek-filogic-openwrt-25.12' }}
+          SDK_IMAGE: ${{ vars.SDK_IMAGE || 'immortalwrt/sdk:armsr-armv8-openwrt-25.12' }}
         run: |
           [ -n "$SIGN_KEY" ] || { echo "缺少仓库密钥 SIGHT_APPS_SIGN_KEY" >&2; exit 1; }
           mkdir -p out && chmod 777 out
