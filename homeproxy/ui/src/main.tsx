@@ -56,6 +56,7 @@ import {
 	type OutboundType,
 	type ProxyMode,
 	type RoutingMode,
+	type SubSchedule,
 } from './logic';
 
 const api = createAppApi('homeproxy');
@@ -892,6 +893,25 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						</button>
 					}
 				>
+					{cfg && (
+						<div class="mb-4 border-b border-border-subtle pb-4">
+							<SettingRow label={tr('subs.schedule')}>
+								<ToggleGroup<SubSchedule>
+									value={cfg.sub_schedule ?? 'off'}
+									onChange={sub_schedule => {
+										const next = { ...cfg, sub_schedule };
+										setCfg(next);
+										void saveAndApply(next);
+									}}
+									items={[
+										{ id: 'off', label: tr('subs.schedule_off') },
+										{ id: 'daily', label: tr('subs.schedule_daily') },
+										{ id: 'weekly', label: tr('subs.schedule_weekly') },
+									]}
+								/>
+							</SettingRow>
+						</div>
+					)}
 					<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
 						<FormField label={tr('field.sub_name')}>
 							<input

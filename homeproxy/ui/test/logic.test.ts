@@ -279,9 +279,21 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 	});
 
 	it('syncs Base64 subscriptions over HTTP, tests node latency, and reads logs', async () => {
+		const vmessPayload = Buffer.from(
+			JSON.stringify({ add: 'vm.example.com', port: '8443', id: 'vm-uuid', ps: '新加坡-03', sni: 'vm.example.com' }),
+			'utf8',
+		).toString('base64');
+		expect(parseShareLink(`vmess://${vmessPayload}`)).toMatchObject({
+			label: '新加坡-03',
+			type: 'vmess',
+			server: 'vm.example.com',
+			server_port: 8443,
+			secret: 'vm-uuid',
+		});
 		const rawLinks = [
-			'vless://u1@jp.example.com:443?sni=jp.example.com#JP-01',
+			'vless://u1@jp.example.com:443?sni=jp.example.com#%E9%A6%99%E6%B8%AF-01',
 			'trojan://pw2@us.example.com:443?sni=us.example.com#US-02',
+			`vmess://${vmessPayload}`,
 		].join('\n');
 		const b64 = Buffer.from(rawLinks, 'utf8').toString('base64');
 		const server = http.createServer((_req, res) => {
@@ -299,6 +311,7 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			SIGHT_HOMEPROXY_MOCK: '1',
 			SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
 			SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+			SIGHT_HOMEPROXY_CRON_FILE: path.join(tmp, 'crontabs/root'),
 			SIGHT_HOMEPROXY_LOG_FILE: logFile,
 		};
 
@@ -314,11 +327,23 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			});
 			const synced = JSON.parse(syncOut);
 			expect(synced.synced).toBe(1);
-			expect(synced.imported).toBe(2);
+			expect(synced.imported).toBe(3);
 
 			const nodes = JSON.parse(runExec('nodes', {}, env)).nodes;
-			expect(nodes).toHaveLength(2);
+			expect(nodes).toHaveLength(3);
+			expect(nodes[0].label).toBe('香港-01');
 			expect(nodes[0].server).toBe('jp.example.com');
+			expect(nodes[2]).toMatchObject({
+				label: '新加坡-03',
+				type: 'vmess',
+				server: 'vm.example.com',
+				server_port: 8443,
+			});
+
+			runExec('save-config', { enabled: false, server_port: 443, sub_schedule: 'daily' }, env);
+			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain(
+				'sync-subscriptions >/dev/null 2>&1 # sight-homeproxy-sub',
+			);
 
 			const ping = JSON.parse(runExec('test-node', { id: nodes[0].id }, env));
 			expect(ping.reachable).toBe(true);

@@ -1,5 +1,6 @@
 {
   "action.clear": "清空",
+  "action.clone_container": "复用配置创建",
   "action.create": "新建容器",
   "action.ctrl_c": "中断 (Ctrl+C)",
   "action.deploy": "部署启动",
@@ -7,6 +8,7 @@
   "action.done": "操作已完成",
   "action.down": "下线移除",
   "action.exec": "终端",
+  "action.export_logs": "导出日志",
   "action.logs": "日志",
   "action.prune": "清理无用资源",
   "action.pull": "拉取",
@@ -107,7 +109,7 @@
   "networks.scope": "作用域",
   "networks.search": "按网络名称或驱动筛选...",
   "networks.subnet": "子网 CIDR（可选）",
-  "prune.done": "已清理无用容器与镜像，释放空间 {size}",
+  "prune.done": "已清理无用容器、镜像、卷与网络，释放空间 {size}",
   "settings.data_root": "Docker 数据目录（可选，如 /mnt/disk/docker）",
   "settings.mirrors": "镜像加速地址（每行一个 URL）",
   "settings.preset_mirrors": "填入常用加速源",

@@ -638,10 +638,40 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const openCreateWithImage = (imageRef: string) => {
 		setCreateImage(imageRef);
 		setCreateName('');
+		setCreateRestart('unless-stopped');
+		setCreateNetworkMode('bridge');
+		setCreatePrivileged(false);
+		setCreateCmd('');
 		setCreatePorts('');
 		setCreateBinds('');
 		setCreateEnv('');
 		setShowCreate(true);
+	};
+
+	const cloneDetailToCreate = (d: DockerContainerDetail) => {
+		setCreateImage(d.image);
+		setCreateName(`${d.name}-copy`);
+		setCreateRestart(d.restart_policy || 'unless-stopped');
+		setCreateNetworkMode(d.networks[0] || 'bridge');
+		setCreatePrivileged(false);
+		setCreateCmd(d.cmd.join(' '));
+		setCreatePorts('');
+		setCreateBinds(d.mounts.map(m => m.replace(/\s+\((rw|ro)\)$/, '')).join('\n'));
+		setCreateEnv(d.env.filter(e => !e.endsWith('=***')).join('\n'));
+		setDetail(null);
+		setDetailStats(null);
+		setShowCreate(true);
+	};
+
+	const exportContainerLogs = () => {
+		if (!logsTarget || logLines.length === 0) return;
+		const blob = new Blob([`${logLines.join('\n')}\n`], { type: 'text/plain;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `${logsTarget.name || logsTarget.short_id}.log`;
+		a.click();
+		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 	};
 
 	const handleSearchMarket = async () => {
@@ -1835,7 +1865,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					setDetailStats(null);
 				}}
 				footer={
-					<div class="flex justify-end gap-2">
+					<div class="flex flex-wrap justify-end gap-2">
+						{detail && (
+							<button
+								type="button"
+								class={BTN_DEFAULT_CLS}
+								onClick={() => cloneDetailToCreate(detail)}
+							>
+								{tr('action.clone_container')}
+							</button>
+						)}
 						{detail && isRunningState(detail.state) && (
 							<button
 								type="button"
@@ -1946,7 +1985,18 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							{logsFollow ? tr('logs.pause_follow') : tr('logs.resume_follow')}
 						</button>
 						<div class="flex gap-2">
-							{logLines.length > 0 && <CopyButton text={logLines.join('\n')} />}
+							{logLines.length > 0 && (
+								<>
+									<button
+										type="button"
+										class={BTN_DEFAULT_CLS}
+										onClick={exportContainerLogs}
+									>
+										{tr('action.export_logs')}
+									</button>
+									<CopyButton text={logLines.join('\n')} />
+								</>
+							)}
 							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
 								{tr('action.clear')}
 							</button>

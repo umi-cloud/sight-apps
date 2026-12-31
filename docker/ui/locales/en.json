@@ -1,5 +1,6 @@
 {
   "action.clear": "Clear",
+  "action.clone_container": "Clone to Create",
   "action.create": "Create Container",
   "action.ctrl_c": "Ctrl+C",
   "action.deploy": "Deploy",
@@ -7,6 +8,7 @@
   "action.done": "Action completed",
   "action.down": "Down",
   "action.exec": "Terminal",
+  "action.export_logs": "Export .log",
   "action.logs": "Logs",
   "action.prune": "Prune Unused",
   "action.pull": "Pull",
@@ -107,7 +109,7 @@
   "networks.scope": "Scope",
   "networks.search": "Filter networks by name or driver...",
   "networks.subnet": "Subnet CIDR (optional)",
-  "prune.done": "Pruned unused resources, reclaimed {size}",
+  "prune.done": "Pruned unused containers, images, volumes, and networks, reclaimed {size}",
   "settings.data_root": "Docker Data Root Path (optional)",
   "settings.mirrors": "Registry Mirrors (one URL per line)",
   "settings.preset_mirrors": "Use Common CN Mirrors",

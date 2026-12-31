@@ -139,6 +139,9 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [logs, setLogs] = useState<string[]>([]);
 	const [newSourceName, setNewSourceName] = useState('');
 	const [newSourceUrl, setNewSourceUrl] = useState('');
+	const [editingSourceUrl, setEditingSourceUrl] = useState<string | null>(null);
+	const [editSourceName, setEditSourceName] = useState('');
+	const [editSourceUrl, setEditSourceUrl] = useState('');
 	const [checkInput, setCheckInput] = useState('');
 	const [checkResult, setCheckResult] = useState<{
 		domain: string;
@@ -509,6 +512,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					setError(null);
 				};
 				const removeCustomSource = (url: string) => {
+					if (editingSourceUrl === url) setEditingSourceUrl(null);
 					setCfg({
 						...cfg,
 						sources: joinSources(
@@ -516,6 +520,27 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							customList.filter(item => item.url !== url),
 						),
 					});
+				};
+				const startEditSource = (item: { name: string; url: string }) => {
+					setEditingSourceUrl(item.url);
+					setEditSourceName(item.name);
+					setEditSourceUrl(item.url);
+					setError(null);
+				};
+				const saveEditSource = () => {
+					if (!editingSourceUrl) return;
+					const url = editSourceUrl.trim();
+					if (!isValidSourceUrl(url)) {
+						setError(new Error(tr('error.invalid_source_url')));
+						return;
+					}
+					const name = editSourceName.replace(/[,|]/g, ' ').trim();
+					const nextCustom = customList.map(item =>
+						item.url === editingSourceUrl ? { name, url } : item,
+					);
+					setCfg({ ...cfg, sources: joinSources(presets, nextCustom) });
+					setEditingSourceUrl(null);
+					setError(null);
 				};
 				return (
 					<SectionCard
@@ -573,47 +598,98 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										</div>
 									);
 								})}
-								{customList.map(item => (
-									<div
-										key={item.url}
-										class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
-									>
-										<div class="min-w-0">
-											{item.name ? (
-												<>
+								{customList.map(item =>
+									editingSourceUrl === item.url ? (
+										<div
+											key={item.url}
+											class="flex flex-wrap items-center gap-2 px-4 py-3 text-xs"
+										>
+											<input
+												type="text"
+												class={`${INPUT_CLS} w-full sm:w-40`}
+												value={editSourceName}
+												placeholder={tr('field.custom_source_name_placeholder')}
+												onInput={e => setEditSourceName((e.target as HTMLInputElement).value)}
+											/>
+											<input
+												type="url"
+												class={`${INPUT_CLS} min-w-52 flex-1`}
+												value={editSourceUrl}
+												placeholder={tr('field.custom_source_placeholder')}
+												onInput={e => setEditSourceUrl((e.target as HTMLInputElement).value)}
+												onKeyDown={e => {
+													if (e.key === 'Enter') {
+														e.preventDefault();
+														saveEditSource();
+													}
+												}}
+											/>
+											<button
+												type="button"
+												class={BTN_PRIMARY_CLS}
+												onClick={saveEditSource}
+											>
+												{tr('action.save')}
+											</button>
+											<button
+												type="button"
+												class={BTN_DEFAULT_CLS}
+												onClick={() => setEditingSourceUrl(null)}
+											>
+												{tr('action.cancel')}
+											</button>
+										</div>
+									) : (
+										<div
+											key={item.url}
+											class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
+										>
+											<div class="min-w-0">
+												{item.name ? (
+													<>
+														<div class="flex items-center gap-2">
+															<span class="font-semibold text-heading">{item.name}</span>
+															<span class="sight-badge" data-tone="info">
+																{tr('sources.custom')}
+															</span>
+														</div>
+														<div
+															class="mt-0.5 truncate font-mono text-[11px] text-muted"
+															title={item.url}
+														>
+															{item.url}
+														</div>
+													</>
+												) : (
 													<div class="flex items-center gap-2">
-														<span class="font-semibold text-heading">{item.name}</span>
+														<span class="truncate font-mono text-heading" title={item.url}>
+															{item.url}
+														</span>
 														<span class="sight-badge" data-tone="info">
 															{tr('sources.custom')}
 														</span>
 													</div>
-													<div
-														class="mt-0.5 truncate font-mono text-[11px] text-muted"
-														title={item.url}
-													>
-														{item.url}
-													</div>
-												</>
-											) : (
-												<div class="flex items-center gap-2">
-													<span class="truncate font-mono text-heading" title={item.url}>
-														{item.url}
-													</span>
-													<span class="sight-badge" data-tone="info">
-														{tr('sources.custom')}
-													</span>
-												</div>
-											)}
+												)}
+											</div>
+											<div class="flex items-center gap-1.5">
+												<button
+													type="button"
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => startEditSource(item)}
+												>
+													{tr('action.edit')}
+												</button>
+												<button
+													type="button"
+													class={BTN_DANGER_GHOST_CLS}
+													onClick={() => removeCustomSource(item.url)}
+												>
+													{tr('action.delete')}
+												</button>
+											</div>
 										</div>
-										<button
-											type="button"
-											class={BTN_DANGER_GHOST_CLS}
-											onClick={() => removeCustomSource(item.url)}
-										>
-											{tr('action.delete')}
-										</button>
-									</div>
-								))}
+									),
+								)}
 							</div>
 							<div class="flex flex-wrap items-center gap-2">
 								<input

@@ -791,12 +791,10 @@ async fn compose_action(
 async fn prune_unused(State(state): State<Arc<DockerState>>) -> Response {
     let c_res = state.client.post_json("/containers/prune", None).await;
     let i_res = state.client.post_json("/images/prune", None).await;
+    let v_res = state.client.post_json("/volumes/prune", None).await;
+    let _ = state.client.post_json("/networks/prune", None).await;
     let mut reclaimed: u64 = 0;
-    if let Ok(v) = c_res {
-        reclaimed =
-            reclaimed.saturating_add(v.get("SpaceReclaimed").and_then(Value::as_u64).unwrap_or(0));
-    }
-    if let Ok(v) = i_res {
+    for v in [c_res, i_res, v_res].into_iter().flatten() {
         reclaimed =
             reclaimed.saturating_add(v.get("SpaceReclaimed").and_then(Value::as_u64).unwrap_or(0));
     }

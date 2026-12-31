@@ -3,6 +3,7 @@ export type ProxyMode = 'redirect_tproxy' | 'tun';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
 export type NodeTypeFilter = 'all' | OutboundType;
 export type DeviceMode = 'all' | 'whitelist' | 'blacklist';
+export type SubSchedule = 'off' | 'daily' | 'weekly';
 export type HomeProxyTab = 'nodes' | 'subscriptions' | 'routing' | 'devices' | 'maintenance';
 
 export interface HomeProxyNode {
@@ -42,6 +43,7 @@ export interface HomeProxyConfig {
 	proxy_domains: string;
 	device_mode: DeviceMode;
 	device_ips: string;
+	sub_schedule?: SubSchedule;
 }
 
 export interface DiagnoseCheck {
@@ -101,6 +103,29 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 	const line = raw.trim();
 	if (!line) return null;
 	try {
+		if (line.startsWith('vmess://')) {
+			const b64 = line.slice(8).replace(/-/g, '+').replace(/_/g, '/');
+			const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+			const decoded = new TextDecoder().decode(bytes);
+			const obj = JSON.parse(decoded) as Record<string, unknown>;
+			const srv = typeof obj.add === 'string' ? obj.add.trim() : '';
+			if (!srv) return null;
+			const port = Number(obj.port) || 443;
+			const ps = typeof obj.ps === 'string' && obj.ps.trim() ? obj.ps.trim() : `${srv}:${port}`;
+			const sni =
+				(typeof obj.sni === 'string' && obj.sni.trim()) ||
+				(typeof obj.host === 'string' && obj.host.trim()) ||
+				srv;
+			return {
+				label: ps,
+				type: 'vmess',
+				server: srv,
+				server_port: port,
+				secret: typeof obj.id === 'string' ? obj.id.trim() : '',
+				ss_method: '2022-blake3-aes-128-gcm',
+				sni,
+			};
+		}
 		if (line.startsWith('vless://') || line.startsWith('trojan://') || line.startsWith('hysteria2://') || line.startsWith('hy2://')) {
 			const normalized = line.startsWith('hy2://') ? `hysteria2://${line.slice(6)}` : line;
 			const u = new URL(normalized);
