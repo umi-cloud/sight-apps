@@ -3,6 +3,7 @@ import {
 	buildAppWsUrl,
 	filterContainers,
 	interpolate,
+	isImagePulled,
 	isRunningState,
 	isValidImageInput,
 	primaryImageTag,
@@ -67,6 +68,13 @@ describe('sight-docker logic', () => {
 			created_ts: 1,
 		};
 		expect(primaryImageTag(untagged)).toBe('<none> (1234567890ab)');
+		const tagged: DockerImage = {
+			...untagged,
+			repo_tags: ['nginx:alpine', 'docker.io/library/redis:latest'],
+		};
+		expect(isImagePulled([tagged], 'nginx:alpine')).toBe(true);
+		expect(isImagePulled([tagged], 'redis')).toBe(true);
+		expect(isImagePulled([tagged], 'jellyfin/jellyfin:latest')).toBe(false);
 		expect(interpolate({ running: '{running} / {total}' }, 'running', { running: 2, total: 5 })).toBe(
 			'2 / 5',
 		);

@@ -1,7 +1,7 @@
 use crate::docker::{
     aggregate_compose_stacks, is_valid_docker_id, is_valid_image_ref, is_valid_project_name,
-    parse_container_detail, parse_containers, parse_images, parse_networks, DockerClient,
-    DockerError,
+    is_valid_search_term, parse_container_detail, parse_containers, parse_image_search,
+    parse_images, parse_networks, DockerClient, DockerError,
 };
 use crate::ws;
 use axum::body::Body;
@@ -75,6 +75,17 @@ pub struct PullQuery {
 }
 
 #[derive(Deserialize)]
+pub struct ImageSearchQuery {
+    pub term: String,
+    #[serde(default = "default_search_limit")]
+    pub limit: u32,
+}
+
+fn default_search_limit() -> u32 {
+    20
+}
+
+#[derive(Deserialize)]
 pub struct CreateContainerReq {
     pub image: String,
     #[serde(default)]
@@ -115,6 +126,7 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
         .route("/containers/{id}/logs", get(ws_container_logs))
         .route("/containers/{id}/exec", get(ws_container_exec))
         .route("/images", get(list_images))
+        .route("/images/search", get(search_images))
         .route("/images/pull", get(ws_pull_image))
         .route("/images/{id}", delete(remove_image))
         .route("/networks", get(list_networks))
@@ -443,6 +455,27 @@ async fn remove_container(
 async fn list_images(State(state): State<Arc<DockerState>>) -> Response {
     match state.client.get_json("/images/json").await {
         Ok(val) => Json(json!({ "images": parse_images(&val) })).into_response(),
+        Err(err) => docker_error_response(err),
+    }
+}
+
+async fn search_images(
+    State(state): State<Arc<DockerState>>,
+    Query(query): Query<ImageSearchQuery>,
+) -> Response {
+    let term = query.term.trim();
+    if !is_valid_search_term(term) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid image search term",
+        );
+    }
+    let limit = query.limit.clamp(1, 50);
+    let encoded_term = term.replace(' ', "%20");
+    let path = format!("/images/search?term={encoded_term}&limit={limit}");
+    match state.client.get_json(&path).await {
+        Ok(val) => Json(json!({ "results": parse_image_search(&val) })).into_response(),
         Err(err) => docker_error_response(err),
     }
 }

@@ -37,9 +37,11 @@ import {
 	type SortState,
 } from '@sight/sdk';
 import {
+	CURATED_MARKET_IMAGES,
 	buildAppWsUrl,
 	filterContainers,
 	interpolate,
+	isImagePulled,
 	isRunningState,
 	isValidImageInput,
 	primaryImageTag,
@@ -51,11 +53,13 @@ import {
 	type DockerContainer,
 	type DockerContainerDetail,
 	type DockerImage,
+	type DockerImageSearchItem,
 	type DockerNetwork,
 	type DockerSettings,
 	type DockerStatus,
 	type DockerTab,
 	type ExecShell,
+	type ImageSubView,
 } from './logic';
 
 const api = createAppApi('docker');
@@ -156,10 +160,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [createBinds, setCreateBinds] = useState('');
 	const [createEnv, setCreateEnv] = useState('');
 
-	// 镜像拉取流
+	// 镜像拉取流与镜像市场搜索
+	const [imageView, setImageView] = useState<ImageSubView>('local');
 	const [pullRef, setPullRef] = useState('');
 	const [pulling, setPulling] = useState(false);
+	const [pullingRef, setPullingRef] = useState('');
 	const [pullLogs, setPullLogs] = useState<string[]>([]);
+	const [marketQuery, setMarketQuery] = useState('');
+	const [marketSearching, setMarketSearching] = useState(false);
+	const [marketResults, setMarketResults] = useState<DockerImageSearchItem[] | null>(null);
 	const pullWsRef = useRef<WebSocket | null>(null);
 
 	// 实时日志抽屉
@@ -446,14 +455,45 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const startPullImage = () => {
-		const image = pullRef.trim();
+	const openCreateWithImage = (imageRef: string) => {
+		setCreateImage(imageRef);
+		setCreateName('');
+		setCreatePorts('');
+		setCreateBinds('');
+		setCreateEnv('');
+		setShowCreate(true);
+	};
+
+	const handleSearchMarket = async () => {
+		const term = marketQuery.trim();
+		if (!term) {
+			setMarketResults(null);
+			return;
+		}
+		setMarketSearching(true);
+		setError(null);
+		try {
+			const res = await api.request<{ results: DockerImageSearchItem[] }>(
+				`/images/search?term=${encodeURIComponent(term)}&limit=20`,
+			);
+			setMarketResults(res.results ?? []);
+		} catch (err) {
+			setError(err);
+			pushToast(errorText(err), 'danger');
+		} finally {
+			setMarketSearching(false);
+		}
+	};
+
+	const startPullImage = (overrideRef?: string) => {
+		const image = (overrideRef ?? pullRef).trim();
 		if (!isValidImageInput(image)) {
 			setError(new Error(tr('images.pull_invalid')));
 			return;
 		}
 		pullWsRef.current?.close();
 		setPulling(true);
+		setPullingRef(image);
 		setPullLogs([]);
 		setError(null);
 		const url = buildAppWsUrl(
@@ -473,7 +513,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					setPulling(false);
 					setPullLogs(prev => [...prev, tr('images.pull_done')]);
 					pushToast(tr('images.pull_done'), 'success');
-					setPullRef('');
+					if (!overrideRef) setPullRef('');
 					void loadAll();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					setPulling(false);
@@ -828,11 +868,25 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						<SectionCard
 							title={tr('tab.images')}
 							actions={
-								<div class="flex items-center gap-2">
+								<div class="flex flex-wrap items-center gap-2">
+									<ToggleGroup<ImageSubView>
+										value={imageView}
+										onChange={setImageView}
+										items={[
+											{ id: 'local', label: tr('images.view_local') },
+											{ id: 'market', label: tr('images.view_market') },
+										]}
+									/>
 									<input
 										type="text"
 										value={pullRef}
 										onInput={e => setPullRef((e.target as HTMLInputElement).value)}
+										onKeyDown={e => {
+											if (e.key === 'Enter') {
+												e.preventDefault();
+												startPullImage();
+											}
+										}}
 										placeholder={tr('images.pull_placeholder')}
 										class={`${INPUT_CLS} max-w-xs`}
 									/>
@@ -840,7 +894,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 										type="button"
 										disabled={pulling || pullRef.trim() === ''}
 										class={BTN_PRIMARY_CLS}
-										onClick={startPullImage}
+										onClick={() => startPullImage()}
 									>
 										{tr('action.pull')}
 									</button>
@@ -848,11 +902,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							}
 							flush
 						>
-							{pullLogs.length > 0 && (
-								<div class="p-4 pb-0">
+							{(pulling || pullLogs.length > 0) && (
+								<div class="border-b border-border-subtle p-4">
 									<div class="sight-docker-log-wrap">
 										<div class="sight-docker-log-bar">
-											<span class="text-xs font-medium text-heading">{tr('action.pull')}</span>
+											<span class="truncate font-mono text-xs font-medium text-heading">
+												{pulling
+													? tr('images.pulling', { image: pullingRef })
+													: `${tr('action.pull')}: ${pullingRef}`}
+											</span>
 											{!pulling && (
 												<button
 													type="button"
@@ -864,77 +922,278 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 											)}
 										</div>
 										<pre class="sight-docker-terminal sight-docker-terminal-compact">
-											{pullLogs.join('\n')}
+											{pullLogs.join('\n') || tr('images.pulling', { image: pullingRef })}
 										</pre>
 									</div>
 								</div>
 							)}
-							{images.length > 0 && (
-								<div class="border-b border-border-subtle px-5 py-3">
-									<Toolbar
-										query={imageSearch}
-										onQueryChange={setImageSearch}
-										searchPlaceholder={tr('images.search')}
-									/>
-								</div>
-							)}
-							{sortedImages.length === 0 ? (
-								<EmptyState message={tr('images.empty')} />
-							) : (
-								<div class="sight-table-wrap">
-									<table class="sight-table">
-										<thead>
-											<tr>
-												<SortableTh
-													col="tag"
-													sort={imageSort}
-													onSort={col => setImageSort(prev => toggleSort(prev, col))}
-												>
-													{tr('images.tag')}
-												</SortableTh>
-												<th>{tr('images.id')}</th>
-												<SortableTh
-													col="size"
-													sort={imageSort}
-													onSort={col => setImageSort(prev => toggleSort(prev, col))}
-													align="right"
-												>
-													{tr('images.size')}
-												</SortableTh>
-												<th class="text-right">{tr('containers.actions')}</th>
-											</tr>
-										</thead>
-										<tbody>
-											{sortedImages.map(img => {
-												const tag = primaryImageTag(img);
-												return (
-													<tr key={img.id}>
-														<td class="max-w-72 font-mono text-heading">
-															<div class="truncate" title={tag}>
-																{tag}
-															</div>
-														</td>
-														<td class="font-mono text-muted">{img.short_id}</td>
-														<td class="text-right tabular-nums text-text">
-															{formatBytes(img.size_bytes)}
-														</td>
-														<td class="text-right">
-															<button
-																type="button"
-																disabled={busyId === img.id}
-																class={BTN_DANGER_GHOST_CLS}
-																onClick={() =>
-																	setConfirmRemove({ kind: 'image', id: img.id, label: tag })
-																}
-															>
-																{tr('action.remove')}
-															</button>
-														</td>
+
+							{imageView === 'local' && (
+								<>
+									{images.length > 0 && (
+										<div class="border-b border-border-subtle px-5 py-3">
+											<Toolbar
+												query={imageSearch}
+												onQueryChange={setImageSearch}
+												searchPlaceholder={tr('images.search')}
+											/>
+										</div>
+									)}
+									{sortedImages.length === 0 ? (
+										<EmptyState
+											message={tr('images.empty')}
+											action={
+												images.length === 0 ? (
+													<button
+														type="button"
+														class={BTN_PRIMARY_CLS}
+														onClick={() => setImageView('market')}
+													>
+														{tr('images.open_market')}
+													</button>
+												) : undefined
+											}
+										/>
+									) : (
+										<div class="sight-table-wrap">
+											<table class="sight-table">
+												<thead>
+													<tr>
+														<SortableTh
+															col="tag"
+															sort={imageSort}
+															onSort={col => setImageSort(prev => toggleSort(prev, col))}
+														>
+															{tr('images.tag')}
+														</SortableTh>
+														<th>{tr('images.id')}</th>
+														<SortableTh
+															col="size"
+															sort={imageSort}
+															onSort={col => setImageSort(prev => toggleSort(prev, col))}
+															align="right"
+														>
+															{tr('images.size')}
+														</SortableTh>
+														<th class="text-right">{tr('containers.actions')}</th>
 													</tr>
+												</thead>
+												<tbody>
+													{sortedImages.map(img => {
+														const tag = primaryImageTag(img);
+														const runnable = img.repo_tags.length > 0;
+														return (
+															<tr key={img.id}>
+																<td class="max-w-72 font-mono text-heading">
+																	<div class="truncate" title={tag}>
+																		{tag}
+																	</div>
+																</td>
+																<td class="font-mono text-muted">{img.short_id}</td>
+																<td class="text-right tabular-nums text-text">
+																	{formatBytes(img.size_bytes)}
+																</td>
+																<td class="text-right">
+																	<div class="inline-flex items-center gap-1.5">
+																		{runnable && (
+																			<button
+																				type="button"
+																				class={BTN_DEFAULT_SM_CLS}
+																				onClick={() => openCreateWithImage(tag)}
+																			>
+																				{tr('action.run_image')}
+																			</button>
+																		)}
+																		<button
+																			type="button"
+																			disabled={busyId === img.id}
+																			class={BTN_DANGER_GHOST_CLS}
+																			onClick={() =>
+																				setConfirmRemove({ kind: 'image', id: img.id, label: tag })
+																			}
+																		>
+																			{tr('action.remove')}
+																		</button>
+																	</div>
+																</td>
+															</tr>
+														);
+													})}
+												</tbody>
+											</table>
+										</div>
+									)}
+								</>
+							)}
+
+							{imageView === 'market' && (
+								<div class="space-y-4 p-5">
+									<div class="flex flex-wrap items-center gap-2">
+										<input
+											type="text"
+											class={`${INPUT_CLS} min-w-60 flex-1`}
+											value={marketQuery}
+											placeholder={tr('market.search_placeholder')}
+											onInput={e => setMarketQuery((e.target as HTMLInputElement).value)}
+											onKeyDown={e => {
+												if (e.key === 'Enter') {
+													e.preventDefault();
+													void handleSearchMarket();
+												}
+											}}
+										/>
+										<button
+											type="button"
+											disabled={marketSearching || marketQuery.trim() === ''}
+											class={BTN_PRIMARY_CLS}
+											onClick={() => void handleSearchMarket()}
+										>
+											{marketSearching ? tr('market.searching') : tr('market.search_btn')}
+										</button>
+										{marketResults !== null && (
+											<button
+												type="button"
+												class={BTN_DEFAULT_CLS}
+												onClick={() => {
+													setMarketQuery('');
+													setMarketResults(null);
+												}}
+											>
+												{tr('action.clear')}
+											</button>
+										)}
+									</div>
+
+									{marketResults !== null && (
+										<div class="rounded-lg border border-border overflow-hidden">
+											{marketResults.length === 0 ? (
+												<EmptyState message={tr('market.no_results')} />
+											) : (
+												<div class="sight-table-wrap">
+													<table class="sight-table">
+														<thead>
+															<tr>
+																<th>{tr('market.col_image')}</th>
+																<th>{tr('market.col_desc')}</th>
+																<th class="text-right">{tr('market.col_stars')}</th>
+																<th class="text-right">{tr('containers.actions')}</th>
+															</tr>
+														</thead>
+														<tbody>
+															{marketResults.map(item => {
+																const pulled = isImagePulled(images, item.name);
+																const pullTarget = `${item.name}:latest`;
+																return (
+																	<tr key={item.name}>
+																		<td class="max-w-52 font-mono font-medium text-heading">
+																			<div class="flex items-center gap-1.5">
+																				<span class="truncate" title={item.name}>
+																					{item.name}
+																				</span>
+																				{item.is_official && (
+																					<span class="sight-badge" data-tone="info">
+																						{tr('market.official')}
+																					</span>
+																				)}
+																			</div>
+																		</td>
+																		<td class="max-w-96 text-muted">
+																			<div class="truncate" title={item.description || undefined}>
+																				{item.description || '—'}
+																			</div>
+																		</td>
+																		<td class="text-right tabular-nums text-text">
+																			{formatNumber(item.star_count)}
+																		</td>
+																		<td class="text-right">
+																			<div class="inline-flex items-center gap-1.5">
+																				{pulled && (
+																					<button
+																						type="button"
+																						class={BTN_DEFAULT_SM_CLS}
+																						onClick={() => openCreateWithImage(pullTarget)}
+																					>
+																						{tr('action.run_image')}
+																					</button>
+																				)}
+																				<button
+																					type="button"
+																					disabled={pulling}
+																					class={pulled ? BTN_DEFAULT_SM_CLS : BTN_PRIMARY_SM_CLS}
+																					onClick={() => startPullImage(pullTarget)}
+																				>
+																					{tr('action.pull')}
+																				</button>
+																			</div>
+																		</td>
+																	</tr>
+																);
+															})}
+														</tbody>
+													</table>
+												</div>
+											)}
+										</div>
+									)}
+
+									<div>
+										<div class="mb-3 text-xs font-semibold text-muted">
+											{tr('market.curated_title')}
+										</div>
+										<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+											{CURATED_MARKET_IMAGES.map(item => {
+												const pulled = isImagePulled(images, item.image);
+												return (
+													<div
+														key={item.image}
+														class="sight-card flex flex-col justify-between gap-3 p-4"
+													>
+														<div class="min-w-0 space-y-1.5">
+															<div class="flex items-center justify-between gap-2">
+																<span class="truncate font-semibold text-heading">{item.name}</span>
+																<span class="sight-badge">{tr(item.categoryKey)}</span>
+															</div>
+															<div
+																class="truncate font-mono text-[11px] text-muted"
+																title={item.image}
+															>
+																{item.image}
+															</div>
+															<p class="text-xs text-text">{tr(item.descKey)}</p>
+														</div>
+														<div class="flex items-center justify-between gap-2 border-t border-border-subtle pt-3">
+															{pulled ? (
+																<span class="sight-badge" data-tone="success">
+																	{tr('market.pulled')}
+																</span>
+															) : (
+																<span />
+															)}
+															<div class="flex items-center gap-1.5">
+																{pulled && (
+																	<button
+																		type="button"
+																		class={BTN_DEFAULT_SM_CLS}
+																		onClick={() => openCreateWithImage(item.image)}
+																	>
+																		{tr('action.run_image')}
+																	</button>
+																)}
+																<button
+																	type="button"
+																	disabled={pulling}
+																	class={pulled ? BTN_DEFAULT_SM_CLS : BTN_PRIMARY_SM_CLS}
+																	onClick={() => startPullImage(item.image)}
+																>
+																	{tr('action.pull')}
+																</button>
+															</div>
+														</div>
+													</div>
 												);
 											})}
-										</tbody>
-									</table>
+										</div>
+									</div>
 								</div>
 							)}
 						</SectionCard>

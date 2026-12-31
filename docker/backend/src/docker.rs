@@ -168,6 +168,55 @@ pub fn is_valid_image_ref(image: &str) -> bool {
         })
 }
 
+pub fn is_valid_search_term(term: &str) -> bool {
+    let trimmed = term.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b' '))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImageSearchItem {
+    pub name: String,
+    pub description: String,
+    pub star_count: u64,
+    pub is_official: bool,
+    pub is_automated: bool,
+}
+
+pub fn parse_image_search(val: &Value) -> Vec<ImageSearchItem> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let name = item.get("name").and_then(Value::as_str)?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(ImageSearchItem {
+                name,
+                description: item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                star_count: item.get("star_count").and_then(Value::as_u64).unwrap_or(0),
+                is_official: item
+                    .get("is_official")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                is_automated: item
+                    .get("is_automated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 pub fn is_valid_project_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
