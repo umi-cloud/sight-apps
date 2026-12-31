@@ -125,6 +125,79 @@ query_clash_api() {
 	printf '{"reachable":false,"connections":0,"upload_bps":0,"download_bps":0}'
 }
 
+build_dns_server_json() {
+	tag="$(json_escape "$1")"
+	raw="$(printf '%s' "$2" | tr -d ' \t\r\n')"
+	detour="$3"
+	dtype="udp"
+	rest="$raw"
+	dpath=""
+	case "$raw" in
+		https://*)
+			dtype="https"
+			rest="${raw#https://}"
+			;;
+		tls://*)
+			dtype="tls"
+			rest="${raw#tls://}"
+			;;
+		udp://*)
+			dtype="udp"
+			rest="${raw#udp://}"
+			;;
+	esac
+	case "$rest" in
+		*/*)
+			dpath="/${rest#*/}"
+			rest="${rest%%/*}"
+			;;
+	esac
+	dhost="${rest%%:*}"
+	dport="${rest#*:}"
+	[ "$dport" != "$rest" ] || dport=""
+	[ -n "$dhost" ] || dhost="223.5.5.5"
+
+	printf '      { "type": "%s", "tag": "%s", "server": "%s"' "$dtype" "$tag" "$(json_escape "$dhost")"
+	if [ -n "$dport" ]; then
+		case "$dport" in
+			*[!0-9]*) ;;
+			*) printf ', "server_port": %s' "$dport" ;;
+		esac
+	fi
+	if [ "$dtype" = "https" ] && [ -n "$dpath" ]; then
+		printf ', "path": "%s"' "$(json_escape "$dpath")"
+	fi
+	if [ -n "$detour" ]; then
+		printf ', "detour": "%s"' "$(json_escape "$detour")"
+	fi
+	printf ' }'
+}
+
+write_config_file() {
+	cat > "$CONF_FILE" <<EOF
+{
+  "enabled": $1,
+  "active_node": "$(json_escape "$2")",
+  "routing_mode": "$(json_escape "$3")",
+  "proxy_mode": "$(json_escape "$4")",
+  "outbound_type": "$(json_escape "$5")",
+  "server": "$(json_escape "$6")",
+  "server_port": $7,
+  "uuid": "$(json_escape "$8")",
+  "ss_method": "$(json_escape "$9")",
+  "sni": "$(json_escape "${10}")",
+  "dns_domestic": "$(json_escape "${11}")",
+  "dns_remote": "$(json_escape "${12}")",
+  "clash_api_addr": "$(json_escape "${13}")",
+  "adblock_ruleset": ${14},
+  "direct_domains": "$(json_escape "${15}")",
+  "proxy_domains": "$(json_escape "${16}")",
+  "device_mode": "$(json_escape "${17}")",
+  "device_ips": "$(json_escape "${18}")"
+}
+EOF
+}
+
 build_outbound_json() {
 	otype="$1"
 	srv="$(json_escape "$2")"
@@ -232,18 +305,23 @@ generate_artifacts() {
 
 	extra_rules=""
 	if [ "$adblock_ruleset" = "true" ] && { [ -f "$RULESET_DIR/adblock.srs" ] || [ -f "$RULESET_DIR/adblock.json" ]; }; then
-		extra_rules="$extra_rules{\"rule_set\":\"adblock\",\"outbound\":\"block\"},"
+		extra_rules="$extra_rules      { \"rule_set\": \"adblock\", \"action\": \"reject\" },
+"
 	fi
 	if [ -n "$direct_domains" ]; then
 		arr="$(csv_to_json_array "$direct_domains")"
-		[ "$arr" != "[]" ] && extra_rules="$extra_rules{\"domain_suffix\":$arr,\"outbound\":\"direct\"},"
+		[ "$arr" != "[]" ] && extra_rules="$extra_rules      { \"domain_suffix\": $arr, \"outbound\": \"direct\" },
+"
 	fi
 	if [ -n "$proxy_domains" ]; then
 		arr="$(csv_to_json_array "$proxy_domains")"
-		[ "$arr" != "[]" ] && extra_rules="$extra_rules{\"domain_suffix\":$arr,\"outbound\":\"proxy\"},"
+		[ "$arr" != "[]" ] && extra_rules="$extra_rules      { \"domain_suffix\": $arr, \"outbound\": \"proxy\" },
+"
 	fi
 
 	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni")"
+	dns_remote_block="$(build_dns_server_json "dns-remote" "$dns_remote" "proxy")"
+	dns_domestic_block="$(build_dns_server_json "dns-domestic" "$dns_domestic" "")"
 
 	cat > "$SINGBOX_CFG" <<EOF
 {
@@ -255,26 +333,26 @@ generate_artifacts() {
   },
   "dns": {
     "servers": [
-      { "tag": "dns-remote", "address": "$(json_escape "$dns_remote")", "detour": "proxy" },
-      { "tag": "dns-domestic", "address": "$(json_escape "$dns_domestic")", "detour": "direct" }
+$dns_remote_block,
+$dns_domestic_block
     ],
     "final": "dns-remote"
   },
   "inbounds": [
-    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893, "sniff": true }
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893 }
   ],
   "outbounds": [
 $outbound_block,
-    { "type": "direct", "tag": "direct" },
-    { "type": "block", "tag": "block" }
+    { "type": "direct", "tag": "direct" }
   ],
   "route": {
     "rules": [
-      $extra_rules
-      { "ip_is_private": true, "outbound": "direct" }
+      { "action": "sniff" },
+${extra_rules}      { "ip_is_private": true, "outbound": "direct" }
     ],
     "final": "$( [ "$routing_mode" = "direct" ] && printf 'direct' || printf 'proxy' )",
-    "auto_detect_interface": true
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-domestic"
   }
 }
 EOF
@@ -492,11 +570,31 @@ EOF
 	select-node)
 		ensure_dirs
 		nid="$(tsv_clean "$(json_str "$body" id)")"
+		if [ -z "$nid" ] || ! awk -F '\t' -v id="$nid" '$1 == id { found=1; exit } END { exit !found }' "$NODES_FILE"; then
+			printf '{"code":"not_found","message":"Node not found"}\n'
+			exit 1
+		fi
 		cfg="$(load_config)"
-		tmp="${CONF_FILE}.tmp.$$"
-		sed "s/\"active_node\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"active_node\": \"$(json_escape "$nid")\"/" "$CONF_FILE" > "$tmp"
-		mv "$tmp" "$CONF_FILE"
-		printf '{"ok":true,"active_node":"%s"}\n' "$(json_escape "$nid")"
+		routing_mode="$(json_str "$cfg" routing_mode)"; [ -n "$routing_mode" ] || routing_mode="gfwlist"
+		proxy_mode="$(json_str "$cfg" proxy_mode)"; [ -n "$proxy_mode" ] || proxy_mode="redirect_tproxy"
+		outbound_type="$(json_str "$cfg" outbound_type)"; [ -n "$outbound_type" ] || outbound_type="vless"
+		server="$(json_str "$cfg" server)"
+		server_port="$(json_num "$cfg" server_port)"; [ -n "$server_port" ] || server_port="443"
+		uuid="$(json_str "$cfg" uuid)"
+		ss_method="$(json_str "$cfg" ss_method)"; [ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
+		sni="$(json_str "$cfg" sni)"
+		dns_domestic="$(json_str "$cfg" dns_domestic)"; [ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
+		dns_remote="$(json_str "$cfg" dns_remote)"; [ -n "$dns_remote" ] || dns_remote="https://1.1.1.1/dns-query"
+		clash_api_addr="$(json_str "$cfg" clash_api_addr)"; [ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
+		adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
+		direct_domains="$(json_str "$cfg" direct_domains)"
+		proxy_domains="$(json_str "$cfg" proxy_domains)"
+		device_mode="$(json_str "$cfg" device_mode)"; [ -n "$device_mode" ] || device_mode="all"
+		device_ips="$(json_str "$cfg" device_ips)"
+		write_config_file "true" "$nid" "$routing_mode" "$proxy_mode" "$outbound_type" "$server" "$server_port" \
+			"$uuid" "$ss_method" "$sni" "$dns_domestic" "$dns_remote" "$clash_api_addr" "$adblock_ruleset" \
+			"$direct_domains" "$proxy_domains" "$device_mode" "$device_ips"
+		printf '{"ok":true,"active_node":"%s","enabled":true}\n' "$(json_escape "$nid")"
 		;;
 
 	subscriptions)
@@ -669,8 +767,8 @@ EOF
 		cfg="$(load_config)"
 		enabled="$(generate_artifacts "$cfg")"
 		if [ "$MOCK_MODE" != "1" ] && [ -x "$SINGBOX_BIN" ]; then
-			if ! "$SINGBOX_BIN" check -c "$SINGBOX_CFG" >/dev/null 2>&1; then
-				printf '{"code":"invalid_input","message":"Generated sing-box config failed syntax check"}\n'
+			if ! check_err="$("$SINGBOX_BIN" check -c "$SINGBOX_CFG" 2>&1)"; then
+				printf '{"code":"invalid_input","message":"%s"}\n' "$(json_escape "${check_err:-Generated sing-box config failed syntax check}")"
 				exit 1
 			fi
 		fi

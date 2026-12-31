@@ -322,9 +322,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		try {
 			await api.action('select_node', { id });
 			await api.action('apply');
+			pushToast(tr('status.applied'), 'success');
 			await loadAll();
 		} catch (err) {
 			setError(err);
+			pushToast(errorText(err), 'danger');
 		} finally {
 			setSaving(false);
 		}

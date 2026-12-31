@@ -326,6 +326,40 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 
 			const logs = JSON.parse(runExec('logs', {}, env));
 			expect(logs.lines).toContain('sing-box started');
+
+			// 模拟缺少 active_node 字段且 enabled=false 的旧 config.json，验证 select-node 能正确写入并启用，且 sing-box 配置符合 1.12+ 规范
+			fs.writeFileSync(
+				path.join(tmp, 'etc/config.json'),
+				JSON.stringify({
+					enabled: false,
+					routing_mode: 'gfwlist',
+					dns_domestic: '223.5.5.5',
+					dns_remote: 'https://1.1.1.1/dns-query',
+				}),
+			);
+			const sel = JSON.parse(runExec('select-node', { id: nodes[0].id }, env));
+			expect(sel.ok).toBe(true);
+			expect(sel.active_node).toBe(nodes[0].id);
+			expect(sel.enabled).toBe(true);
+
+			const applied = JSON.parse(runExec('apply', {}, env));
+			expect(applied.enabled).toBe(true);
+			const sbCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
+			expect(sbCfg.dns.servers[0]).toMatchObject({
+				type: 'https',
+				tag: 'dns-remote',
+				server: '1.1.1.1',
+				path: '/dns-query',
+				detour: 'proxy',
+			});
+			expect(sbCfg.dns.servers[1]).toMatchObject({
+				type: 'udp',
+				tag: 'dns-domestic',
+				server: '223.5.5.5',
+			});
+			expect(sbCfg.inbounds[0].sniff).toBeUndefined();
+			expect(sbCfg.route.rules[0]).toEqual({ action: 'sniff' });
+			expect(sbCfg.outbounds.some((o: { type: string }) => o.type === 'block')).toBe(false);
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });
