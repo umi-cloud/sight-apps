@@ -1,4 +1,6 @@
 {
+  "action.clear": "Clear",
+  "action.ctrl_c": "Ctrl+C",
   "action.detail": "Inspect",
   "action.exec": "Terminal",
   "action.logs": "Logs",
@@ -39,6 +41,7 @@
   "exec.disconnected": "Terminal closed",
   "exec.input_placeholder": "Enter command and press Enter...",
   "exec.send": "Send",
+  "exec.shell": "Shell",
   "exec.title": "Container Terminal: {name}",
   "images.empty": "No images found",
   "images.id": "ID",

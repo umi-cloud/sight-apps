@@ -115,7 +115,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const startStream = (actionName: 'update_rules' | 'update_singbox') => {
+	const startStream = (actionName: 'update_rules') => {
 		streamCloseRef.current?.();
 		setStreamBusy(true);
 		setStreamPercent(0);
@@ -290,22 +290,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							</select>
 						</FormField>
 
-						<FormField label={tr('field.proxy_mode')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.proxy_mode}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										proxy_mode: (e.target as HTMLSelectElement).value as ProxyMode,
-									})
-								}
-							>
-								<option value="redirect_tproxy">{tr('proxy.redirect_tproxy')}</option>
-								<option value="tun">{tr('proxy.tun')}</option>
-							</select>
-						</FormField>
-
 						<FormField label={tr('field.outbound_type')}>
 							<select
 								class={INPUT_CLS}
@@ -385,50 +369,75 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							</FormField>
 						)}
 
-						<FormField label={tr('field.dns_domestic')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.dns_domestic}
-								onInput={e =>
-									setCfg({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
+						<details class="rounded-lg border border-border-subtle p-3 sm:col-span-2">
+							<summary class="cursor-pointer text-xs font-semibold text-heading">
+								{tr('section.advanced')}
+							</summary>
+							<div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<FormField label={tr('field.proxy_mode')}>
+									<select
+										class={INPUT_CLS}
+										value={cfg.proxy_mode}
+										onChange={e =>
+											setCfg({
+												...cfg,
+												proxy_mode: (e.target as HTMLSelectElement).value as ProxyMode,
+											})
+										}
+									>
+										<option value="redirect_tproxy">{tr('proxy.redirect_tproxy')}</option>
+										<option value="tun">{tr('proxy.tun')}</option>
+									</select>
+								</FormField>
 
-						<FormField label={tr('field.dns_remote')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.dns_remote}
-								onInput={e => setCfg({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })}
-							/>
-						</FormField>
+								<FormField label={tr('field.clash_api')}>
+									<input
+										type="text"
+										class={INPUT_CLS}
+										value={cfg.clash_api_addr}
+										onInput={e =>
+											setCfg({ ...cfg, clash_api_addr: (e.target as HTMLInputElement).value })
+										}
+									/>
+								</FormField>
 
-						<FormField label={tr('field.clash_api')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.clash_api_addr}
-								onInput={e =>
-									setCfg({ ...cfg, clash_api_addr: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
+								<FormField label={tr('field.dns_domestic')}>
+									<input
+										type="text"
+										class={INPUT_CLS}
+										value={cfg.dns_domestic}
+										onInput={e =>
+											setCfg({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
+										}
+									/>
+								</FormField>
 
-						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
-							<input
-								type="checkbox"
-								checked={cfg.adblock_ruleset}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										adblock_ruleset: (e.target as HTMLInputElement).checked,
-									})
-								}
-							/>
-							<span>{tr('field.adblock_ruleset')}</span>
-						</label>
+								<FormField label={tr('field.dns_remote')}>
+									<input
+										type="text"
+										class={INPUT_CLS}
+										value={cfg.dns_remote}
+										onInput={e =>
+											setCfg({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
+										}
+									/>
+								</FormField>
+
+								<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
+									<input
+										type="checkbox"
+										checked={cfg.adblock_ruleset}
+										onChange={e =>
+											setCfg({
+												...cfg,
+												adblock_ruleset: (e.target as HTMLInputElement).checked,
+											})
+										}
+									/>
+									<span>{tr('field.adblock_ruleset')}</span>
+								</label>
+							</div>
+						</details>
 					</div>
 				</SectionCard>
 			)}
@@ -444,14 +453,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							onClick={() => startStream('update_rules')}
 						>
 							{tr('action.update_rules')}
-						</button>
-						<button
-							type="button"
-							disabled={streamBusy}
-							class={BTN_DEFAULT_CLS}
-							onClick={() => startStream('update_singbox')}
-						>
-							{tr('action.update_singbox')}
 						</button>
 						<button
 							type="button"

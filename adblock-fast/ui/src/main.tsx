@@ -13,11 +13,15 @@ import {
 	type AppMountProps,
 } from '@sight/sdk';
 import {
+	PRESET_SOURCES,
 	interpolate,
+	joinSources,
+	splitSources,
 	validateCustomDomains,
 	type AdblockConfig,
 	type AdblockMode,
 	type AdblockStatus,
+	type PresetSource,
 } from './logic';
 
 const api = createAppApi('adblock-fast');
@@ -251,17 +255,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					}
 				>
 					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
-							<input
-								type="checkbox"
-								checked={cfg.enabled}
-								onChange={e =>
-									setCfg({ ...cfg, enabled: (e.target as HTMLInputElement).checked })
-								}
-							/>
-							<span>{tr('field.enabled')}</span>
-						</label>
-
 						<FormField label={tr('field.mode')}>
 							<select
 								class={INPUT_CLS}
@@ -280,11 +273,41 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						</FormField>
 
 						<FormField label={tr('field.sources')}>
+							<div class="flex flex-wrap gap-3 pt-1.5">
+								{(() => {
+									const { presets, custom } = splitSources(cfg.sources);
+									const togglePreset = (src: PresetSource) => {
+										const next = presets.includes(src)
+											? presets.filter(p => p !== src)
+											: [...presets, src];
+										setCfg({ ...cfg, sources: joinSources(next, custom) });
+									};
+									return PRESET_SOURCES.map(src => (
+										<label key={src} class="flex cursor-pointer items-center gap-1.5 text-xs text-heading">
+											<input
+												type="checkbox"
+												checked={presets.includes(src)}
+												onChange={() => togglePreset(src)}
+											/>
+											<span class="font-mono">{src}</span>
+										</label>
+									));
+								})()}
+							</div>
+						</FormField>
+
+						<FormField label={tr('field.custom_sources')}>
 							<input
 								type="text"
 								class={INPUT_CLS}
-								value={cfg.sources}
-								onInput={e => setCfg({ ...cfg, sources: (e.target as HTMLInputElement).value })}
+								value={splitSources(cfg.sources).custom}
+								onInput={e => {
+									const { presets } = splitSources(cfg.sources);
+									setCfg({
+										...cfg,
+										sources: joinSources(presets, (e.target as HTMLInputElement).value),
+									});
+								}}
 							/>
 						</FormField>
 

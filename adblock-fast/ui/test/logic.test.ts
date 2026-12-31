@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { parseCustomDomains, validateCustomDomains } from '../src/logic';
+import { joinSources, parseCustomDomains, splitSources, validateCustomDomains } from '../src/logic';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,6 +27,12 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		]);
 		expect(validateCustomDomains('ads.example.com, sub.domain.org')).toBeNull();
 		expect(validateCustomDomains('invalid domain!')).toBe('error.invalid_domain');
+		const parsed = splitSources('anti-ad, https://example.com/list.txt, oisd-small');
+		expect(parsed.presets).toEqual(['anti-ad', 'oisd-small']);
+		expect(parsed.custom).toBe('https://example.com/list.txt');
+		expect(joinSources(['anti-ad'], 'https://example.com/list.txt')).toBe(
+			'anti-ad,https://example.com/list.txt',
+		);
 	});
 
 	it('supports standalone dnsmasq mode and auto-switches to sing-box ruleset when HomeProxy is enabled', () => {

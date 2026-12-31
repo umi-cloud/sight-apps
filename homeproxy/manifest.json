@@ -29,10 +29,9 @@
       "apply": ["/usr/libexec/sight/homeproxy", "apply"],
       "service": ["/usr/libexec/sight/homeproxy", "service"],
       "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],
-      "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"],
-      "update_singbox": ["/usr/libexec/sight/homeproxy", "update-singbox"]
+      "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"]
     },
-    "streamActions": ["update_rules", "update_singbox"],
+    "streamActions": ["update_rules"],
     "services": ["homeproxy"]
   }
 }

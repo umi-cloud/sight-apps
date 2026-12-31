@@ -65,6 +65,13 @@ export interface DockerContainerDetail {
 export type DockerTab = 'containers' | 'images' | 'networks' | 'compose';
 export type ContainerAction = 'start' | 'stop' | 'restart';
 export type ContainerStateFilter = 'all' | 'running' | 'stopped';
+export type ExecShell = '/bin/sh' | '/bin/bash' | '/bin/ash';
+
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
+
+export function stripAnsi(text: string): string {
+	return text.replace(ANSI_CSI_RE, '');
+}
 
 export function buildAppWsUrl(
 	protocol: string,

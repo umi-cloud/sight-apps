@@ -6,6 +6,7 @@ import {
 	isRunningState,
 	isValidImageInput,
 	primaryImageTag,
+	stripAnsi,
 	type DockerContainer,
 	type DockerImage,
 } from '../src/logic';
@@ -69,5 +70,6 @@ describe('sight-docker logic', () => {
 		expect(interpolate({ running: '{running} / {total}' }, 'running', { running: 2, total: 5 })).toBe(
 			'2 / 5',
 		);
+		expect(stripAnsi('\x1b[32mhello\x1b[0m world')).toBe('hello world');
 	});
 });

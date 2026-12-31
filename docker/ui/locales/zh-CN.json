@@ -1,4 +1,6 @@
 {
+  "action.clear": "清空",
+  "action.ctrl_c": "中断 (Ctrl+C)",
   "action.detail": "详情",
   "action.exec": "终端",
   "action.logs": "日志",
@@ -39,6 +41,7 @@
   "exec.disconnected": "终端已断开",
   "exec.input_placeholder": "输入命令并按回车发送...",
   "exec.send": "发送",
+  "exec.shell": "Shell",
   "exec.title": "容器终端：{name}",
   "images.empty": "暂无镜像",
   "images.id": "镜像 ID",

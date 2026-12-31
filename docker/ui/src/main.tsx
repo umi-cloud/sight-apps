@@ -20,6 +20,7 @@ import {
 	isRunningState,
 	isValidImageInput,
 	primaryImageTag,
+	stripAnsi,
 	type ContainerAction,
 	type ContainerStateFilter,
 	type DockerComposeStack,
@@ -29,6 +30,7 @@ import {
 	type DockerNetwork,
 	type DockerStatus,
 	type DockerTab,
+	type ExecShell,
 } from './logic';
 
 const api = createAppApi('docker');
@@ -70,6 +72,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 	// 交互式 exec 终端抽屉
 	const [execTarget, setExecTarget] = useState<DockerContainer | null>(null);
+	const [execShell, setExecShell] = useState<ExecShell>('/bin/sh');
 	const [execOutput, setExecOutput] = useState('');
 	const [execConnected, setExecConnected] = useState(false);
 	const [execInput, setExecInput] = useState('');
@@ -153,7 +156,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		const url = buildAppWsUrl(
 			window.location.protocol,
 			window.location.host,
-			`/containers/${encodeURIComponent(execTarget.id)}/exec?shell=${encodeURIComponent('/bin/sh')}`,
+			`/containers/${encodeURIComponent(execTarget.id)}/exec?shell=${encodeURIComponent(execShell)}`,
 		);
 		const ws = new WebSocket(url);
 		ws.binaryType = 'arraybuffer';
@@ -166,7 +169,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		};
 		ws.onmessage = ev => {
 			if (ev.data instanceof ArrayBuffer) {
-				const text = decoder.decode(new Uint8Array(ev.data), { stream: true });
+				const text = stripAnsi(decoder.decode(new Uint8Array(ev.data), { stream: true }));
 				setExecOutput(prev => (prev + text).slice(-65536));
 			} else if (typeof ev.data === 'string') {
 				try {
@@ -188,7 +191,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			ws.close();
 			execWsRef.current = null;
 		};
-	}, [execTarget]);
+	}, [execTarget, execShell]);
 
 	useEffect(() => {
 		if (execPreRef.current) {
@@ -320,6 +323,12 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		const encoder = new TextEncoder();
 		ws.send(encoder.encode(`${execInput}\n`));
 		setExecInput('');
+	};
+
+	const sendExecInterrupt = () => {
+		const ws = execWsRef.current;
+		if (!ws || ws.readyState !== WebSocket.OPEN) return;
+		ws.send(new Uint8Array([0x03]));
 	};
 
 	const visibleContainers = filterContainers(containers, search, stateFilter);
@@ -774,9 +783,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				<SectionCard
 					title={tr('logs.title', { name: logsTarget.name })}
 					actions={
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogsTarget(null)}>
-							{tr('common.close')}
-						</button>
+						<div class="flex items-center gap-2">
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
+								{tr('action.clear')}
+							</button>
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogsTarget(null)}>
+								{tr('common.close')}
+							</button>
+						</div>
 					}
 				>
 					<pre ref={logsPreRef} class="sight-docker-terminal">
@@ -789,12 +803,35 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				<SectionCard
 					title={tr('exec.title', { name: execTarget.name })}
 					actions={
-						<div class="flex items-center gap-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<label class="flex items-center gap-1 text-xs text-muted">
+								<span>{tr('exec.shell')}</span>
+								<select
+									class={`${INPUT_CLS} !h-8 !w-auto`}
+									value={execShell}
+									onChange={e => setExecShell((e.target as HTMLSelectElement).value as ExecShell)}
+								>
+									<option value="/bin/sh">/bin/sh</option>
+									<option value="/bin/bash">/bin/bash</option>
+									<option value="/bin/ash">/bin/ash</option>
+								</select>
+							</label>
 							<span class="text-xs text-muted">
 								{execConnected
-									? tr('exec.connected', { shell: '/bin/sh' })
+									? tr('exec.connected', { shell: execShell })
 									: tr('exec.disconnected')}
 							</span>
+							<button
+								type="button"
+								disabled={!execConnected}
+								class={BTN_DEFAULT_CLS}
+								onClick={sendExecInterrupt}
+							>
+								{tr('action.ctrl_c')}
+							</button>
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setExecOutput('')}>
+								{tr('action.clear')}
+							</button>
 							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setExecTarget(null)}>
 								{tr('common.close')}
 							</button>

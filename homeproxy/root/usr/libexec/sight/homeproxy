@@ -430,25 +430,6 @@ EOF
 		printf '{"type":"done","data":{"updated":true,"ruleset_dir":"%s"}}\n' "$(json_escape "$RULESET_DIR")"
 		;;
 
-	update-singbox)
-		ensure_dirs
-		printf '{"type":"progress","percent":20,"message":"Checking installed sing-box binary"}\n'
-		ver="$(detect_singbox_version)"
-		printf '{"type":"log","level":"info","line":"Current sing-box version: %s"}\n' "$(json_escape "${ver:-not_installed}")"
-		if [ "$MOCK_MODE" = "1" ]; then
-			printf '{"type":"progress","percent":85,"message":"Verified sing-box package checksum"}\n'
-			printf '{"type":"done","data":{"updated":true,"version":"1.11.4"}}\n'
-		else
-			if command -v apk >/dev/null 2>&1; then
-				printf '{"type":"progress","percent":65,"message":"Upgrading sing-box via apk"}\n'
-				apk upgrade sing-box >/dev/null 2>&1 || true
-			fi
-			new_ver="$(detect_singbox_version)"
-			printf '{"type":"progress","percent":100,"message":"sing-box check complete"}\n'
-			printf '{"type":"done","data":{"updated":true,"version":"%s"}}\n' "$(json_escape "${new_ver:-unknown}")"
-		fi
-		;;
-
 	*)
 		printf '{"code":"invalid_input","message":"Unknown action"}\n'
 		exit 1
