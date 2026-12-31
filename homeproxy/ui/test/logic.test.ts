@@ -247,4 +247,58 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});
+
+	it('syncs Base64 subscriptions over HTTP, tests node latency, and reads logs', async () => {
+		const rawLinks = [
+			'vless://u1@jp.example.com:443?sni=jp.example.com#JP-01',
+			'trojan://pw2@us.example.com:443?sni=us.example.com#US-02',
+		].join('\n');
+		const b64 = Buffer.from(rawLinks, 'utf8').toString('base64');
+		const server = http.createServer((_req, res) => {
+			res.writeHead(200, { 'Content-Type': 'text/plain' });
+			res.end(b64);
+		});
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const addr = server.address();
+		const port = typeof addr === 'object' && addr ? addr.port : 0;
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-sub-'));
+		const logFile = path.join(tmp, 'singbox.log');
+		fs.writeFileSync(logFile, 'sing-box started\nlistening tproxy :7893\n');
+		const env = {
+			...process.env,
+			SIGHT_HOMEPROXY_MOCK: '1',
+			SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
+			SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+			SIGHT_HOMEPROXY_LOG_FILE: logFile,
+		};
+
+		try {
+			execFileSync(SCRIPT, ['save-subscription'], {
+				input: JSON.stringify({ name: 'MainSub', url: `http://127.0.0.1:${port}/sub` }),
+				encoding: 'utf8',
+				env,
+			});
+			const { stdout: syncOut } = await execFileAsync(SCRIPT, ['sync-subscriptions'], {
+				encoding: 'utf8',
+				env,
+			});
+			const synced = JSON.parse(syncOut);
+			expect(synced.synced).toBe(1);
+			expect(synced.imported).toBe(2);
+
+			const nodes = JSON.parse(runExec('nodes', {}, env)).nodes;
+			expect(nodes).toHaveLength(2);
+			expect(nodes[0].server).toBe('jp.example.com');
+
+			const ping = JSON.parse(runExec('test-node', { id: nodes[0].id }, env));
+			expect(ping.reachable).toBe(true);
+			expect(ping.latency_ms).toBe(42);
+
+			const logs = JSON.parse(runExec('logs', {}, env));
+			expect(logs.lines).toContain('sing-box started');
+		} finally {
+			server.close();
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
 });

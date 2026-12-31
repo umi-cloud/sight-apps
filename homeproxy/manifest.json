@@ -36,6 +36,9 @@
       "subscriptions": ["/usr/libexec/sight/homeproxy", "subscriptions"],
       "save_subscription": ["/usr/libexec/sight/homeproxy", "save-subscription"],
       "delete_subscription": ["/usr/libexec/sight/homeproxy", "delete-subscription"],
+      "sync_subscriptions": ["/usr/libexec/sight/homeproxy", "sync-subscriptions"],
+      "test_node": ["/usr/libexec/sight/homeproxy", "test-node"],
+      "logs": ["/usr/libexec/sight/homeproxy", "logs"],
       "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"]
     },
     "streamActions": ["update_rules"],

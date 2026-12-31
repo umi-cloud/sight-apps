@@ -48,21 +48,28 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		const hpConf = path.join(tmp, 'homeproxy.json');
 		const hpRules = path.join(tmp, 'hp-ruleset');
 		const dnsmasqDir = path.join(tmp, 'dnsmasq.d');
+		const cronFile = path.join(tmp, 'crontabs/root');
+		const nftFile = path.join(tmp, 'nftables.d/force-dns.nft');
 		const env = {
 			SIGHT_ADBLOCK_DIR: path.join(tmp, 'etc'),
 			SIGHT_ADBLOCK_DNSMASQ_DIR: dnsmasqDir,
 			SIGHT_HOMEPROXY_CONF: hpConf,
 			SIGHT_HOMEPROXY_RULESET_DIR: hpRules,
+			SIGHT_ADBLOCK_CRON_FILE: cronFile,
+			SIGHT_ADBLOCK_NFT_FILE: nftFile,
 		};
 
 		try {
-			// 1. 未启用 HomeProxy：auto 自动使用独立 dnsmasq 过滤，并排除白名单域名
+			// 1. 未启用 HomeProxy：auto 自动使用独立 dnsmasq 过滤，并排除白名单域名 + 同步 cron 与 force_dns
 			const res1 = JSON.parse(
 				runExec(
 					'apply',
 					{
 						enabled: true,
 						mode: 'auto',
+						force_dns: true,
+						schedule: 'daily',
+						schedule_hour: 3,
 						sources: 'anti-ad',
 						blocked_custom: 'ad.test.local,keep.test.local',
 						allowed_custom: 'keep.test.local',
@@ -72,6 +79,8 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			);
 			expect(res1.effective_mode).toBe('dnsmasq');
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+			expect(fs.readFileSync(cronFile, 'utf8')).toContain('0 3 * * * /usr/libexec/sight/adblock-fast update-lists');
+			expect(fs.existsSync(nftFile)).toBe(true);
 			const dnsmasqText = fs.readFileSync(path.join(dnsmasqDir, 'sight-adblock.conf'), 'utf8');
 			expect(dnsmasqText).toContain('local=/ad.test.local/');
 			expect(dnsmasqText).not.toContain('local=/keep.test.local/');
@@ -142,6 +151,8 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			SIGHT_ADBLOCK_DIR: path.join(tmp, 'etc'),
 			SIGHT_ADBLOCK_DNSMASQ_DIR: path.join(tmp, 'dnsmasq.d'),
 			SIGHT_HOMEPROXY_CONF: path.join(tmp, 'missing-hp.json'),
+			SIGHT_ADBLOCK_CRON_FILE: path.join(tmp, 'crontabs/root'),
+			SIGHT_ADBLOCK_NFT_FILE: path.join(tmp, 'nftables.d/force-dns.nft'),
 			SIGHT_ADBLOCK_URL_ANTI_AD: url,
 		};
 

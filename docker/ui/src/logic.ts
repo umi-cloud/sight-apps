@@ -62,7 +62,18 @@ export interface DockerContainerDetail {
 	networks: string[];
 }
 
-export type DockerTab = 'containers' | 'images' | 'networks' | 'compose';
+export interface DockerComposeFile {
+	project: string;
+	path: string;
+	content: string;
+}
+
+export interface DockerSettings {
+	registry_mirrors: string[];
+	data_root: string;
+}
+
+export type DockerTab = 'containers' | 'images' | 'networks' | 'compose' | 'settings';
 export type ContainerAction = 'start' | 'stop' | 'restart';
 export type ContainerStateFilter = 'all' | 'running' | 'stopped';
 export type ExecShell = '/bin/sh' | '/bin/bash' | '/bin/ash';

@@ -71,11 +71,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [subName, setSubName] = useState('');
 	const [subUrl, setSubUrl] = useState('');
 
-	// 规则更新流与诊断
+	// 规则更新流、测速与日志诊断
 	const [streamBusy, setStreamBusy] = useState(false);
 	const [streamPercent, setStreamPercent] = useState(0);
 	const [streamLogs, setStreamLogs] = useState<string[]>([]);
 	const [diagChecks, setDiagChecks] = useState<DiagnoseCheck[]>([]);
+	const [latencies, setLatencies] = useState<Record<string, { ok: boolean; ms: number }>>({});
+	const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
 	const streamCloseRef = useRef<(() => void) | null>(null);
 
 	const loadAll = async () => {
@@ -214,6 +216,49 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		try {
 			await api.action('delete_subscription', { id });
 			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleSyncSubs = async () => {
+		setSaving(true);
+		setError(null);
+		setNotice(null);
+		try {
+			const res = await api.action<{ synced: number; imported: number }>('sync_subscriptions');
+			setNotice(tr('subs.synced', { synced: res.synced ?? 0, imported: res.imported ?? 0 }));
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const handleTestNode = async (id: string) => {
+		setSaving(true);
+		try {
+			const res = await api.action<{ reachable: boolean; latency_ms: number }>('test_node', { id });
+			setLatencies(prev => ({
+				...prev,
+				[id]: { ok: Boolean(res.reachable), ms: Number(res.latency_ms) || 0 },
+			}));
+		} catch (err) {
+			setError(err);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const loadRuntimeLogs = async () => {
+		setSaving(true);
+		setError(null);
+		try {
+			const res = await api.action<{ lines: string[] }>('logs');
+			setRuntimeLogs(res.lines ?? []);
 		} catch (err) {
 			setError(err);
 		} finally {
@@ -404,6 +449,21 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 													</td>
 													<td class="px-4 py-2.5 text-right">
 														<div class="inline-flex items-center gap-1.5">
+															{latencies[n.id] && (
+																<span class="font-mono text-[11px] text-muted tabular-nums">
+																	{latencies[n.id]!.ok
+																		? tr('nodes.latency_ms', { ms: latencies[n.id]!.ms })
+																		: tr('nodes.timeout')}
+																</span>
+															)}
+															<button
+																type="button"
+																disabled={saving}
+																class={BTN_DEFAULT_CLS}
+																onClick={() => void handleTestNode(n.id)}
+															>
+																{tr('action.test_node')}
+															</button>
 															{active ? (
 																<span class="text-xs font-semibold text-text-accent">
 																	{tr('nodes.active')}
@@ -569,7 +629,19 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			)}
 
 			{tab === 'subscriptions' && (
-				<SectionCard title={tr('section.subscriptions')}>
+				<SectionCard
+					title={tr('section.subscriptions')}
+					actions={
+						<button
+							type="button"
+							disabled={saving || subs.length === 0}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleSyncSubs()}
+						>
+							{tr('action.sync_subs')}
+						</button>
+					}
+				>
 					<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
 						<FormField label={tr('field.sub_name')}>
 							<input
@@ -807,6 +879,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							>
 								{tr('action.diagnose')}
 							</button>
+							<button
+								type="button"
+								disabled={saving}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void loadRuntimeLogs()}
+							>
+								{tr('action.load_logs')}
+							</button>
 						</div>
 					}
 				>
@@ -857,6 +937,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						</p>
 					)}
 					{streamLogs.length > 0 && <pre class="sight-hp-log">{streamLogs.join('\n')}</pre>}
+					{runtimeLogs.length > 0 && <pre class="sight-hp-log mt-2">{runtimeLogs.join('\n')}</pre>}
 				</SectionCard>
 			)}
 		</div>

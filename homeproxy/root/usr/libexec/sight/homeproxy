@@ -344,7 +344,7 @@ emit_subs_json() {
 cmd="${1:-}"
 body="{}"
 case "$cmd" in
-	save-config|service|save-node|delete-node|select-node|save-subscription|delete-subscription)
+	save-config|service|save-node|delete-node|select-node|save-subscription|delete-subscription|test-node)
 		raw_body="$(cat 2>/dev/null || true)"
 		[ -n "$raw_body" ] && body="$raw_body"
 		;;
@@ -532,6 +532,137 @@ EOF
 		awk -F '\t' -v id="$sid" '$1 != id' "$SUBS_FILE" > "$tmp" || true
 		mv "$tmp" "$SUBS_FILE"
 		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$sid")"
+		;;
+
+	sync-subscriptions)
+		ensure_dirs
+		synced=0
+		imported=0
+		tmp_subs="${SUBS_FILE}.sync.$$"
+		: > "$tmp_subs"
+		while IFS="$(printf '\t')" read -r sid name url old_ts; do
+			[ -n "$sid" ] || continue
+			raw_file="$(mktemp)"
+			decoded_file="$(mktemp)"
+			new_ts="$old_ts"
+			if download_file "$url" "$raw_file"; then
+				if grep -q '://' "$raw_file" 2>/dev/null; then
+					cp "$raw_file" "$decoded_file"
+				else
+					tr -d '\r\n ' < "$raw_file" | base64 -d > "$decoded_file" 2>/dev/null || cp "$raw_file" "$decoded_file"
+				fi
+				# 先移除该订阅之前导入的旧节点，再写入最新解析结果
+				tmp_nodes="${NODES_FILE}.sync.$$"
+				awk -F '\t' -v pfx="sub-${sid}-" 'index($1, pfx) != 1' "$NODES_FILE" > "$tmp_nodes" || true
+				idx=0
+				while IFS= read -r link || [ -n "$link" ]; do
+					link="$(printf '%s' "$link" | tr -d '\r')"
+					[ -n "$link" ] || continue
+					otype=""
+					case "$link" in
+						vless://*) otype="vless"; rest="${link#vless://}" ;;
+						trojan://*) otype="trojan"; rest="${link#trojan://}" ;;
+						hysteria2://*) otype="hysteria2"; rest="${link#hysteria2://}" ;;
+						hy2://*) otype="hysteria2"; rest="${link#hy2://}" ;;
+						ss://*) otype="shadowsocks"; rest="${link#ss://}" ;;
+						*) continue ;;
+					esac
+					label=""
+					case "$rest" in
+						*#*) label="${rest##*#}"; rest="${rest%%#*}" ;;
+					esac
+					query=""
+					case "$rest" in
+						*\?*) query="${rest#*\?}"; rest="${rest%%\?*}" ;;
+					esac
+					secret=""
+					hostport="$rest"
+					case "$rest" in
+						*@*) secret="${rest%%@*}"; hostport="${rest#*@}" ;;
+					esac
+					hostport="${hostport%%/*}"
+					srv="${hostport%%:*}"
+					port="${hostport#*:}"
+					[ "$port" != "$hostport" ] || port="443"
+					case "$port" in
+						''|*[!0-9]*) port="443" ;;
+					esac
+					[ -n "$srv" ] || continue
+					method="2022-blake3-aes-128-gcm"
+					if [ "$otype" = "shadowsocks" ] && [ -n "$secret" ]; then
+						ss_dec="$(printf '%s' "$secret" | base64 -d 2>/dev/null || printf '%s' "$secret")"
+						case "$ss_dec" in
+							*:*) method="${ss_dec%%:*}"; secret="${ss_dec#*:}" ;;
+						esac
+					fi
+					sni="$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^sni=//p' | head -n 1)"
+					[ -n "$sni" ] || sni="$srv"
+					[ -n "$label" ] || label="${name}-${srv}:${port}"
+					idx=$((idx + 1))
+					printf 'sub-%s-%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+						"$sid" "$idx" "$(tsv_clean "$label")" "$otype" "$(tsv_clean "$srv")" "$port" \
+						"$(tsv_clean "$secret")" "$(tsv_clean "$method")" "$(tsv_clean "$sni")" >> "$tmp_nodes"
+					imported=$((imported + 1))
+				done < "$decoded_file"
+				mv "$tmp_nodes" "$NODES_FILE"
+				synced=$((synced + 1))
+				new_ts="$(date +%s 2>/dev/null || printf '0')"
+			fi
+			rm -f "$raw_file" "$decoded_file"
+			printf '%s\t%s\t%s\t%s\n' "$sid" "$name" "$url" "$new_ts" >> "$tmp_subs"
+		done < "$SUBS_FILE"
+		mv "$tmp_subs" "$SUBS_FILE"
+		printf '{"ok":true,"synced":%s,"imported":%s}\n' "$synced" "$imported"
+		;;
+
+	test-node)
+		ensure_dirs
+		nid="$(tsv_clean "$(json_str "$body" id)")"
+		node_line="$(awk -F '\t' -v id="$nid" '$1 == id { print; exit }' "$NODES_FILE" || true)"
+		if [ -z "$node_line" ]; then
+			printf '{"code":"not_found","message":"Node not found"}\n'
+			exit 1
+		fi
+		srv="$(printf '%s' "$node_line" | cut -f4)"
+		port="$(printf '%s' "$node_line" | cut -f5)"
+		if [ "$MOCK_MODE" = "1" ]; then
+			printf '{"id":"%s","reachable":true,"latency_ms":42}\n' "$(json_escape "$nid")"
+		else
+			t0="$(date +%s%3N 2>/dev/null || printf '0')"
+			ok="false"
+			if command -v nc >/dev/null 2>&1; then
+				nc -z -w 3 "$srv" "$port" >/dev/null 2>&1 && ok="true"
+			elif command -v curl >/dev/null 2>&1; then
+				curl --connect-timeout 3 -fsS "telnet://$srv:$port" </dev/null >/dev/null 2>&1 && ok="true"
+			fi
+			t1="$(date +%s%3N 2>/dev/null || printf '0')"
+			ms=0
+			if [ "$t1" -ge "$t0" ] 2>/dev/null; then
+				ms=$((t1 - t0))
+			fi
+			printf '{"id":"%s","reachable":%s,"latency_ms":%s}\n' "$(json_escape "$nid")" "$ok" "$ms"
+		fi
+		;;
+
+	logs)
+		printf '{"lines":['
+		first=1
+		tmp_log="$(mktemp)"
+		if [ -n "${SIGHT_HOMEPROXY_LOG_FILE:-}" ] && [ -f "${SIGHT_HOMEPROXY_LOG_FILE}" ]; then
+			tail -n 80 "$SIGHT_HOMEPROXY_LOG_FILE" > "$tmp_log"
+		elif command -v logread >/dev/null 2>&1; then
+			logread -e sing-box 2>/dev/null | tail -n 80 > "$tmp_log" || true
+		fi
+		while IFS= read -r line; do
+			if [ "$first" -eq 1 ]; then
+				first=0
+			else
+				printf ','
+			fi
+			printf '"%s"' "$(json_escape "$line")"
+		done < "$tmp_log"
+		rm -f "$tmp_log"
+		printf ']}\n'
 		;;
 
 	apply)

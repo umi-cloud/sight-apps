@@ -27,18 +27,20 @@ import {
 	stripAnsi,
 	type ContainerAction,
 	type ContainerStateFilter,
+	type DockerComposeFile,
 	type DockerComposeStack,
 	type DockerContainer,
 	type DockerContainerDetail,
 	type DockerImage,
 	type DockerNetwork,
+	type DockerSettings,
 	type DockerStatus,
 	type DockerTab,
 	type ExecShell,
 } from './logic';
 
 const api = createAppApi('docker');
-const DOCKER_TABS: readonly DockerTab[] = ['containers', 'images', 'networks', 'compose'];
+const DOCKER_TABS: readonly DockerTab[] = ['containers', 'images', 'networks', 'compose', 'settings'];
 
 export default function DockerAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
@@ -50,6 +52,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [images, setImages] = useState<DockerImage[]>([]);
 	const [networks, setNetworks] = useState<DockerNetwork[]>([]);
 	const [stacks, setStacks] = useState<DockerComposeStack[]>([]);
+	const [composeFiles, setComposeFiles] = useState<DockerComposeFile[]>([]);
+	const [composeName, setComposeName] = useState('');
+	const [composeYaml, setComposeYaml] = useState('');
+	const [mirrorsText, setMirrorsText] = useState('');
+	const [dataRoot, setDataRoot] = useState('');
 	const [search, setSearch] = useState('');
 	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
 	const [loading, setLoading] = useState(true);
@@ -98,16 +105,21 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			const st = await api.request<DockerStatus>('/status');
 			setStatus(st);
 			if (st.running) {
-				const [cRes, iRes, nRes, sRes] = await Promise.all([
+				const [cRes, iRes, nRes, sRes, fRes, setRes] = await Promise.all([
 					api.request<{ containers: DockerContainer[] }>('/containers'),
 					api.request<{ images: DockerImage[] }>('/images'),
 					api.request<{ networks: DockerNetwork[] }>('/networks'),
 					api.request<{ stacks: DockerComposeStack[] }>('/compose'),
+					api.request<{ files: DockerComposeFile[] }>('/compose/files'),
+					api.request<DockerSettings>('/settings'),
 				]);
 				setContainers(cRes.containers ?? []);
 				setImages(iRes.images ?? []);
 				setNetworks(nRes.networks ?? []);
 				setStacks(sRes.stacks ?? []);
+				setComposeFiles(fRes.files ?? []);
+				setMirrorsText((setRes.registry_mirrors ?? []).join('\n'));
+				setDataRoot(setRes.data_root ?? '');
 			} else {
 				setContainers([]);
 				setImages([]);
@@ -242,6 +254,51 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		setError(null);
 		try {
 			await api.request(`/compose/${encodeURIComponent(project)}/${action}`, { method: 'POST' });
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleSaveCompose = async (deployAfter: boolean) => {
+		const project = composeName.trim();
+		if (!project || !composeYaml.trim()) return;
+		setBusyId('compose:save');
+		setError(null);
+		setNotice(null);
+		try {
+			await api.request('/compose/files', {
+				method: 'POST',
+				body: { project, content: composeYaml },
+			});
+			if (deployAfter) {
+				await api.request(`/compose/${encodeURIComponent(project)}/deploy`, { method: 'POST' });
+			}
+			setNotice(tr('compose.saved'));
+			await loadAll();
+		} catch (err) {
+			setError(err);
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleSaveSettings = async () => {
+		setBusyId('settings');
+		setError(null);
+		setNotice(null);
+		try {
+			const registry_mirrors = mirrorsText
+				.split('\n')
+				.map(s => s.trim())
+				.filter(Boolean);
+			await api.request('/settings', {
+				method: 'PUT',
+				body: { registry_mirrors, data_root: dataRoot.trim() },
+			});
+			setNotice(tr('settings.saved'));
 			await loadAll();
 		} catch (err) {
 			setError(err);
@@ -468,6 +525,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								{ id: 'images', label: tr('tab.images') },
 								{ id: 'networks', label: tr('tab.networks') },
 								{ id: 'compose', label: tr('tab.compose') },
+								{ id: 'settings', label: tr('tab.settings') },
 							]}
 							active={tab}
 							onChange={next => setTab(next as DockerTab)}
@@ -728,69 +786,177 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					)}
 
 					{tab === 'compose' && (
-						<SectionCard title={tr('tab.compose')} flush>
-							{stacks.length === 0 ? (
-								<EmptyState message={tr('compose.empty')} />
-							) : (
-								<div class="overflow-x-auto">
-									<table class="w-full text-left text-xs">
-										<thead class="border-b border-border-subtle text-muted">
-											<tr>
-												<th class="px-4 py-2.5">{tr('compose.project')}</th>
-												<th class="px-4 py-2.5">{tr('containers.state')}</th>
-												<th class="px-4 py-2.5">{tr('compose.services')}</th>
-												<th class="px-4 py-2.5">{tr('compose.workdir')}</th>
-												<th class="px-4 py-2.5 text-right">{tr('containers.actions')}</th>
-											</tr>
-										</thead>
-										<tbody class="divide-y divide-border-subtle">
-											{stacks.map(st => {
-												const disabled = busyId === `compose:${st.project}`;
-												return (
-													<tr key={st.project}>
-														<td class="px-4 py-2.5 font-semibold text-heading">{st.project}</td>
-														<td class="px-4 py-2.5 tabular-nums text-text">
-															{tr('compose.running', { running: st.running, total: st.total })}
-														</td>
-														<td class="px-4 py-2.5 font-mono text-text">
-															{st.services.join(', ') || '-'}
-														</td>
-														<td class="px-4 py-2.5 font-mono text-muted">{st.working_dir ?? '-'}</td>
-														<td class="px-4 py-2.5 text-right">
-															<div class="inline-flex gap-1">
-																<button
-																	type="button"
-																	disabled={disabled}
-																	class={BTN_DEFAULT_CLS}
-																	onClick={() => void runComposeAction(st.project, 'start')}
-																>
-																	{tr('action.start')}
-																</button>
-																<button
-																	type="button"
-																	disabled={disabled}
-																	class={BTN_DEFAULT_CLS}
-																	onClick={() => void runComposeAction(st.project, 'stop')}
-																>
-																	{tr('action.stop')}
-																</button>
-																<button
-																	type="button"
-																	disabled={disabled}
-																	class={BTN_DEFAULT_CLS}
-																	onClick={() => void runComposeAction(st.project, 'restart')}
-																>
-																	{tr('action.restart')}
-																</button>
-															</div>
-														</td>
-													</tr>
-												);
-											})}
-										</tbody>
-									</table>
+						<div class="space-y-4">
+							<SectionCard title={tr('tab.compose')} flush>
+								{stacks.length === 0 ? (
+									<EmptyState message={tr('compose.empty')} />
+								) : (
+									<div class="overflow-x-auto">
+										<table class="w-full text-left text-xs">
+											<thead class="border-b border-border-subtle text-muted">
+												<tr>
+													<th class="px-4 py-2.5">{tr('compose.project')}</th>
+													<th class="px-4 py-2.5">{tr('containers.state')}</th>
+													<th class="px-4 py-2.5">{tr('compose.services')}</th>
+													<th class="px-4 py-2.5">{tr('compose.workdir')}</th>
+													<th class="px-4 py-2.5 text-right">{tr('containers.actions')}</th>
+												</tr>
+											</thead>
+											<tbody class="divide-y divide-border-subtle">
+												{stacks.map(st => {
+													const disabled = busyId === `compose:${st.project}`;
+													return (
+														<tr key={st.project}>
+															<td class="px-4 py-2.5 font-semibold text-heading">{st.project}</td>
+															<td class="px-4 py-2.5 tabular-nums text-text">
+																{tr('compose.running', { running: st.running, total: st.total })}
+															</td>
+															<td class="px-4 py-2.5 font-mono text-text">
+																{st.services.join(', ') || '-'}
+															</td>
+															<td class="px-4 py-2.5 font-mono text-muted">
+																{st.working_dir ?? '-'}
+															</td>
+															<td class="px-4 py-2.5 text-right">
+																<div class="inline-flex gap-1">
+																	<button
+																		type="button"
+																		disabled={disabled}
+																		class={BTN_DEFAULT_CLS}
+																		onClick={() => void runComposeAction(st.project, 'start')}
+																	>
+																		{tr('action.start')}
+																	</button>
+																	<button
+																		type="button"
+																		disabled={disabled}
+																		class={BTN_DEFAULT_CLS}
+																		onClick={() => void runComposeAction(st.project, 'stop')}
+																	>
+																		{tr('action.stop')}
+																	</button>
+																	<button
+																		type="button"
+																		disabled={disabled}
+																		class={BTN_DEFAULT_CLS}
+																		onClick={() => void runComposeAction(st.project, 'restart')}
+																	>
+																		{tr('action.restart')}
+																	</button>
+																</div>
+															</td>
+														</tr>
+													);
+												})}
+											</tbody>
+										</table>
+									</div>
+								)}
+							</SectionCard>
+
+							<SectionCard
+								title={tr('compose.editor_title')}
+								actions={
+									<div class="flex flex-wrap gap-2">
+										{composeFiles.map(f => (
+											<button
+												key={f.project}
+												type="button"
+												class={BTN_DEFAULT_CLS}
+												onClick={() => {
+													setComposeName(f.project);
+													setComposeYaml(f.content);
+												}}
+											>
+												{f.project}
+											</button>
+										))}
+									</div>
+								}
+							>
+								<div class="space-y-3">
+									<FormField label={tr('compose.name')}>
+										<input
+											type="text"
+											class={`${INPUT_CLS} max-w-xs`}
+											value={composeName}
+											onInput={e => setComposeName((e.target as HTMLInputElement).value)}
+										/>
+									</FormField>
+									<FormField label={tr('compose.content')}>
+										<textarea
+											rows={8}
+											class={TEXTAREA_CLS}
+											value={composeYaml}
+											onInput={e => setComposeYaml((e.target as HTMLTextAreaElement).value)}
+										/>
+									</FormField>
+									<div class="flex justify-end gap-2">
+										<button
+											type="button"
+											disabled={busyId === 'compose:save' || !composeName.trim() || !composeYaml.trim()}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void handleSaveCompose(false)}
+										>
+											{tr('action.save')}
+										</button>
+										<button
+											type="button"
+											disabled={busyId === 'compose:save' || !composeName.trim() || !composeYaml.trim()}
+											class={BTN_PRIMARY_CLS}
+											onClick={() => void handleSaveCompose(true)}
+										>
+											{tr('action.deploy')}
+										</button>
+									</div>
 								</div>
-							)}
+							</SectionCard>
+						</div>
+					)}
+
+					{tab === 'settings' && (
+						<SectionCard
+							title={tr('settings.title')}
+							actions={
+								<div class="flex gap-2">
+									<button
+										type="button"
+										class={BTN_DEFAULT_CLS}
+										onClick={() =>
+											setMirrorsText('https://docker.1ms.run\nhttps://docker.m.daocloud.io')
+										}
+									>
+										{tr('settings.preset_mirrors')}
+									</button>
+									<button
+										type="button"
+										disabled={busyId === 'settings'}
+										class={BTN_PRIMARY_CLS}
+										onClick={() => void handleSaveSettings()}
+									>
+										{tr('action.save')}
+									</button>
+								</div>
+							}
+						>
+							<div class="space-y-3">
+								<FormField label={tr('settings.mirrors')}>
+									<textarea
+										rows={4}
+										class={TEXTAREA_CLS}
+										value={mirrorsText}
+										onInput={e => setMirrorsText((e.target as HTMLTextAreaElement).value)}
+									/>
+								</FormField>
+								<FormField label={tr('settings.data_root')}>
+									<input
+										type="text"
+										class={`${INPUT_CLS} max-w-md`}
+										value={dataRoot}
+										onInput={e => setDataRoot((e.target as HTMLInputElement).value)}
+									/>
+								</FormField>
+							</div>
 						</SectionCard>
 					)}
 				</>

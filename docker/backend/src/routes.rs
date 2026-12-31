@@ -15,16 +15,28 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub struct DockerState {
     pub client: DockerClient,
+    pub daemon_json_path: PathBuf,
+    pub compose_dir: PathBuf,
 }
 
 impl DockerState {
     pub fn new(docker_socket: PathBuf) -> Self {
+        let daemon_json_path = std::env::var("SIGHT_DOCKER_DAEMON_JSON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/etc/docker/daemon.json"));
+        let compose_dir = std::env::var("SIGHT_DOCKER_COMPOSE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/etc/sight-docker"));
         Self {
             client: DockerClient::new(docker_socket),
+            daemon_json_path,
+            compose_dir,
         }
     }
 }
@@ -77,6 +89,20 @@ pub struct CreateContainerReq {
     pub env: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct SaveSettingsReq {
+    #[serde(default)]
+    pub registry_mirrors: Vec<String>,
+    #[serde(default)]
+    pub data_root: String,
+}
+
+#[derive(Deserialize)]
+pub struct SaveComposeFileReq {
+    pub project: String,
+    pub content: String,
+}
+
 pub fn build_router(state: Arc<DockerState>) -> Router {
     Router::new()
         .route("/status", get(get_status))
@@ -93,7 +119,13 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
         .route("/images/{id}", delete(remove_image))
         .route("/networks", get(list_networks))
         .route("/compose", get(list_compose))
+        .route(
+            "/compose/files",
+            get(list_compose_files).post(save_compose_file),
+        )
+        .route("/compose/{project}/deploy", post(deploy_compose_project))
         .route("/compose/{project}/{action}", post(compose_action))
+        .route("/settings", get(get_settings).put(save_settings))
         .route("/prune", post(prune_unused))
         .layer(middleware::from_fn(require_sight_context))
         .with_state(state)
@@ -520,6 +552,231 @@ async fn prune_unused(State(state): State<Arc<DockerState>>) -> Response {
             reclaimed.saturating_add(v.get("SpaceReclaimed").and_then(Value::as_u64).unwrap_or(0));
     }
     Json(json!({ "ok": true, "reclaimed_bytes": reclaimed })).into_response()
+}
+
+async fn get_settings(State(state): State<Arc<DockerState>>) -> Response {
+    let raw = std::fs::read_to_string(&state.daemon_json_path).unwrap_or_else(|_| "{}".into());
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    let mirrors: Vec<String> = parsed
+        .get("registry-mirrors")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let data_root = parsed
+        .get("data-root")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Json(json!({
+        "registry_mirrors": mirrors,
+        "data_root": data_root,
+    }))
+    .into_response()
+}
+
+async fn save_settings(
+    State(state): State<Arc<DockerState>>,
+    Json(req): Json<SaveSettingsReq>,
+) -> Response {
+    let mut mirrors = Vec::new();
+    for raw in req.registry_mirrors {
+        let url = raw.trim();
+        if url.is_empty() {
+            continue;
+        }
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(' ') {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Registry mirror URL must start with http:// or https://",
+            );
+        }
+        mirrors.push(url.to_string());
+    }
+    let data_root = req.data_root.trim();
+    if !data_root.is_empty() && (!data_root.starts_with('/') || data_root.contains("..")) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "data_root must be an absolute path without '..'",
+        );
+    }
+
+    let existing = std::fs::read_to_string(&state.daemon_json_path).unwrap_or_else(|_| "{}".into());
+    let mut doc: serde_json::Map<String, Value> = serde_json::from_str(&existing)
+        .ok()
+        .and_then(|v: Value| v.as_object().cloned())
+        .unwrap_or_default();
+
+    if mirrors.is_empty() {
+        doc.remove("registry-mirrors");
+    } else {
+        doc.insert("registry-mirrors".into(), json!(mirrors));
+    }
+    if data_root.is_empty() {
+        doc.remove("data-root");
+    } else {
+        doc.insert("data-root".into(), json!(data_root));
+    }
+
+    if let Some(parent) = state.daemon_json_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("Failed to create daemon.json directory: {e}"),
+            );
+        }
+    }
+    let serialized = match serde_json::to_string_pretty(&Value::Object(doc)) {
+        Ok(s) => format!("{s}\n"),
+        Err(e) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            );
+        }
+    };
+    if let Err(e) = std::fs::write(&state.daemon_json_path, serialized) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("Failed to write daemon.json: {e}"),
+        );
+    }
+
+    Json(json!({ "ok": true, "registry_mirrors": mirrors, "data_root": data_root })).into_response()
+}
+
+async fn list_compose_files(State(state): State<Arc<DockerState>>) -> Response {
+    let mut items = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&state.compose_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !is_valid_project_name(&name) {
+                continue;
+            }
+            let file_path = entry.path().join("compose.yaml");
+            if let Ok(content) = std::fs::read_to_string(&file_path) {
+                items.push(json!({
+                    "project": name,
+                    "path": file_path.to_string_lossy(),
+                    "content": content,
+                }));
+            }
+        }
+    }
+    Json(json!({ "files": items })).into_response()
+}
+
+async fn save_compose_file(
+    State(state): State<Arc<DockerState>>,
+    Json(req): Json<SaveComposeFileReq>,
+) -> Response {
+    let project = req.project.trim();
+    if !is_valid_project_name(project) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Compose project name",
+        );
+    }
+    if req.content.trim().is_empty() || req.content.len() > 256 * 1024 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Compose YAML content must be non-empty and under 256 KiB",
+        );
+    }
+    let dir = state.compose_dir.join(project);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("Failed to create compose directory: {e}"),
+        );
+    }
+    let file_path = dir.join("compose.yaml");
+    if let Err(e) = std::fs::write(&file_path, &req.content) {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("Failed to save compose.yaml: {e}"),
+        );
+    }
+    Json(json!({ "ok": true, "project": project, "path": file_path.to_string_lossy() }))
+        .into_response()
+}
+
+async fn deploy_compose_project(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(project): AxumPath<String>,
+) -> Response {
+    if !is_valid_project_name(&project) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid Compose project name",
+        );
+    }
+    let file_path = state.compose_dir.join(&project).join("compose.yaml");
+    if !file_path.is_file() {
+        return api_error(StatusCode::NOT_FOUND, "not_found", "Compose file not found");
+    }
+
+    let mut cmd = tokio::process::Command::new("/usr/bin/docker");
+    cmd.env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .args([
+            "compose",
+            "-p",
+            &project,
+            "-f",
+            &file_path.to_string_lossy(),
+            "up",
+            "-d",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = match tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                format!("Failed to execute docker compose: {e}"),
+            );
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "gateway_timeout",
+                "docker compose deploy timed out",
+            );
+        }
+    };
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success() {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "bad_gateway",
+            combined.trim().to_string(),
+        );
+    }
+    Json(json!({ "ok": true, "project": project, "output": combined.trim() })).into_response()
 }
 
 async fn ws_pull_image(
