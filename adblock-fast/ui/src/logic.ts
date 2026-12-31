@@ -36,28 +36,59 @@ export const PRESET_SOURCE_META: Record<PresetSource, { name: string; url: strin
 	},
 };
 
+export interface CustomSource {
+	name: string;
+	url: string;
+}
+
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-export function splitSources(raw: string): { presets: PresetSource[]; customList: string[] } {
+function parseCustomSource(item: string): CustomSource {
+	const sep = item.indexOf('|');
+	if (sep > 0) {
+		const candidateUrl = item.slice(sep + 1).trim();
+		if (isValidSourceUrl(candidateUrl)) {
+			return { name: item.slice(0, sep).trim(), url: candidateUrl };
+		}
+	}
+	return { name: '', url: item };
+}
+
+export function splitSources(raw: string): { presets: PresetSource[]; customList: CustomSource[] } {
 	const items = raw
 		.split(',')
 		.map(s => s.trim())
 		.filter(Boolean);
 	const presetSet = new Set<string>(PRESET_SOURCES);
 	const presets: PresetSource[] = [];
-	const customList: string[] = [];
+	const customList: CustomSource[] = [];
+	const seenUrls = new Set<string>();
 	for (const item of items) {
 		if (presetSet.has(item)) {
 			if (!presets.includes(item as PresetSource)) presets.push(item as PresetSource);
-		} else if (!customList.includes(item)) {
-			customList.push(item);
+		} else {
+			const parsed = parseCustomSource(item);
+			if (!seenUrls.has(parsed.url)) {
+				seenUrls.add(parsed.url);
+				customList.push(parsed);
+			}
 		}
 	}
 	return { presets, customList };
 }
 
-export function joinSources(presets: readonly PresetSource[], customList: readonly string[]): string {
-	const extras = customList.map(s => s.trim()).filter(Boolean);
+export function joinSources(
+	presets: readonly PresetSource[],
+	customList: readonly CustomSource[],
+): string {
+	const extras = customList
+		.map(({ name, url }) => {
+			const cleanUrl = url.trim();
+			if (!cleanUrl) return '';
+			const cleanName = name.replace(/[,|]/g, ' ').trim();
+			return cleanName ? `${cleanName}|${cleanUrl}` : cleanUrl;
+		})
+		.filter(Boolean);
 	return [...presets, ...extras].join(',');
 }
 

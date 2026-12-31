@@ -457,20 +457,33 @@ EOF
 		else
 			tmp_merged="$(mktemp)"
 			tmp_raw="$(mktemp)"
+			tmp_srcs="$(mktemp)"
 			fetched=0
-			for src_id in $(printf '%s' "$sources" | tr ',' ' '); do
-				url="$(resolve_source_url "$src_id")"
+			printf '%s\n' "$sources" | tr ',' '\n' > "$tmp_srcs"
+			while IFS= read -r src_entry || [ -n "$src_entry" ]; do
+				src_entry="$(printf '%s' "$src_entry" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+				[ -n "$src_entry" ] || continue
+				case "$src_entry" in
+					*\|http://*|*\|https://*)
+						src_label="${src_entry%%|*}"
+						url="${src_entry#*|}"
+						;;
+					*)
+						src_label="$src_entry"
+						url="$(resolve_source_url "$src_entry")"
+						;;
+				esac
 				[ -n "$url" ] || continue
-				printf '{"type":"log","level":"info","line":"Downloading source: %s"}\n' "$(json_escape "$src_id")"
+				printf '{"type":"log","level":"info","line":"Downloading source: %s"}\n' "$(json_escape "$src_label")"
 				if download_list "$url" "$tmp_raw" && [ -s "$tmp_raw" ]; then
 					extract_domains_from_file "$tmp_raw" >> "$tmp_merged"
 					fetched=$((fetched + 1))
-					printf '{"type":"progress","percent":60,"message":"Parsed source %s"}\n' "$(json_escape "$src_id")"
+					printf '{"type":"progress","percent":60,"message":"Parsed source %s"}\n' "$(json_escape "$src_label")"
 				else
-					printf '{"type":"log","level":"warn","line":"Skipped unreachable source: %s"}\n' "$(json_escape "$src_id")"
+					printf '{"type":"log","level":"warn","line":"Skipped unreachable source: %s"}\n' "$(json_escape "$src_label")"
 				fi
-			done
-			rm -f "$tmp_raw"
+			done < "$tmp_srcs"
+			rm -f "$tmp_raw" "$tmp_srcs"
 			if [ "$fetched" -eq 0 ] || [ ! -s "$tmp_merged" ]; then
 				rm -f "$tmp_merged"
 				printf '{"type":"error","code":"bad_gateway","message":"No blocklist sources could be downloaded"}\n'

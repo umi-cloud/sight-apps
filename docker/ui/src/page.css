@@ -1,23 +1,66 @@
+.sight-docker-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.125rem 0.625rem;
+	border-radius: 9999px;
+	font-size: 0.75rem;
+	font-weight: 500;
+	background: var(--surface-subtle, rgba(148, 163, 184, 0.14));
+	color: var(--text-muted, #64748b);
+}
+
+.sight-docker-row {
+	transition: background-color 120ms ease;
+}
+
+.sight-docker-row:hover {
+	background: var(--surface-hover, rgba(148, 163, 184, 0.06));
+}
+
+.sight-docker-log-wrap {
+	border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.24));
+	border-radius: 0.625rem;
+	overflow: hidden;
+	background: var(--surface-card, transparent);
+}
+
+.sight-docker-log-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.5rem 0.875rem;
+	border-bottom: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+}
+
 .sight-docker-terminal {
 	background: #0b1220;
 	color: #e2e8f0;
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 	font-size: 0.75rem;
-	line-height: 1.45;
+	line-height: 1.5;
 	border-radius: 0.5rem;
-	padding: 0.75rem;
+	padding: 0.75rem 0.875rem;
 	height: 20rem;
+	margin: 0;
 	overflow: auto;
 	white-space: pre-wrap;
 	word-break: break-all;
 }
 
+.sight-docker-terminal-compact {
+	height: auto;
+	max-height: 14rem;
+	border-radius: 0;
+}
+
 .sight-docker-badge {
 	display: inline-flex;
 	align-items: center;
+	gap: 0.3125rem;
 	padding: 0.125rem 0.5rem;
 	border-radius: 9999px;
-	font-size: 0.75rem;
+	font-size: 0.6875rem;
 	font-weight: 600;
 }
 
@@ -29,4 +72,19 @@
 .sight-docker-badge-muted {
 	background: var(--surface-subtle, rgba(148, 163, 184, 0.16));
 	color: var(--text-muted, #64748b);
+}
+
+.sight-docker-dot {
+	width: 0.375rem;
+	height: 0.375rem;
+	border-radius: 9999px;
+	flex-shrink: 0;
+}
+
+.sight-docker-dot-ok {
+	background: var(--status-success-text, #16a34a);
+}
+
+.sight-docker-dot-muted {
+	background: var(--text-muted, #64748b);
 }

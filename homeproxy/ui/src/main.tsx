@@ -2,18 +2,28 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	BTN_PRIMARY_SM_CLS,
 	Callout,
+	ConfirmModal,
+	Drawer,
 	EmptyState,
 	ErrorBanner,
 	FormField,
 	INPUT_CLS,
 	PageHeader,
+	SecretInput,
 	SectionCard,
+	SettingRow,
+	StatCard,
 	StatusHero,
 	Switch,
+	TEXTAREA_CLS,
 	Tabs,
+	ToggleGroup,
 	createAppApi,
+	formatNumber,
 	formatRateBps,
 	useQueryTab,
 	type AppMountProps,
@@ -54,6 +64,83 @@ const EMPTY_DRAFT: Omit<HomeProxyNode, 'id'> = {
 	sni: '',
 };
 
+function GlobeIcon() {
+	return (
+		<svg
+			width="18"
+			height="18"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="10" />
+			<path d="M2 12h20" />
+			<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+		</svg>
+	);
+}
+
+function LinkIcon() {
+	return (
+		<svg
+			width="16"
+			height="16"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+			<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+		</svg>
+	);
+}
+
+function ActivityIcon() {
+	return (
+		<svg
+			width="16"
+			height="16"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+		</svg>
+	);
+}
+
+function LayersIcon() {
+	return (
+		<svg
+			width="16"
+			height="16"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<polygon points="12 2 2 7 12 12 22 7 12 2" />
+			<polyline points="2 17 12 22 22 17" />
+			<polyline points="2 12 12 17 22 12" />
+		</svg>
+	);
+}
+
 export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
 		interpolate(dict, key, params);
@@ -68,11 +155,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [notice, setNotice] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
 
-	// 节点与订阅表单
+	// 节点抽屉、订阅表单与删除确认
+	const [showAddNode, setShowAddNode] = useState(false);
 	const [nodeDraft, setNodeDraft] = useState<Omit<HomeProxyNode, 'id'>>(EMPTY_DRAFT);
 	const [shareLink, setShareLink] = useState('');
 	const [subName, setSubName] = useState('');
 	const [subUrl, setSubUrl] = useState('');
+	const [confirmDelete, setConfirmDelete] = useState<
+		{ kind: 'node'; id: string; label: string } | { kind: 'sub'; id: string; label: string } | null
+	>(null);
 
 	// 规则更新流、测速与日志诊断
 	const [streamBusy, setStreamBusy] = useState(false);
@@ -153,6 +244,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		try {
 			await api.action('save_node', draft);
 			setNodeDraft(EMPTY_DRAFT);
+			setShowAddNode(false);
 			await loadAll();
 		} catch (err) {
 			setError(err);
@@ -185,11 +277,17 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 	};
 
-	const handleDeleteNode = async (id: string) => {
+	const executeDelete = async () => {
+		if (!confirmDelete) return;
 		setSaving(true);
 		setError(null);
 		try {
-			await api.action('delete_node', { id });
+			if (confirmDelete.kind === 'node') {
+				await api.action('delete_node', { id: confirmDelete.id });
+			} else {
+				await api.action('delete_subscription', { id: confirmDelete.id });
+			}
+			setConfirmDelete(null);
 			await loadAll();
 		} catch (err) {
 			setError(err);
@@ -205,19 +303,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			await api.action('save_subscription', { name: subName, url: subUrl });
 			setSubName('');
 			setSubUrl('');
-			await loadAll();
-		} catch (err) {
-			setError(err);
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	const handleDeleteSub = async (id: string) => {
-		setSaving(true);
-		setError(null);
-		try {
-			await api.action('delete_subscription', { id });
 			await loadAll();
 		} catch (err) {
 			setError(err);
@@ -323,6 +408,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			<PageHeader
 				title={tr('title')}
 				description={tr('subtitle')}
+				badge={
+					status && (
+						<span class="sight-hp-pill">
+							{tr('status.singbox_version', { version: status.singbox_version || '—' })}
+						</span>
+					)
+				}
 				actions={
 					<button
 						type="button"
@@ -339,44 +431,64 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			{notice && <Callout tone="success">{notice}</Callout>}
 
 			{status && (
-				<StatusHero
-					tone={status.running ? 'success' : 'neutral'}
-					icon={<span class="text-sm font-bold">{status.running ? 'ON' : 'OFF'}</span>}
-					title={status.running ? tr('status.running') : tr('status.stopped')}
-					badge={tr('status.singbox_version', { version: status.singbox_version || '-' })}
-					subtitle={`${status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')} · ${tr('status.rules_count', { count: status.rules_count })} · ${tr('clash.connections')}: ${status.clash_api.connections} · ${tr('clash.traffic')}: ${formatRateBps(status.clash_api.download_bps)} / ${formatRateBps(status.clash_api.upload_bps)}`}
-					actions={
-						<div class="flex flex-wrap gap-1.5">
-							{status.running ? (
+				<div class="space-y-3">
+					<StatusHero
+						tone={status.running ? 'success' : 'neutral'}
+						icon={<GlobeIcon />}
+						title={status.running ? tr('status.running') : tr('status.stopped')}
+						badge={status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')}
+						subtitle={tr('status.rules_count', { count: status.rules_count })}
+						actions={
+							<div class="flex flex-wrap gap-1.5">
+								{status.running ? (
+									<button
+										type="button"
+										disabled={saving}
+										class={BTN_DEFAULT_CLS}
+										onClick={() => void runService('stop')}
+									>
+										{tr('action.stop')}
+									</button>
+								) : (
+									<button
+										type="button"
+										disabled={saving}
+										class={BTN_PRIMARY_CLS}
+										onClick={() => void runService('start')}
+									>
+										{tr('action.start')}
+									</button>
+								)}
 								<button
 									type="button"
 									disabled={saving}
 									class={BTN_DEFAULT_CLS}
-									onClick={() => void runService('stop')}
+									onClick={() => void runService('restart')}
 								>
-									{tr('action.stop')}
+									{tr('action.restart')}
 								</button>
-							) : (
-								<button
-									type="button"
-									disabled={saving}
-									class={BTN_PRIMARY_CLS}
-									onClick={() => void runService('start')}
-								>
-									{tr('action.start')}
-								</button>
-							)}
-							<button
-								type="button"
-								disabled={saving}
-								class={BTN_DEFAULT_CLS}
-								onClick={() => void runService('restart')}
-							>
-								{tr('action.restart')}
-							</button>
-						</div>
-					}
-				/>
+							</div>
+						}
+					/>
+
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<StatCard
+							label={tr('clash.connections')}
+							value={formatNumber(status.clash_api.connections)}
+							icon={<LinkIcon />}
+						/>
+						<StatCard
+							label={tr('clash.traffic')}
+							value={`${formatRateBps(status.clash_api.download_bps)} / ${formatRateBps(status.clash_api.upload_bps)}`}
+							icon={<ActivityIcon />}
+						/>
+						<StatCard
+							label={tr('section.nodes')}
+							value={formatNumber(nodes.length)}
+							icon={<LayersIcon />}
+						/>
+					</div>
+				</div>
 			)}
 
 			<Tabs
@@ -392,167 +504,570 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			/>
 
 			{tab === 'nodes' && (
-				<div class="space-y-4">
-					<SectionCard title={tr('section.nodes')} flush>
-						{nodes.length === 0 ? (
-							<EmptyState message={tr('nodes.empty')} />
-						) : (
-							<div class="overflow-x-auto">
-								<table class="w-full text-left text-xs">
-									<thead class="border-b border-border-subtle text-muted">
-										<tr>
-											<th class="px-4 py-2.5">{tr('field.node_label')}</th>
-											<th class="px-4 py-2.5">{tr('field.outbound_type')}</th>
-											<th class="px-4 py-2.5">{tr('field.server')}</th>
-											<th class="px-4 py-2.5 text-right">{tr('section.status')}</th>
-										</tr>
-									</thead>
-									<tbody class="divide-y divide-border-subtle">
-										{nodes.map(n => {
-											const active = cfg?.active_node === n.id;
-											return (
-												<tr key={n.id}>
-													<td class="px-4 py-2.5 font-medium text-heading">{n.label}</td>
-													<td class="px-4 py-2.5 font-mono text-muted">{n.type}</td>
-													<td class="px-4 py-2.5 font-mono text-text">
-														{n.server}:{n.server_port}
-													</td>
-													<td class="px-4 py-2.5 text-right">
-														<div class="inline-flex items-center gap-1.5">
-															{latencies[n.id] && (
-																<span class="font-mono text-[11px] text-muted tabular-nums">
-																	{latencies[n.id]!.ok
-																		? tr('nodes.latency_ms', { ms: latencies[n.id]!.ms })
-																		: tr('nodes.timeout')}
-																</span>
-															)}
+				<SectionCard
+					title={tr('section.nodes')}
+					actions={
+						<button
+							type="button"
+							class={BTN_PRIMARY_CLS}
+							onClick={() => setShowAddNode(true)}
+						>
+							{tr('action.add_node')}
+						</button>
+					}
+					flush
+				>
+					{nodes.length === 0 ? (
+						<EmptyState message={tr('nodes.empty')} />
+					) : (
+						<div class="overflow-x-auto">
+							<table class="w-full text-left text-xs">
+								<thead class="border-b border-border-subtle text-muted">
+									<tr>
+										<th class="px-4 py-2.5 font-medium">{tr('field.node_label')}</th>
+										<th class="px-4 py-2.5 font-medium">{tr('field.outbound_type')}</th>
+										<th class="px-4 py-2.5 font-medium">{tr('field.server')}</th>
+										<th class="px-4 py-2.5 text-right font-medium">{tr('nodes.actions')}</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border-subtle">
+									{nodes.map(n => {
+										const active = cfg?.active_node === n.id;
+										const lat = latencies[n.id];
+										const latTone = !lat
+											? ''
+											: !lat.ok || lat.ms >= 400
+												? 'sight-hp-badge-danger'
+												: lat.ms >= 150
+													? 'sight-hp-badge-warn'
+													: 'sight-hp-badge-ok';
+										return (
+											<tr key={n.id} class="sight-hp-row">
+												<td class="px-4 py-2.5 font-medium text-heading">
+													<div class="flex items-center gap-2">
+														<span class="truncate" title={n.label}>
+															{n.label}
+														</span>
+														{active && (
+															<span class="sight-hp-badge sight-hp-badge-ok">
+																<span class="sight-hp-dot sight-hp-dot-ok" />
+																{tr('nodes.active')}
+															</span>
+														)}
+													</div>
+												</td>
+												<td class="px-4 py-2.5">
+													<span class="sight-hp-proto">{n.type}</span>
+												</td>
+												<td class="px-4 py-2.5 font-mono text-text tabular-nums">
+													{n.server}:{n.server_port}
+												</td>
+												<td class="px-4 py-2.5 text-right">
+													<div class="inline-flex items-center gap-1.5">
+														{lat && (
+															<span class={`sight-hp-badge tabular-nums ${latTone}`}>
+																{lat.ok
+																	? tr('nodes.latency_ms', { ms: lat.ms })
+																	: tr('nodes.timeout')}
+															</span>
+														)}
+														<button
+															type="button"
+															disabled={saving}
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => void handleTestNode(n.id)}
+														>
+															{tr('action.test_node')}
+														</button>
+														{!active && (
 															<button
 																type="button"
 																disabled={saving}
-																class={BTN_DEFAULT_CLS}
-																onClick={() => void handleTestNode(n.id)}
+																class={BTN_PRIMARY_SM_CLS}
+																onClick={() => void handleSelectNode(n.id)}
 															>
-																{tr('action.test_node')}
+																{tr('action.select')}
 															</button>
-															{active ? (
-																<span class="text-xs font-semibold text-text-accent">
-																	{tr('nodes.active')}
-																</span>
-															) : (
-																<button
-																	type="button"
-																	disabled={saving}
-																	class={BTN_PRIMARY_CLS}
-																	onClick={() => void handleSelectNode(n.id)}
-																>
-																	{tr('action.select')}
-																</button>
-															)}
-															<button
-																type="button"
-																disabled={saving}
-																class={BTN_DANGER_GHOST_CLS}
-																onClick={() => void handleDeleteNode(n.id)}
-															>
-																{tr('action.delete')}
-															</button>
-														</div>
-													</td>
-												</tr>
-											);
-										})}
-									</tbody>
-								</table>
-							</div>
-						)}
-					</SectionCard>
+														)}
+														<button
+															type="button"
+															disabled={saving}
+															class={BTN_DANGER_GHOST_CLS}
+															onClick={() =>
+																setConfirmDelete({ kind: 'node', id: n.id, label: n.label })
+															}
+														>
+															{tr('action.delete')}
+														</button>
+													</div>
+												</td>
+											</tr>
+										);
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</SectionCard>
+			)}
 
-					<SectionCard title={tr('action.add_node')}>
-						<div class="mb-4 flex flex-wrap items-end gap-2">
-							<div class="min-w-64 flex-1">
-								<FormField label={tr('field.share_link')}>
+			{tab === 'subscriptions' && (
+				<SectionCard
+					title={tr('section.subscriptions')}
+					actions={
+						<button
+							type="button"
+							disabled={saving || subs.length === 0}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleSyncSubs()}
+						>
+							{tr('action.sync_subs')}
+						</button>
+					}
+				>
+					<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<FormField label={tr('field.sub_name')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={subName}
+								onInput={e => setSubName((e.target as HTMLInputElement).value)}
+							/>
+						</FormField>
+						<div class="flex items-end gap-2 sm:col-span-2">
+							<div class="flex-1">
+								<FormField label={tr('field.sub_url')}>
 									<input
-										type="text"
+										type="url"
 										class={INPUT_CLS}
-										value={shareLink}
-										onInput={e => setShareLink((e.target as HTMLInputElement).value)}
+										value={subUrl}
+										onInput={e => setSubUrl((e.target as HTMLInputElement).value)}
 									/>
 								</FormField>
 							</div>
 							<button
 								type="button"
-								disabled={saving || shareLink.trim() === ''}
+								disabled={saving || subUrl.trim() === ''}
 								class={BTN_DEFAULT_CLS}
-								onClick={() => void handleImportLink()}
+								onClick={() => void handleAddSub()}
 							>
-								{tr('action.import')}
+								{tr('action.add_sub')}
 							</button>
 						</div>
-
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-							<FormField label={tr('field.node_label')}>
-								<input
-									type="text"
-									class={INPUT_CLS}
-									value={nodeDraft.label}
-									onInput={e =>
-										setNodeDraft({ ...nodeDraft, label: (e.target as HTMLInputElement).value })
-									}
-								/>
-							</FormField>
-							<FormField label={tr('field.outbound_type')}>
-								<select
-									class={INPUT_CLS}
-									value={nodeDraft.type}
-									onChange={e =>
-										setNodeDraft({
-											...nodeDraft,
-											type: (e.target as HTMLSelectElement).value as OutboundType,
-										})
-									}
+					</div>
+					{subs.length === 0 ? (
+						<EmptyState message={tr('subs.empty')} />
+					) : (
+						<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle text-xs">
+							{subs.map(s => (
+								<div
+									key={s.id}
+									class="sight-hp-row flex items-center justify-between gap-3 px-4 py-3"
 								>
-									<option value="vless">VLESS</option>
-									<option value="vmess">VMess</option>
-									<option value="trojan">Trojan</option>
-									<option value="shadowsocks">Shadowsocks</option>
-									<option value="hysteria2">Hysteria2</option>
-								</select>
-							</FormField>
-							<FormField label={tr('field.server')}>
+									<div class="min-w-0">
+										<div class="font-semibold text-heading">{s.name}</div>
+										<div class="mt-0.5 truncate font-mono text-[11px] text-muted" title={s.url}>
+											{s.url}
+										</div>
+									</div>
+									<button
+										type="button"
+										disabled={saving}
+										class={BTN_DANGER_GHOST_CLS}
+										onClick={() => setConfirmDelete({ kind: 'sub', id: s.id, label: s.name })}
+									>
+										{tr('action.delete')}
+									</button>
+								</div>
+							))}
+						</div>
+					)}
+				</SectionCard>
+			)}
+
+			{tab === 'routing' && cfg && (
+				<SectionCard
+					title={tr('section.routing')}
+					actions={
+						<button
+							type="button"
+							disabled={saving}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void saveAndApply()}
+						>
+							{tr('action.apply')}
+						</button>
+					}
+				>
+					<div class="space-y-4">
+						<div class="divide-y divide-border-subtle">
+							<SettingRow label={tr('field.enabled')}>
+								<Switch
+									checked={cfg.enabled}
+									onChange={checked => setCfg({ ...cfg, enabled: checked })}
+									ariaLabel={tr('field.enabled')}
+								/>
+							</SettingRow>
+
+							<SettingRow label={tr('field.routing_mode')}>
+								<ToggleGroup<RoutingMode>
+									value={cfg.routing_mode}
+									onChange={routing_mode => setCfg({ ...cfg, routing_mode })}
+									items={[
+										{ id: 'gfwlist', label: tr('mode.gfwlist') },
+										{ id: 'bypass_cn', label: tr('mode.bypass_cn') },
+										{ id: 'global', label: tr('mode.global') },
+										{ id: 'direct', label: tr('mode.direct') },
+									]}
+								/>
+							</SettingRow>
+
+							<SettingRow label={tr('field.adblock_ruleset')}>
+								<Switch
+									checked={cfg.adblock_ruleset}
+									onChange={checked => setCfg({ ...cfg, adblock_ruleset: checked })}
+									ariaLabel={tr('field.adblock_ruleset')}
+								/>
+							</SettingRow>
+						</div>
+
+						<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
+							<FormField label={tr('field.dns_domestic')}>
 								<input
 									type="text"
 									class={INPUT_CLS}
-									value={nodeDraft.server}
+									value={cfg.dns_domestic}
 									onInput={e =>
-										setNodeDraft({ ...nodeDraft, server: (e.target as HTMLInputElement).value })
+										setCfg({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
 									}
 								/>
 							</FormField>
-							<FormField label={tr('field.server_port')}>
+
+							<FormField label={tr('field.dns_remote')}>
 								<input
-									type="number"
+									type="text"
 									class={INPUT_CLS}
-									value={nodeDraft.server_port}
+									value={cfg.dns_remote}
 									onInput={e =>
-										setNodeDraft({
-											...nodeDraft,
-											server_port: Number((e.target as HTMLInputElement).value) || 443,
-										})
+										setCfg({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
 									}
 								/>
 							</FormField>
+
+							<FormField label={tr('field.direct_domains')}>
+								<textarea
+									rows={3}
+									class={TEXTAREA_CLS}
+									value={cfg.direct_domains}
+									onInput={e =>
+										setCfg({ ...cfg, direct_domains: (e.target as HTMLTextAreaElement).value })
+									}
+								/>
+							</FormField>
+
+							<FormField label={tr('field.proxy_domains')}>
+								<textarea
+									rows={3}
+									class={TEXTAREA_CLS}
+									value={cfg.proxy_domains}
+									onInput={e =>
+										setCfg({ ...cfg, proxy_domains: (e.target as HTMLTextAreaElement).value })
+									}
+								/>
+							</FormField>
+						</div>
+					</div>
+				</SectionCard>
+			)}
+
+			{tab === 'devices' && cfg && (
+				<SectionCard
+					title={tr('section.devices')}
+					actions={
+						<button
+							type="button"
+							disabled={saving}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void saveAndApply()}
+						>
+							{tr('action.apply')}
+						</button>
+					}
+				>
+					<div class="space-y-4">
+						<SettingRow label={tr('device.mode')} description={tr('device.mode_desc')}>
+							<ToggleGroup<DeviceMode>
+								value={cfg.device_mode}
+								onChange={device_mode => setCfg({ ...cfg, device_mode })}
+								items={[
+									{ id: 'all', label: tr('device.all') },
+									{ id: 'whitelist', label: tr('device.whitelist') },
+									{ id: 'blacklist', label: tr('device.blacklist') },
+								]}
+							/>
+						</SettingRow>
+
+						{cfg.device_mode !== 'all' && (
+							<div class="border-t border-border-subtle pt-4">
+								<FormField label={tr('device.ips')}>
+									<textarea
+										rows={3}
+										class={TEXTAREA_CLS}
+										value={cfg.device_ips}
+										onInput={e =>
+											setCfg({ ...cfg, device_ips: (e.target as HTMLTextAreaElement).value })
+										}
+									/>
+								</FormField>
+							</div>
+						)}
+					</div>
+				</SectionCard>
+			)}
+
+			{tab === 'maintenance' && cfg && (
+				<SectionCard
+					title={tr('section.maintenance')}
+					actions={
+						<div class="flex flex-wrap gap-2">
+							<button
+								type="button"
+								disabled={streamBusy}
+								class={BTN_DEFAULT_CLS}
+								onClick={startUpdateRules}
+							>
+								{tr('action.update_rules')}
+							</button>
+							<button
+								type="button"
+								disabled={saving}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void runDiagnose()}
+							>
+								{tr('action.diagnose')}
+							</button>
+							<button
+								type="button"
+								disabled={saving}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void loadRuntimeLogs()}
+							>
+								{tr('action.load_logs')}
+							</button>
+							<button
+								type="button"
+								disabled={saving}
+								class={BTN_PRIMARY_CLS}
+								onClick={() => void saveAndApply()}
+							>
+								{tr('action.apply')}
+							</button>
+						</div>
+					}
+				>
+					<div class="space-y-4">
+						<div class="divide-y divide-border-subtle">
+							<SettingRow label={tr('field.proxy_mode')}>
+								<ToggleGroup<ProxyMode>
+									value={cfg.proxy_mode}
+									onChange={proxy_mode => setCfg({ ...cfg, proxy_mode })}
+									items={[
+										{ id: 'redirect_tproxy', label: tr('proxy.redirect_tproxy') },
+										{ id: 'tun', label: tr('proxy.tun') },
+									]}
+								/>
+							</SettingRow>
+
+							<SettingRow label={tr('field.clash_api')}>
+								<input
+									type="text"
+									class={`${INPUT_CLS} max-w-xs font-mono`}
+									value={cfg.clash_api_addr}
+									onInput={e =>
+										setCfg({ ...cfg, clash_api_addr: (e.target as HTMLInputElement).value })
+									}
+								/>
+							</SettingRow>
+						</div>
+
+						{diagChecks.length > 0 && (
+							<div class="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
+								{diagChecks.map(item => (
+									<div
+										key={item.name}
+										class={`sight-hp-diag ${item.ok ? 'sight-hp-diag-ok' : 'sight-hp-diag-fail'}`}
+									>
+										<div class="truncate font-mono text-[11px] text-muted">{item.name}</div>
+										<div class="mt-1 flex items-center gap-1.5 font-semibold text-heading">
+											<span
+												class={`sight-hp-dot ${item.ok ? 'sight-hp-dot-ok' : 'sight-hp-dot-fail'}`}
+											/>
+											{item.ok ? tr('diag.ok') : tr('diag.fail')}
+										</div>
+									</div>
+								))}
+							</div>
+						)}
+
+						{(streamBusy || streamLogs.length > 0) && (
+							<div class="sight-hp-log-wrap">
+								<div class="sight-hp-log-bar">
+									<span class="text-xs font-medium text-heading">
+										{streamBusy
+											? tr('stream.running', { percent: streamPercent })
+											: tr('stream.done')}
+									</span>
+									{!streamBusy && (
+										<button
+											type="button"
+											class={BTN_DEFAULT_SM_CLS}
+											onClick={() => setStreamLogs([])}
+										>
+											{tr('action.clear')}
+										</button>
+									)}
+								</div>
+								{streamBusy && (
+									<div class="sight-hp-progress">
+										<div
+											class="sight-hp-progress-bar"
+											style={{ width: `${Math.min(100, Math.max(4, streamPercent))}%` }}
+										/>
+									</div>
+								)}
+								{streamLogs.length > 0 && <pre class="sight-hp-log">{streamLogs.join('\n')}</pre>}
+							</div>
+						)}
+
+						{runtimeLogs.length > 0 && (
+							<div class="sight-hp-log-wrap">
+								<div class="sight-hp-log-bar">
+									<span class="text-xs font-medium text-heading">{tr('action.load_logs')}</span>
+									<button
+										type="button"
+										class={BTN_DEFAULT_SM_CLS}
+										onClick={() => setRuntimeLogs([])}
+									>
+										{tr('action.clear')}
+									</button>
+								</div>
+								<pre class="sight-hp-log">{runtimeLogs.join('\n')}</pre>
+							</div>
+						)}
+					</div>
+				</SectionCard>
+			)}
+
+			<Drawer
+				open={showAddNode}
+				title={tr('action.add_node')}
+				onClose={() => setShowAddNode(false)}
+				footer={
+					<div class="flex justify-end gap-2">
+						<button
+							type="button"
+							class={BTN_DEFAULT_CLS}
+							onClick={() => setShowAddNode(false)}
+						>
+							{tr('common.close')}
+						</button>
+						<button
+							type="button"
+							disabled={saving || nodeDraft.server.trim() === ''}
+							class={BTN_PRIMARY_CLS}
+							onClick={() => void handleAddNode(nodeDraft)}
+						>
+							{tr('action.add_node')}
+						</button>
+					</div>
+				}
+			>
+				<div class="space-y-4">
+					<div class="flex items-end gap-2">
+						<div class="flex-1">
+							<FormField label={tr('field.share_link')}>
+								<input
+									type="text"
+									class={INPUT_CLS}
+									value={shareLink}
+									onInput={e => setShareLink((e.target as HTMLInputElement).value)}
+								/>
+							</FormField>
+						</div>
+						<button
+							type="button"
+							disabled={saving || shareLink.trim() === ''}
+							class={BTN_DEFAULT_CLS}
+							onClick={() => void handleImportLink()}
+						>
+							{tr('action.import')}
+						</button>
+					</div>
+
+					<div class="grid grid-cols-1 gap-3 border-t border-border-subtle pt-4 sm:grid-cols-2">
+						<FormField label={tr('field.node_label')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={nodeDraft.label}
+								onInput={e =>
+									setNodeDraft({ ...nodeDraft, label: (e.target as HTMLInputElement).value })
+								}
+							/>
+						</FormField>
+						<FormField label={tr('field.outbound_type')}>
+							<select
+								class={INPUT_CLS}
+								value={nodeDraft.type}
+								onChange={e =>
+									setNodeDraft({
+										...nodeDraft,
+										type: (e.target as HTMLSelectElement).value as OutboundType,
+									})
+								}
+							>
+								<option value="vless">VLESS</option>
+								<option value="vmess">VMess</option>
+								<option value="trojan">Trojan</option>
+								<option value="shadowsocks">Shadowsocks</option>
+								<option value="hysteria2">Hysteria2</option>
+							</select>
+						</FormField>
+						<FormField label={tr('field.server')}>
+							<input
+								type="text"
+								class={INPUT_CLS}
+								value={nodeDraft.server}
+								onInput={e =>
+									setNodeDraft({ ...nodeDraft, server: (e.target as HTMLInputElement).value })
+								}
+							/>
+						</FormField>
+						<FormField label={tr('field.server_port')}>
+							<input
+								type="number"
+								class={`${INPUT_CLS} tabular-nums`}
+								value={nodeDraft.server_port}
+								onInput={e =>
+									setNodeDraft({
+										...nodeDraft,
+										server_port: Number((e.target as HTMLInputElement).value) || 443,
+									})
+								}
+							/>
+						</FormField>
+						<div class="sm:col-span-2">
 							<FormField
 								label={usesPasswordAuth(nodeDraft.type) ? tr('field.password') : tr('field.uuid')}
 							>
-								<input
-									type="password"
-									class={INPUT_CLS}
+								<SecretInput
 									value={nodeDraft.secret}
-									onInput={e =>
-										setNodeDraft({ ...nodeDraft, secret: (e.target as HTMLInputElement).value })
-									}
+									mono
+									onInput={secret => setNodeDraft({ ...nodeDraft, secret })}
 								/>
 							</FormField>
+						</div>
+						<div class="sm:col-span-2">
 							{nodeDraft.type === 'shadowsocks' ? (
 								<FormField label={tr('field.ss_method')}>
 									<select
@@ -584,323 +1099,25 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								</FormField>
 							)}
 						</div>
-						<div class="mt-3 flex justify-end">
-							<button
-								type="button"
-								disabled={saving || nodeDraft.server.trim() === ''}
-								class={BTN_PRIMARY_CLS}
-								onClick={() => void handleAddNode(nodeDraft)}
-							>
-								{tr('action.add_node')}
-							</button>
-						</div>
-					</SectionCard>
+					</div>
 				</div>
-			)}
+			</Drawer>
 
-			{tab === 'subscriptions' && (
-				<SectionCard
-					title={tr('section.subscriptions')}
-					actions={
-						<button
-							type="button"
-							disabled={saving || subs.length === 0}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => void handleSyncSubs()}
-						>
-							{tr('action.sync_subs')}
-						</button>
-					}
-				>
-					<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<FormField label={tr('field.sub_name')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={subName}
-								onInput={e => setSubName((e.target as HTMLInputElement).value)}
-							/>
-						</FormField>
-						<div class="sm:col-span-2 flex items-end gap-2">
-							<div class="flex-1">
-								<FormField label={tr('field.sub_url')}>
-									<input
-										type="url"
-										class={INPUT_CLS}
-										value={subUrl}
-										onInput={e => setSubUrl((e.target as HTMLInputElement).value)}
-									/>
-								</FormField>
-							</div>
-							<button
-								type="button"
-								disabled={saving || subUrl.trim() === ''}
-								class={BTN_PRIMARY_CLS}
-								onClick={() => void handleAddSub()}
-							>
-								{tr('action.add_sub')}
-							</button>
-						</div>
-					</div>
-					{subs.length === 0 ? (
-						<EmptyState message={tr('subs.empty')} />
-					) : (
-						<div class="divide-y divide-border-subtle text-xs">
-							{subs.map(s => (
-								<div key={s.id} class="flex items-center justify-between gap-2 py-2.5">
-									<div class="min-w-0">
-										<div class="font-medium text-heading">{s.name}</div>
-										<div class="truncate font-mono text-muted">{s.url}</div>
-									</div>
-									<button
-										type="button"
-										disabled={saving}
-										class={BTN_DANGER_GHOST_CLS}
-										onClick={() => void handleDeleteSub(s.id)}
-									>
-										{tr('action.delete')}
-									</button>
-								</div>
-							))}
-						</div>
-					)}
-				</SectionCard>
-			)}
-
-			{tab === 'routing' && cfg && (
-				<SectionCard
-					title={tr('section.routing')}
-					actions={
-						<button
-							type="button"
-							disabled={saving}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => void saveAndApply()}
-						>
-							{tr('action.apply')}
-						</button>
-					}
-				>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div class="sm:col-span-2">
-							<Switch
-								checked={cfg.enabled}
-								onChange={checked => setCfg({ ...cfg, enabled: checked })}
-								label={tr('field.enabled')}
-							/>
-						</div>
-
-						<FormField label={tr('field.routing_mode')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.routing_mode}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										routing_mode: (e.target as HTMLSelectElement).value as RoutingMode,
-									})
-								}
-							>
-								<option value="gfwlist">{tr('mode.gfwlist')}</option>
-								<option value="bypass_cn">{tr('mode.bypass_cn')}</option>
-								<option value="global">{tr('mode.global')}</option>
-								<option value="direct">{tr('mode.direct')}</option>
-							</select>
-						</FormField>
-
-						<FormField label={tr('field.dns_domestic')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.dns_domestic}
-								onInput={e =>
-									setCfg({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
-
-						<FormField label={tr('field.dns_remote')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.dns_remote}
-								onInput={e =>
-									setCfg({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
-
-						<FormField label={tr('field.direct_domains')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.direct_domains}
-								onInput={e =>
-									setCfg({ ...cfg, direct_domains: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
-
-						<FormField label={tr('field.proxy_domains')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.proxy_domains}
-								onInput={e =>
-									setCfg({ ...cfg, proxy_domains: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
-
-						<div class="sm:col-span-2">
-							<Switch
-								checked={cfg.adblock_ruleset}
-								onChange={checked => setCfg({ ...cfg, adblock_ruleset: checked })}
-								label={tr('field.adblock_ruleset')}
-							/>
-						</div>
-					</div>
-				</SectionCard>
-			)}
-
-			{tab === 'devices' && cfg && (
-				<SectionCard
-					title={tr('section.devices')}
-					actions={
-						<button
-							type="button"
-							disabled={saving}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => void saveAndApply()}
-						>
-							{tr('action.apply')}
-						</button>
-					}
-				>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<FormField label={tr('device.mode')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.device_mode}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										device_mode: (e.target as HTMLSelectElement).value as DeviceMode,
-									})
-								}
-							>
-								<option value="all">{tr('device.all')}</option>
-								<option value="whitelist">{tr('device.whitelist')}</option>
-								<option value="blacklist">{tr('device.blacklist')}</option>
-							</select>
-						</FormField>
-
-						{cfg.device_mode !== 'all' && (
-							<FormField label={tr('device.ips')}>
-								<input
-									type="text"
-									class={INPUT_CLS}
-									value={cfg.device_ips}
-									onInput={e =>
-										setCfg({ ...cfg, device_ips: (e.target as HTMLInputElement).value })
-									}
-								/>
-							</FormField>
-						)}
-					</div>
-				</SectionCard>
-			)}
-
-			{tab === 'maintenance' && cfg && (
-				<SectionCard
-					title={tr('section.maintenance')}
-					actions={
-						<div class="flex flex-wrap gap-2">
-							<button
-								type="button"
-								disabled={saving}
-								class={BTN_PRIMARY_CLS}
-								onClick={() => void saveAndApply()}
-							>
-								{tr('action.apply')}
-							</button>
-							<button
-								type="button"
-								disabled={streamBusy}
-								class={BTN_DEFAULT_CLS}
-								onClick={startUpdateRules}
-							>
-								{tr('action.update_rules')}
-							</button>
-							<button
-								type="button"
-								disabled={saving}
-								class={BTN_DEFAULT_CLS}
-								onClick={() => void runDiagnose()}
-							>
-								{tr('action.diagnose')}
-							</button>
-							<button
-								type="button"
-								disabled={saving}
-								class={BTN_DEFAULT_CLS}
-								onClick={() => void loadRuntimeLogs()}
-							>
-								{tr('action.load_logs')}
-							</button>
-						</div>
-					}
-				>
-					<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<FormField label={tr('field.proxy_mode')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.proxy_mode}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										proxy_mode: (e.target as HTMLSelectElement).value as ProxyMode,
-									})
-								}
-							>
-								<option value="redirect_tproxy">{tr('proxy.redirect_tproxy')}</option>
-								<option value="tun">{tr('proxy.tun')}</option>
-							</select>
-						</FormField>
-
-						<FormField label={tr('field.clash_api')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.clash_api_addr}
-								onInput={e =>
-									setCfg({ ...cfg, clash_api_addr: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
-					</div>
-
-					{diagChecks.length > 0 && (
-						<div class="mb-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-							{diagChecks.map(item => (
-								<div key={item.name} class="rounded-lg border border-border-subtle p-2.5">
-									<div class="font-mono text-muted">{item.name}</div>
-									<div class="mt-0.5 font-semibold text-heading">
-										{item.ok ? tr('diag.ok') : tr('diag.fail')}
-									</div>
-								</div>
-							))}
-						</div>
-					)}
-					{streamBusy && (
-						<p class="mb-2 text-xs text-muted">
-							{tr('stream.running', { percent: streamPercent })}
-						</p>
-					)}
-					{streamLogs.length > 0 && <pre class="sight-hp-log">{streamLogs.join('\n')}</pre>}
-					{runtimeLogs.length > 0 && <pre class="sight-hp-log mt-2">{runtimeLogs.join('\n')}</pre>}
-				</SectionCard>
-			)}
+			<ConfirmModal
+				open={confirmDelete != null}
+				title={
+					confirmDelete?.kind === 'sub' ? tr('subs.delete_title') : tr('nodes.delete_title')
+				}
+				description={
+					confirmDelete?.kind === 'sub'
+						? tr('subs.delete_confirm', { name: confirmDelete.label })
+						: tr('nodes.delete_confirm', { name: confirmDelete?.label ?? '' })
+				}
+				confirmLabel={tr('action.delete')}
+				busy={saving}
+				onCancel={() => setConfirmDelete(null)}
+				onConfirm={() => void executeDelete()}
+			/>
 		</div>
 	);
 }

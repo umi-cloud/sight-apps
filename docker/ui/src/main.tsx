@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	BTN_PRIMARY_SM_CLS,
 	Callout,
 	ConfirmModal,
+	DescriptionList,
 	Drawer,
 	EmptyState,
 	ErrorBanner,
@@ -12,12 +15,14 @@ import {
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	StatCard,
 	TEXTAREA_CLS,
 	Tabs,
 	ToggleGroup,
 	Toolbar,
 	createAppApi,
 	formatBytes,
+	formatNumber,
 	useQueryTab,
 	type AppMountProps,
 } from '@sight/sdk';
@@ -45,6 +50,55 @@ import {
 
 const api = createAppApi('docker');
 const DOCKER_TABS: readonly DockerTab[] = ['containers', 'images', 'networks', 'compose', 'settings'];
+const CONTAINER_STATE_KEYS: Record<string, string> = {
+	running: 'state.running',
+	exited: 'state.exited',
+	paused: 'state.paused',
+	restarting: 'state.restarting',
+	created: 'state.created',
+	dead: 'state.dead',
+};
+
+function BoxIcon() {
+	return (
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+			<polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+			<line x1="12" y1="22.08" x2="12" y2="12" />
+		</svg>
+	);
+}
+
+function DiscIcon() {
+	return (
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="12" cy="12" r="10" />
+			<circle cx="12" cy="12" r="3" />
+		</svg>
+	);
+}
+
+function NetworkIcon() {
+	return (
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<rect x="16" y="16" width="6" height="6" rx="1" />
+			<rect x="2" y="16" width="6" height="6" rx="1" />
+			<rect x="9" y="2" width="6" height="6" rx="1" />
+			<path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
+			<path d="M12 12V8" />
+		</svg>
+	);
+}
+
+function StackIcon() {
+	return (
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<polygon points="12 2 2 7 12 12 22 7 12 2" />
+			<polyline points="2 17 12 22 22 17" />
+			<polyline points="2 12 12 17 22 12" />
+		</svg>
+	);
+}
 
 export default function DockerAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
@@ -450,6 +504,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<PageHeader
 				title={tr('title')}
 				description={tr('subtitle')}
+				badge={
+					status?.running && (
+						<span class="sight-docker-pill">
+							{tr('daemon.running', { version: status.version ?? '—' })}
+						</span>
+					)
+				}
 				actions={
 					<div class="flex flex-wrap gap-2">
 						{status?.running && (
@@ -493,48 +554,39 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			{status && status.running && (
 				<>
 					<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-						<div class="sight-card p-4">
-							<div class="text-xs text-muted">{tr('summary.containers')}</div>
-							<div class="mt-1 text-xl font-bold tabular-nums text-heading">
-								{status.containers_running} / {status.containers_total}
-							</div>
-						</div>
-						<div class="sight-card p-4">
-							<div class="text-xs text-muted">{tr('summary.images')}</div>
-							<div class="mt-1 text-xl font-bold tabular-nums text-heading">
-								{status.images_total}
-							</div>
-						</div>
-						<div class="sight-card p-4">
-							<div class="text-xs text-muted">{tr('summary.networks')}</div>
-							<div class="mt-1 text-xl font-bold tabular-nums text-heading">
-								{status.networks_total}
-							</div>
-						</div>
-						<div class="sight-card p-4">
-							<div class="text-xs text-muted">{tr('summary.compose')}</div>
-							<div class="mt-1 text-xl font-bold tabular-nums text-heading">
-								{status.compose_total}
-							</div>
-						</div>
+						<StatCard
+							label={tr('summary.containers')}
+							value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
+							icon={<BoxIcon />}
+						/>
+						<StatCard
+							label={tr('summary.images')}
+							value={formatNumber(status.images_total)}
+							icon={<DiscIcon />}
+						/>
+						<StatCard
+							label={tr('summary.networks')}
+							value={formatNumber(status.networks_total)}
+							icon={<NetworkIcon />}
+						/>
+						<StatCard
+							label={tr('summary.compose')}
+							value={formatNumber(status.compose_total)}
+							icon={<StackIcon />}
+						/>
 					</div>
 
-					<div class="space-y-2">
-						<Tabs
-							items={[
-								{ id: 'containers', label: tr('tab.containers') },
-								{ id: 'images', label: tr('tab.images') },
-								{ id: 'networks', label: tr('tab.networks') },
-								{ id: 'compose', label: tr('tab.compose') },
-								{ id: 'settings', label: tr('tab.settings') },
-							]}
-							active={tab}
-							onChange={next => setTab(next as DockerTab)}
-						/>
-						<div class="text-right text-xs text-muted">
-							{tr('daemon.running', { version: status.version ?? '-' })}
-						</div>
-					</div>
+					<Tabs
+						items={[
+							{ id: 'containers', label: tr('tab.containers') },
+							{ id: 'images', label: tr('tab.images') },
+							{ id: 'networks', label: tr('tab.networks') },
+							{ id: 'compose', label: tr('tab.compose') },
+							{ id: 'settings', label: tr('tab.settings') },
+						]}
+						active={tab}
+						onChange={next => setTab(next as DockerTab)}
+					/>
 
 					{tab === 'containers' && (
 						<SectionCard title={tr('tab.containers')} flush>
@@ -574,25 +626,41 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 											{visibleContainers.map(c => {
 												const up = isRunningState(c.state);
 												const disabled = busyId === c.id;
+												const portsText = c.ports.join(', ');
+												const stateKey = CONTAINER_STATE_KEYS[c.state.toLowerCase()];
+												const stateLabel = stateKey ? tr(stateKey) : c.state;
 												return (
-													<tr key={c.id}>
-														<td class="px-4 py-2.5 font-medium text-heading">
-															<div>{c.name}</div>
+													<tr key={c.id} class="sight-docker-row">
+														<td class="max-w-48 px-4 py-2.5 font-medium text-heading">
+															<div class="truncate" title={c.name}>
+																{c.name}
+															</div>
 															<div class="font-mono text-[11px] text-muted">{c.short_id}</div>
 														</td>
-														<td class="px-4 py-2.5 font-mono text-text">{c.image}</td>
+														<td class="max-w-52 px-4 py-2.5 font-mono text-text">
+															<div class="truncate" title={c.image}>
+																{c.image}
+															</div>
+														</td>
 														<td class="px-4 py-2.5">
 															<span
 																class={`sight-docker-badge ${
 																	up ? 'sight-docker-badge-ok' : 'sight-docker-badge-muted'
 																}`}
 															>
-																{c.state}
+																<span
+																	class={`sight-docker-dot ${
+																		up ? 'sight-docker-dot-ok' : 'sight-docker-dot-muted'
+																	}`}
+																/>
+																{stateLabel}
 															</span>
 															<div class="mt-0.5 text-[11px] text-muted">{c.status}</div>
 														</td>
-														<td class="px-4 py-2.5 font-mono text-[11px] text-muted">
-															{c.ports.join(', ') || '-'}
+														<td class="max-w-44 px-4 py-2.5 font-mono text-[11px] text-muted">
+															<div class="truncate" title={portsText || undefined}>
+																{portsText || '—'}
+															</div>
 														</td>
 														<td class="px-4 py-2.5 text-right">
 															<div class="inline-flex flex-wrap justify-end gap-1">
@@ -600,7 +668,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																	<button
 																		type="button"
 																		disabled={disabled}
-																		class={BTN_DEFAULT_CLS}
+																		class={BTN_DEFAULT_SM_CLS}
 																		onClick={() => void runContainerAction(c.id, 'stop')}
 																	>
 																		{tr('action.stop')}
@@ -609,7 +677,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																	<button
 																		type="button"
 																		disabled={disabled}
-																		class={BTN_PRIMARY_CLS}
+																		class={BTN_PRIMARY_SM_CLS}
 																		onClick={() => void runContainerAction(c.id, 'start')}
 																	>
 																		{tr('action.start')}
@@ -618,7 +686,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																<button
 																	type="button"
 																	disabled={disabled}
-																	class={BTN_DEFAULT_CLS}
+																	class={BTN_DEFAULT_SM_CLS}
 																	onClick={() => void runContainerAction(c.id, 'restart')}
 																>
 																	{tr('action.restart')}
@@ -626,14 +694,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																<button
 																	type="button"
 																	disabled={disabled}
-																	class={BTN_DEFAULT_CLS}
+																	class={BTN_DEFAULT_SM_CLS}
 																	onClick={() => void inspectContainer(c.id)}
 																>
 																	{tr('action.detail')}
 																</button>
 																<button
 																	type="button"
-																	class={BTN_DEFAULT_CLS}
+																	class={BTN_DEFAULT_SM_CLS}
 																	onClick={() => setLogsTarget(c)}
 																>
 																	{tr('action.logs')}
@@ -641,7 +709,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																{up && (
 																	<button
 																		type="button"
-																		class={BTN_DEFAULT_CLS}
+																		class={BTN_DEFAULT_SM_CLS}
 																		onClick={() => setExecTarget(c)}
 																	>
 																		{tr('action.exec')}
@@ -695,7 +763,23 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						>
 							{pullLogs.length > 0 && (
 								<div class="p-4 pb-0">
-									<pre class="sight-docker-terminal">{pullLogs.join('\n')}</pre>
+									<div class="sight-docker-log-wrap">
+										<div class="sight-docker-log-bar">
+											<span class="text-xs font-medium text-heading">{tr('action.pull')}</span>
+											{!pulling && (
+												<button
+													type="button"
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => setPullLogs([])}
+												>
+													{tr('action.clear')}
+												</button>
+											)}
+										</div>
+										<pre class="sight-docker-terminal sight-docker-terminal-compact">
+											{pullLogs.join('\n')}
+										</pre>
+									</div>
 								</div>
 							)}
 							{images.length === 0 ? (
@@ -705,20 +789,24 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									<table class="w-full text-left text-xs">
 										<thead class="border-b border-border-subtle text-muted">
 											<tr>
-												<th class="px-4 py-2.5">{tr('images.tag')}</th>
-												<th class="px-4 py-2.5">{tr('images.id')}</th>
-												<th class="px-4 py-2.5">{tr('images.size')}</th>
-												<th class="px-4 py-2.5 text-right">{tr('containers.actions')}</th>
+												<th class="px-4 py-2.5 font-medium">{tr('images.tag')}</th>
+												<th class="px-4 py-2.5 font-medium">{tr('images.id')}</th>
+												<th class="px-4 py-2.5 text-right font-medium">{tr('images.size')}</th>
+												<th class="px-4 py-2.5 text-right font-medium">{tr('containers.actions')}</th>
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
 											{images.map(img => {
 												const tag = primaryImageTag(img);
 												return (
-													<tr key={img.id}>
-														<td class="px-4 py-2.5 font-mono text-heading">{tag}</td>
+													<tr key={img.id} class="sight-docker-row">
+														<td class="max-w-72 px-4 py-2.5 font-mono text-heading">
+															<div class="truncate" title={tag}>
+																{tag}
+															</div>
+														</td>
 														<td class="px-4 py-2.5 font-mono text-muted">{img.short_id}</td>
-														<td class="px-4 py-2.5 tabular-nums text-text">
+														<td class="px-4 py-2.5 text-right tabular-nums text-text">
 															{formatBytes(img.size_bytes)}
 														</td>
 														<td class="px-4 py-2.5 text-right">
@@ -752,19 +840,21 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									<table class="w-full text-left text-xs">
 										<thead class="border-b border-border-subtle text-muted">
 											<tr>
-												<th class="px-4 py-2.5">{tr('networks.name')}</th>
-												<th class="px-4 py-2.5">{tr('networks.driver')}</th>
-												<th class="px-4 py-2.5">{tr('networks.scope')}</th>
-												<th class="px-4 py-2.5">{tr('networks.containers')}</th>
+												<th class="px-4 py-2.5 font-medium">{tr('networks.name')}</th>
+												<th class="px-4 py-2.5 font-medium">{tr('networks.driver')}</th>
+												<th class="px-4 py-2.5 font-medium">{tr('networks.scope')}</th>
+												<th class="px-4 py-2.5 text-right font-medium">{tr('networks.containers')}</th>
 											</tr>
 										</thead>
 										<tbody class="divide-y divide-border-subtle">
 											{networks.map(net => (
-												<tr key={net.id}>
+												<tr key={net.id} class="sight-docker-row">
 													<td class="px-4 py-2.5 font-medium text-heading">{net.name}</td>
 													<td class="px-4 py-2.5 font-mono text-text">{net.driver}</td>
 													<td class="px-4 py-2.5 text-muted">{net.scope}</td>
-													<td class="px-4 py-2.5 tabular-nums text-text">{net.containers_count}</td>
+													<td class="px-4 py-2.5 text-right tabular-nums text-text">
+														{formatNumber(net.containers_count)}
+													</td>
 												</tr>
 											))}
 										</tbody>
@@ -795,23 +885,25 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 												{stacks.map(st => {
 													const disabled = busyId === `compose:${st.project}`;
 													return (
-														<tr key={st.project}>
+														<tr key={st.project} class="sight-docker-row">
 															<td class="px-4 py-2.5 font-semibold text-heading">{st.project}</td>
 															<td class="px-4 py-2.5 tabular-nums text-text">
 																{tr('compose.running', { running: st.running, total: st.total })}
 															</td>
 															<td class="px-4 py-2.5 font-mono text-text">
-																{st.services.join(', ') || '-'}
+																{st.services.join(', ') || '—'}
 															</td>
-															<td class="px-4 py-2.5 font-mono text-muted">
-																{st.working_dir ?? '-'}
+															<td class="max-w-52 px-4 py-2.5 font-mono text-muted">
+																<div class="truncate" title={st.working_dir ?? undefined}>
+																	{st.working_dir ?? '—'}
+																</div>
 															</td>
 															<td class="px-4 py-2.5 text-right">
 																<div class="inline-flex gap-1">
 																	<button
 																		type="button"
 																		disabled={disabled}
-																		class={BTN_DEFAULT_CLS}
+																		class={BTN_DEFAULT_SM_CLS}
 																		onClick={() => void runComposeAction(st.project, 'start')}
 																	>
 																		{tr('action.start')}
@@ -819,7 +911,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																	<button
 																		type="button"
 																		disabled={disabled}
-																		class={BTN_DEFAULT_CLS}
+																		class={BTN_DEFAULT_SM_CLS}
 																		onClick={() => void runComposeAction(st.project, 'stop')}
 																	>
 																		{tr('action.stop')}
@@ -827,7 +919,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 																	<button
 																		type="button"
 																		disabled={disabled}
-																		class={BTN_DEFAULT_CLS}
+																		class={BTN_DEFAULT_SM_CLS}
 																		onClick={() => void runComposeAction(st.project, 'restart')}
 																	>
 																		{tr('action.restart')}
@@ -1038,28 +1130,40 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				}
 			>
 				{detail && (
-					<div class="space-y-3 text-xs">
+					<div class="space-y-4 text-xs">
+						<DescriptionList
+							cols={2}
+							items={[
+								{
+									label: tr('detail.restart_policy'),
+									value: detail.restart_policy || '—',
+									mono: true,
+								},
+								{
+									label: tr('detail.networks'),
+									value: detail.networks.join(', ') || '—',
+									mono: true,
+									copyText: detail.networks.join(', ') || undefined,
+								},
+								{
+									label: tr('detail.cmd'),
+									value: detail.cmd.join(' ') || '—',
+									mono: true,
+									copyText: detail.cmd.join(' ') || undefined,
+								},
+								{
+									label: tr('detail.mounts'),
+									value: detail.mounts.join(', ') || '—',
+									mono: true,
+									copyText: detail.mounts.join('\n') || undefined,
+								},
+							]}
+						/>
 						<div>
-							<div class="text-muted">{tr('detail.restart_policy')}</div>
-							<div class="mt-0.5 font-mono text-heading">{detail.restart_policy}</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('detail.cmd')}</div>
-							<div class="mt-0.5 font-mono text-heading">{detail.cmd.join(' ') || '-'}</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('detail.networks')}</div>
-							<div class="mt-0.5 font-mono text-heading">{detail.networks.join(', ') || '-'}</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('detail.mounts')}</div>
-							<div class="mt-0.5 font-mono text-heading whitespace-pre-wrap">
-								{detail.mounts.join('\n') || '-'}
-							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('detail.env')}</div>
-							<pre class="sight-docker-terminal mt-1">{detail.env.join('\n') || '-'}</pre>
+							<div class="mb-1.5 text-muted">{tr('detail.env')}</div>
+							<pre class="sight-docker-terminal sight-docker-terminal-compact">
+								{detail.env.join('\n') || '—'}
+							</pre>
 						</div>
 					</div>
 				)}
@@ -1089,7 +1193,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				open={execTarget != null}
 				title={execTarget ? tr('exec.title', { name: execTarget.name }) : ''}
 				badge={
-					<span class="text-xs text-muted">
+					<span
+						class={`sight-docker-badge ${
+							execConnected ? 'sight-docker-badge-ok' : 'sight-docker-badge-muted'
+						}`}
+					>
+						<span
+							class={`sight-docker-dot ${
+								execConnected ? 'sight-docker-dot-ok' : 'sight-docker-dot-muted'
+							}`}
+						/>
 						{execConnected
 							? tr('exec.connected', { shell: execShell })
 							: tr('exec.disconnected')}

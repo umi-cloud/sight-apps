@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	Callout,
 	ErrorBanner,
@@ -9,11 +10,16 @@ import {
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	SettingRow,
 	StatusHero,
 	Switch,
+	TEXTAREA_CLS,
+	Tabs,
+	ToggleGroup,
 	createAppApi,
 	formatDateTime,
 	formatNumber,
+	useQueryTab,
 	type AppMountProps,
 } from '@sight/sdk';
 import {
@@ -32,11 +38,33 @@ import {
 } from './logic';
 
 const api = createAppApi('adblock-fast');
+type AdblockTab = 'sources' | 'settings' | 'check';
+const ADBLOCK_TABS: readonly AdblockTab[] = ['sources', 'settings', 'check'];
+
+function ShieldIcon() {
+	return (
+		<svg
+			width="18"
+			height="18"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+			<path d="m9 12 2 2 4-4" />
+		</svg>
+	);
+}
 
 export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const tr = (key: string, params?: Record<string, string | number>) =>
 		interpolate(dict, key, params);
 
+	const [tab, setTab] = useQueryTab<AdblockTab>(ADBLOCK_TABS, 'sources');
 	const [status, setStatus] = useState<AdblockStatus | null>(null);
 	const [cfg, setCfg] = useState<AdblockConfig | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -47,6 +75,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [updating, setUpdating] = useState(false);
 	const [percent, setPercent] = useState(0);
 	const [logs, setLogs] = useState<string[]>([]);
+	const [newSourceName, setNewSourceName] = useState('');
 	const [newSourceUrl, setNewSourceUrl] = useState('');
 	const [checkInput, setCheckInput] = useState('');
 	const [checkResult, setCheckResult] = useState<{
@@ -187,11 +216,23 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		closeStreamRef.current = handle.close;
 	};
 
+	const effectiveModeLabel =
+		status?.effective_mode === 'singbox_ruleset'
+			? tr('mode.singbox_ruleset')
+			: tr('mode.dnsmasq');
+
 	return (
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
 				description={tr('subtitle')}
+				badge={
+					status && (
+						<span class="sight-ab-pill">
+							{tr('status.mode_badge', { mode: effectiveModeLabel })}
+						</span>
+					)
+				}
 				actions={
 					<button
 						type="button"
@@ -208,14 +249,10 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			{notice && <Callout tone="success">{notice}</Callout>}
 
 			{status && (
-				<div class="space-y-2">
+				<div class="space-y-2.5">
 					<StatusHero
 						tone={!status.enabled ? 'neutral' : status.paused ? 'warning' : 'success'}
-						icon={
-							<span class="text-xs font-bold">
-								{!status.enabled ? 'OFF' : status.paused ? 'PAUSE' : 'ON'}
-							</span>
-						}
+						icon={<ShieldIcon />}
 						title={
 							!status.enabled
 								? tr('status.off')
@@ -225,12 +262,8 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										})
 									: tr('status.on')
 						}
-						badge={`${tr('status.domains')}: ${formatNumber(status.blocked_domains)}`}
-						subtitle={`${tr('status.effective_mode')}: ${
-							status.effective_mode === 'singbox_ruleset'
-								? tr('mode.singbox_ruleset')
-								: tr('mode.dnsmasq')
-						} · ${
+						badge={tr('status.domains_badge', { count: formatNumber(status.blocked_domains) })}
+						subtitle={`${
 							status.homeproxy_active
 								? tr('status.homeproxy_detected')
 								: tr('status.homeproxy_idle')
@@ -240,7 +273,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								: ''
 						}`}
 						actions={
-							<div class="flex flex-wrap gap-1.5">
+							<div class="flex flex-wrap items-center gap-1.5">
 								<button
 									type="button"
 									disabled={updating}
@@ -260,11 +293,11 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											{tr('action.resume')}
 										</button>
 									) : (
-										<>
+										<div class="inline-flex items-center gap-1">
 											<button
 												type="button"
 												disabled={saving}
-												class={BTN_DEFAULT_CLS}
+												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(5)}
 											>
 												{tr('action.pause_5')}
@@ -272,7 +305,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											<button
 												type="button"
 												disabled={saving}
-												class={BTN_DEFAULT_CLS}
+												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(15)}
 											>
 												{tr('action.pause_15')}
@@ -280,12 +313,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											<button
 												type="button"
 												disabled={saving}
-												class={BTN_DEFAULT_CLS}
+												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(30)}
 											>
 												{tr('action.pause_30')}
 											</button>
-										</>
+										</div>
 									))}
 								<button
 									type="button"
@@ -298,52 +331,48 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							</div>
 						}
 					/>
-					{updating && (
-						<p class="px-1 text-xs text-muted">{tr('stream.running', { percent })}</p>
+
+					{(updating || logs.length > 0) && (
+						<div class="sight-ab-log-wrap">
+							<div class="sight-ab-log-bar">
+								<span class="text-xs font-medium text-heading">
+									{updating ? tr('stream.running', { percent }) : tr('stream.done')}
+								</span>
+								{!updating && (
+									<button
+										type="button"
+										class={BTN_DEFAULT_SM_CLS}
+										onClick={() => setLogs([])}
+									>
+										{tr('action.clear')}
+									</button>
+								)}
+							</div>
+							{updating && (
+								<div class="sight-ab-progress">
+									<div
+										class="sight-ab-progress-bar"
+										style={{ width: `${Math.min(100, Math.max(4, percent))}%` }}
+									/>
+								</div>
+							)}
+							{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
+						</div>
 					)}
-					{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
 				</div>
 			)}
 
-			<SectionCard title={tr('section.check')}>
-				<div class="flex flex-wrap gap-2">
-					<input
-						type="text"
-						class={`${INPUT_CLS} max-w-sm`}
-						value={checkInput}
-						placeholder={tr('check.placeholder')}
-						onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
-						onKeyDown={e => {
-							if (e.key === 'Enter') {
-								e.preventDefault();
-								void handleCheckDomain();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						disabled={saving || checkInput.trim() === ''}
-						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleCheckDomain()}
-					>
-						{tr('action.check')}
-					</button>
-				</div>
-				{checkResult && (
-					<p class="mt-2 text-xs font-medium text-heading">
-						{checkResult.result === 'allowed'
-							? tr('check.allowed', { domain: checkResult.domain })
-							: checkResult.result === 'blocked'
-								? tr('check.blocked', {
-										domain: checkResult.domain,
-										mode: checkResult.effective_mode,
-									})
-								: tr('check.clean', { domain: checkResult.domain })}
-					</p>
-				)}
-			</SectionCard>
+			<Tabs
+				items={[
+					{ id: 'sources', label: tr('tab.sources') },
+					{ id: 'settings', label: tr('tab.settings') },
+					{ id: 'check', label: tr('tab.check') },
+				]}
+				active={tab}
+				onChange={next => setTab(next as AdblockTab)}
+			/>
 
-			{cfg && (
+			{tab === 'sources' && cfg && (
 				<SectionCard
 					title={tr('section.sources')}
 					actions={
@@ -371,9 +400,14 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								setError(new Error(tr('error.invalid_source_url')));
 								return;
 							}
-							if (!customList.includes(url)) {
-								setCfg({ ...cfg, sources: joinSources(presets, [...customList, url]) });
+							const name = newSourceName.replace(/[,|]/g, ' ').trim();
+							if (!customList.some(item => item.url === url)) {
+								setCfg({
+									...cfg,
+									sources: joinSources(presets, [...customList, { name, url }]),
+								});
 							}
+							setNewSourceName('');
 							setNewSourceUrl('');
 							setError(null);
 						};
@@ -382,54 +416,87 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								...cfg,
 								sources: joinSources(
 									presets,
-									customList.filter(u => u !== url),
+									customList.filter(item => item.url !== url),
 								),
 							});
 						};
 						return (
-							<div class="space-y-3">
+							<div class="space-y-4">
 								<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle">
 									{PRESET_SOURCES.map(src => {
 										const meta = PRESET_SOURCE_META[src];
+										const enabled = presets.includes(src);
 										return (
-											<label
+											<div
 												key={src}
-												class="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+												class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
 											>
-												<div class="flex min-w-0 items-center gap-2.5">
-													<input
-														type="checkbox"
-														checked={presets.includes(src)}
-														onChange={() => togglePreset(src)}
-													/>
-													<div class="min-w-0">
-														<div class="font-semibold text-heading">{meta.name}</div>
-														<div class="truncate font-mono text-[11px] text-muted">{meta.url}</div>
+												<div class="min-w-0">
+													<div class="font-semibold text-heading">{meta.name}</div>
+													<div
+														class="mt-0.5 truncate font-mono text-[11px] text-muted"
+														title={meta.url}
+													>
+														{meta.url}
 													</div>
 												</div>
-											</label>
+												<Switch
+													checked={enabled}
+													onChange={() => togglePreset(src)}
+													ariaLabel={meta.name}
+												/>
+											</div>
 										);
 									})}
-									{customList.map(url => (
+									{customList.map(item => (
 										<div
-											key={url}
-											class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+											key={item.url}
+											class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
 										>
-											<span class="min-w-0 truncate font-mono text-heading">{url}</span>
+											<div class="min-w-0">
+												{item.name ? (
+													<>
+														<div class="font-semibold text-heading">{item.name}</div>
+														<div
+															class="mt-0.5 truncate font-mono text-[11px] text-muted"
+															title={item.url}
+														>
+															{item.url}
+														</div>
+													</>
+												) : (
+													<div class="truncate font-mono text-heading" title={item.url}>
+														{item.url}
+													</div>
+												)}
+											</div>
 											<button
 												type="button"
 												class={BTN_DANGER_GHOST_CLS}
-												onClick={() => removeCustomSource(url)}
+												onClick={() => removeCustomSource(item.url)}
 											>
 												{tr('action.delete')}
 											</button>
 										</div>
 									))}
 								</div>
-								<div class="flex flex-wrap gap-2">
+								<div class="flex flex-wrap items-center gap-2">
+									<input
+										type="text"
+										class={`${INPUT_CLS} w-full sm:w-44`}
+										value={newSourceName}
+										placeholder={tr('field.custom_source_name_placeholder')}
+										onInput={e => setNewSourceName((e.target as HTMLInputElement).value)}
+										onKeyDown={e => {
+											if (e.key === 'Enter') {
+												e.preventDefault();
+												if (newSourceUrl.trim() !== '') addCustomSource();
+											}
+										}}
+									/>
 									<input
 										type="url"
-										class={`${INPUT_CLS} min-w-64 flex-1`}
+										class={`${INPUT_CLS} min-w-60 flex-1`}
 										value={newSourceUrl}
 										placeholder={tr('field.custom_source_placeholder')}
 										onInput={e => setNewSourceUrl((e.target as HTMLInputElement).value)}
@@ -455,7 +522,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				</SectionCard>
 			)}
 
-			{cfg && (
+			{tab === 'settings' && cfg && (
 				<SectionCard
 					title={tr('section.config')}
 					actions={
@@ -469,91 +536,140 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						</button>
 					}
 				>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<FormField label={tr('field.mode')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.mode}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										mode: (e.target as HTMLSelectElement).value as AdblockMode,
-									})
-								}
-							>
-								<option value="auto">{tr('mode.auto')}</option>
-								<option value="dnsmasq">{tr('mode.dnsmasq')}</option>
-								<option value="singbox_ruleset">{tr('mode.singbox_ruleset')}</option>
-							</select>
-						</FormField>
+					<div class="space-y-4">
+						<div class="divide-y divide-border-subtle">
+							<SettingRow label={tr('field.mode')} description={tr('field.mode_desc')}>
+								<ToggleGroup<AdblockMode>
+									value={cfg.mode}
+									onChange={mode => setCfg({ ...cfg, mode })}
+									items={[
+										{ id: 'auto', label: tr('mode.auto') },
+										{ id: 'dnsmasq', label: tr('mode.dnsmasq') },
+										{ id: 'singbox_ruleset', label: tr('mode.singbox_ruleset') },
+									]}
+								/>
+							</SettingRow>
 
-						<FormField label={tr('field.blocked_custom')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.blocked_custom}
-								onInput={e =>
-									setCfg({ ...cfg, blocked_custom: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
+							<SettingRow label={tr('field.schedule')}>
+								<div class="flex flex-wrap items-center gap-2">
+									<ToggleGroup<AdblockSchedule>
+										value={cfg.schedule}
+										onChange={schedule => setCfg({ ...cfg, schedule })}
+										items={[
+											{ id: 'off', label: tr('schedule.off') },
+											{ id: 'daily', label: tr('schedule.daily') },
+											{ id: 'weekly', label: tr('schedule.weekly') },
+										]}
+									/>
+									{cfg.schedule !== 'off' && (
+										<label class="inline-flex items-center gap-1.5 text-xs text-muted">
+											<span>{tr('field.schedule_hour')}</span>
+											<input
+												type="number"
+												min={0}
+												max={23}
+												class={`${INPUT_CLS} !w-20 tabular-nums`}
+												value={cfg.schedule_hour}
+												onInput={e =>
+													setCfg({
+														...cfg,
+														schedule_hour: Math.min(
+															23,
+															Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
+														),
+													})
+												}
+											/>
+										</label>
+									)}
+								</div>
+							</SettingRow>
 
-						<FormField label={tr('field.allowed_custom')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={cfg.allowed_custom}
-								onInput={e =>
-									setCfg({ ...cfg, allowed_custom: (e.target as HTMLInputElement).value })
-								}
-							/>
-						</FormField>
+							<SettingRow label={tr('field.force_dns')}>
+								<Switch
+									checked={cfg.force_dns}
+									onChange={checked => setCfg({ ...cfg, force_dns: checked })}
+									ariaLabel={tr('field.force_dns')}
+								/>
+							</SettingRow>
+						</div>
 
-						<FormField label={tr('field.schedule')}>
-							<select
-								class={INPUT_CLS}
-								value={cfg.schedule}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										schedule: (e.target as HTMLSelectElement).value as AdblockSchedule,
-									})
-								}
-							>
-								<option value="off">{tr('schedule.off')}</option>
-								<option value="daily">{tr('schedule.daily')}</option>
-								<option value="weekly">{tr('schedule.weekly')}</option>
-							</select>
-						</FormField>
-
-						{cfg.schedule !== 'off' && (
-							<FormField label={tr('field.schedule_hour')}>
-								<input
-									type="number"
-									min={0}
-									max={23}
-									class={INPUT_CLS}
-									value={cfg.schedule_hour}
+						<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
+							<FormField label={tr('field.blocked_custom')}>
+								<textarea
+									rows={3}
+									class={TEXTAREA_CLS}
+									value={cfg.blocked_custom}
 									onInput={e =>
-										setCfg({
-											...cfg,
-											schedule_hour: Math.min(
-												23,
-												Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
-											),
-										})
+										setCfg({ ...cfg, blocked_custom: (e.target as HTMLTextAreaElement).value })
 									}
 								/>
 							</FormField>
-						)}
 
-						<div class="sm:col-span-2">
-							<Switch
-								checked={cfg.force_dns}
-								onChange={checked => setCfg({ ...cfg, force_dns: checked })}
-								label={tr('field.force_dns')}
-							/>
+							<FormField label={tr('field.allowed_custom')}>
+								<textarea
+									rows={3}
+									class={TEXTAREA_CLS}
+									value={cfg.allowed_custom}
+									onInput={e =>
+										setCfg({ ...cfg, allowed_custom: (e.target as HTMLTextAreaElement).value })
+									}
+								/>
+							</FormField>
 						</div>
+					</div>
+				</SectionCard>
+			)}
+
+			{tab === 'check' && (
+				<SectionCard title={tr('section.check')}>
+					<div class="space-y-3">
+						<div class="flex flex-wrap items-center gap-2">
+							<input
+								type="text"
+								class={`${INPUT_CLS} max-w-md flex-1`}
+								value={checkInput}
+								placeholder={tr('check.placeholder')}
+								onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
+								onKeyDown={e => {
+									if (e.key === 'Enter') {
+										e.preventDefault();
+										void handleCheckDomain();
+									}
+								}}
+							/>
+							<button
+								type="button"
+								disabled={saving || checkInput.trim() === ''}
+								class={BTN_PRIMARY_CLS}
+								onClick={() => void handleCheckDomain()}
+							>
+								{tr('action.check')}
+							</button>
+						</div>
+						{checkResult && (
+							<Callout
+								tone={
+									checkResult.result === 'allowed'
+										? 'success'
+										: checkResult.result === 'blocked'
+											? 'warning'
+											: 'info'
+								}
+							>
+								{checkResult.result === 'allowed'
+									? tr('check.allowed', { domain: checkResult.domain })
+									: checkResult.result === 'blocked'
+										? tr('check.blocked', {
+												domain: checkResult.domain,
+												mode:
+													checkResult.effective_mode === 'singbox_ruleset'
+														? tr('mode.singbox_ruleset')
+														: tr('mode.dnsmasq'),
+											})
+										: tr('check.clean', { domain: checkResult.domain })}
+							</Callout>
+						)}
 					</div>
 				</SectionCard>
 			)}

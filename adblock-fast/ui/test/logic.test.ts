@@ -33,12 +33,23 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		]);
 		expect(validateCustomDomains('ads.example.com, sub.domain.org')).toBeNull();
 		expect(validateCustomDomains('invalid domain!')).toBe('error.invalid_domain');
-		const parsed = splitSources('anti-ad, https://example.com/list.txt, oisd-small');
-		expect(parsed.presets).toEqual(['anti-ad', 'oisd-small']);
-		expect(parsed.customList).toEqual(['https://example.com/list.txt']);
-		expect(joinSources(['anti-ad'], ['https://example.com/list.txt'])).toBe(
-			'anti-ad,https://example.com/list.txt',
+		const parsed = splitSources(
+			'anti-ad, My List|https://example.com/named.txt, https://example.com/list.txt, oisd-small',
 		);
+		expect(parsed.presets).toEqual(['anti-ad', 'oisd-small']);
+		expect(parsed.customList).toEqual([
+			{ name: 'My List', url: 'https://example.com/named.txt' },
+			{ name: '', url: 'https://example.com/list.txt' },
+		]);
+		expect(
+			joinSources(
+				['anti-ad'],
+				[
+					{ name: 'My List', url: 'https://example.com/named.txt' },
+					{ name: '', url: 'https://example.com/list.txt' },
+				],
+			),
+		).toBe('anti-ad,My List|https://example.com/named.txt,https://example.com/list.txt');
 		expect(isValidSourceUrl('https://example.com/ad.txt')).toBe(true);
 		expect(isValidSourceUrl('ftp://invalid')).toBe(false);
 	});
@@ -161,7 +172,7 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 				input: JSON.stringify({
 					enabled: true,
 					mode: 'dnsmasq',
-					sources: 'anti-ad',
+					sources: `Custom List|${url}`,
 					blocked_custom: '',
 					allowed_custom: 'allowed.example.net',
 				}),
@@ -177,6 +188,9 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 				.trim()
 				.split('\n')
 				.map(l => JSON.parse(l));
+			expect(frames.some(f => f.type === 'log' && f.line === 'Downloading source: Custom List')).toBe(
+				true,
+			);
 			expect(frames[frames.length - 1].type).toBe('done');
 			expect(frames[frames.length - 1].data.blocked_domains).toBe(4);
 

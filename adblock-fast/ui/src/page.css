@@ -1,11 +1,58 @@
+.sight-ab-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.125rem 0.625rem;
+	border-radius: 9999px;
+	font-size: 0.75rem;
+	font-weight: 500;
+	background: var(--surface-subtle, rgba(148, 163, 184, 0.14));
+	color: var(--text-muted, #64748b);
+}
+
+.sight-ab-source-row {
+	transition: background-color 120ms ease;
+}
+
+.sight-ab-source-row:hover {
+	background: var(--surface-hover, rgba(148, 163, 184, 0.06));
+}
+
+.sight-ab-log-wrap {
+	border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.24));
+	border-radius: 0.625rem;
+	overflow: hidden;
+	background: var(--surface-card, transparent);
+}
+
+.sight-ab-log-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.5rem 0.875rem;
+	border-bottom: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+}
+
+.sight-ab-progress {
+	height: 3px;
+	width: 100%;
+	background: var(--surface-subtle, rgba(148, 163, 184, 0.18));
+}
+
+.sight-ab-progress-bar {
+	height: 100%;
+	background: var(--accent, #2563eb);
+	transition: width 200ms ease;
+}
+
 .sight-ab-log {
 	background: #0b1220;
 	color: #cbd5e1;
 	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 	font-size: 0.75rem;
-	line-height: 1.45;
-	border-radius: 0.5rem;
-	padding: 0.75rem;
+	line-height: 1.5;
+	padding: 0.75rem 0.875rem;
+	margin: 0;
 	max-height: 14rem;
 	overflow: auto;
 	white-space: pre-wrap;
