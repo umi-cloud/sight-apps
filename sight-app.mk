@@ -41,10 +41,8 @@ define Package/$(PKG_NAME)/description
 endef
 endif
 
-ifndef Build/Compile
 define Build/Compile
 endef
-endif
 
 define Package/$(PKG_NAME)/install
 	$(INSTALL_DIR) $(1)/usr/share/sight/apps
