@@ -524,7 +524,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status && (
-						<span class="sight-hp-pill">
+						<span class="sight-badge" data-tone="info">
 							{tr('status.singbox_version', { version: status.singbox_version || '—' })}
 						</span>
 					)
@@ -675,15 +675,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							}
 						/>
 					) : (
-						<div class="overflow-x-auto">
-							<table class="w-full text-left text-xs">
-								<thead class="border-b border-border-subtle text-muted">
+						<div class="sight-table-wrap">
+							<table class="sight-table">
+								<thead>
 									<tr>
 										<SortableTh
 											col="label"
 											sort={nodeSort}
 											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
-											class="px-4 py-2.5 font-medium"
 										>
 											{tr('field.node_label')}
 										</SortableTh>
@@ -691,7 +690,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 											col="type"
 											sort={nodeSort}
 											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
-											class="px-4 py-2.5 font-medium"
 										>
 											{tr('field.outbound_type')}
 										</SortableTh>
@@ -699,7 +697,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 											col="server"
 											sort={nodeSort}
 											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
-											class="px-4 py-2.5 font-medium"
 										>
 											{tr('field.server')}
 										</SortableTh>
@@ -708,48 +705,46 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 											sort={nodeSort}
 											onSort={col => setNodeSort(prev => toggleSort(prev, col))}
 											align="right"
-											class="px-4 py-2.5 font-medium"
 										>
 											{tr('nodes.actions')}
 										</SortableTh>
 									</tr>
 								</thead>
-								<tbody class="divide-y divide-border-subtle">
+								<tbody>
 									{sortedNodes.map(n => {
 										const active = cfg?.active_node === n.id;
 										const lat = latencies[n.id];
 										const latTone = !lat
-											? ''
+											? undefined
 											: !lat.ok || lat.ms >= 400
-												? 'sight-hp-badge-danger'
+												? 'danger'
 												: lat.ms >= 150
-													? 'sight-hp-badge-warn'
-													: 'sight-hp-badge-ok';
+													? 'warning'
+													: 'success';
 										return (
-											<tr key={n.id} class="sight-hp-row">
-												<td class="px-4 py-2.5 font-medium text-heading">
+											<tr key={n.id}>
+												<td class="font-medium text-heading">
 													<div class="flex items-center gap-2">
 														<span class="truncate" title={n.label}>
 															{n.label}
 														</span>
 														{active && (
-															<span class="sight-hp-badge sight-hp-badge-ok">
-																<span class="sight-hp-dot sight-hp-dot-ok" />
+															<span class="sight-badge" data-tone="success">
 																{tr('nodes.active')}
 															</span>
 														)}
 													</div>
 												</td>
-												<td class="px-4 py-2.5">
-													<span class="sight-hp-proto">{n.type}</span>
+												<td>
+													<span class="sight-badge font-mono uppercase">{n.type}</span>
 												</td>
-												<td class="px-4 py-2.5 font-mono text-text tabular-nums">
+												<td class="font-mono text-text tabular-nums">
 													{n.server}:{n.server_port}
 												</td>
-												<td class="px-4 py-2.5 text-right">
+												<td class="text-right">
 													<div class="inline-flex items-center gap-1.5">
 														{lat && (
-															<span class={`sight-hp-badge tabular-nums ${latTone}`}>
+															<span class="sight-badge" data-tone={latTone}>
 																{lat.ok
 																	? tr('nodes.latency_ms', { ms: lat.ms })
 																	: tr('nodes.timeout')}
@@ -1094,11 +1089,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 										class={`sight-hp-diag ${item.ok ? 'sight-hp-diag-ok' : 'sight-hp-diag-fail'}`}
 									>
 										<div class="truncate font-mono text-[11px] text-muted">{item.name}</div>
-										<div class="mt-1 flex items-center gap-1.5 font-semibold text-heading">
+										<div class="mt-1.5">
 											<span
-												class={`sight-hp-dot ${item.ok ? 'sight-hp-dot-ok' : 'sight-hp-dot-fail'}`}
-											/>
-											{item.ok ? tr('diag.ok') : tr('diag.fail')}
+												class="sight-badge"
+												data-tone={item.ok ? 'success' : 'danger'}
+											>
+												{item.ok ? tr('diag.ok') : tr('diag.fail')}
+											</span>
 										</div>
 									</div>
 								))}

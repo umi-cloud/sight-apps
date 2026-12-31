@@ -269,7 +269,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status && (
-						<span class="sight-ab-pill">
+						<span class="sight-badge" data-tone="info">
 							{tr('status.mode_badge', { mode: effectiveModeLabel })}
 						</span>
 					)
