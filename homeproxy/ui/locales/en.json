@@ -73,6 +73,7 @@
   "stream.running": "Running ({percent}%)...",
   "subs.empty": "No subscriptions configured",
   "subs.synced": "Synced {synced} subscription(s), imported {imported} node(s)",
+  "subtitle": "Manage sing-box proxy nodes, subscriptions, routing rules, and LAN device policies.",
   "tab.devices": "Devices",
   "tab.maintenance": "Maintenance",
   "tab.nodes": "Nodes",

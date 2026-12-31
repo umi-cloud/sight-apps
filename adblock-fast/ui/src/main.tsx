@@ -3,11 +3,14 @@ import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Callout,
 	ErrorBanner,
 	FormField,
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	StatusHero,
+	Switch,
 	createAppApi,
 	formatDateTime,
 	formatNumber,
@@ -188,6 +191,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
+				description={tr('subtitle')}
 				actions={
 					<button
 						type="button"
@@ -201,119 +205,104 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && (
-				<div class="sight-card border-[var(--status-success-text)] p-3 text-xs text-heading">
-					{notice}
-				</div>
-			)}
+			{notice && <Callout tone="success">{notice}</Callout>}
 
 			{status && (
-				<SectionCard
-					title={tr('section.status')}
-					actions={
-						<div class="flex flex-wrap gap-1.5">
-							<button
-								type="button"
-								disabled={updating}
-								class={BTN_DEFAULT_CLS}
-								onClick={handleUpdateLists}
-							>
-								{tr('action.update_lists')}
-							</button>
-							{status.enabled &&
-								(status.paused ? (
-									<button
-										type="button"
-										disabled={saving}
-										class={BTN_PRIMARY_CLS}
-										onClick={() => void handlePause(0)}
-									>
-										{tr('action.resume')}
-									</button>
-								) : (
-									<>
+				<div class="space-y-2">
+					<StatusHero
+						tone={!status.enabled ? 'neutral' : status.paused ? 'warning' : 'success'}
+						icon={
+							<span class="text-xs font-bold">
+								{!status.enabled ? 'OFF' : status.paused ? 'PAUSE' : 'ON'}
+							</span>
+						}
+						title={
+							!status.enabled
+								? tr('status.off')
+								: status.paused
+									? tr('status.paused', {
+											mins: Math.max(1, Math.ceil(status.pause_remaining_secs / 60)),
+										})
+									: tr('status.on')
+						}
+						badge={`${tr('status.domains')}: ${formatNumber(status.blocked_domains)}`}
+						subtitle={`${tr('status.effective_mode')}: ${
+							status.effective_mode === 'singbox_ruleset'
+								? tr('mode.singbox_ruleset')
+								: tr('mode.dnsmasq')
+						} · ${
+							status.homeproxy_active
+								? tr('status.homeproxy_detected')
+								: tr('status.homeproxy_idle')
+						}${
+							status.last_updated_ts > 0
+								? ` · ${tr('status.last_updated', { time: formatDateTime(status.last_updated_ts) })}`
+								: ''
+						}`}
+						actions={
+							<div class="flex flex-wrap gap-1.5">
+								<button
+									type="button"
+									disabled={updating}
+									class={BTN_DEFAULT_CLS}
+									onClick={handleUpdateLists}
+								>
+									{tr('action.update_lists')}
+								</button>
+								{status.enabled &&
+									(status.paused ? (
 										<button
 											type="button"
 											disabled={saving}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void handlePause(5)}
+											class={BTN_PRIMARY_CLS}
+											onClick={() => void handlePause(0)}
 										>
-											{tr('action.pause_5')}
+											{tr('action.resume')}
 										</button>
-										<button
-											type="button"
-											disabled={saving}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void handlePause(15)}
-										>
-											{tr('action.pause_15')}
-										</button>
-										<button
-											type="button"
-											disabled={saving}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void handlePause(30)}
-										>
-											{tr('action.pause_30')}
-										</button>
-									</>
-								))}
-							<button
-								type="button"
-								disabled={saving}
-								class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
-								onClick={() => void handleToggle()}
-							>
-								{status.enabled ? tr('action.disable') : tr('action.enable')}
-							</button>
-						</div>
-					}
-				>
-					<div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-						<div>
-							<div class="text-muted">{tr('section.status')}</div>
-							<div class="mt-1 text-base font-bold text-heading">
-								{!status.enabled
-									? tr('status.off')
-									: status.paused
-										? tr('status.paused', {
-												mins: Math.max(1, Math.ceil(status.pause_remaining_secs / 60)),
-											})
-										: tr('status.on')}
+									) : (
+										<>
+											<button
+												type="button"
+												disabled={saving}
+												class={BTN_DEFAULT_CLS}
+												onClick={() => void handlePause(5)}
+											>
+												{tr('action.pause_5')}
+											</button>
+											<button
+												type="button"
+												disabled={saving}
+												class={BTN_DEFAULT_CLS}
+												onClick={() => void handlePause(15)}
+											>
+												{tr('action.pause_15')}
+											</button>
+											<button
+												type="button"
+												disabled={saving}
+												class={BTN_DEFAULT_CLS}
+												onClick={() => void handlePause(30)}
+											>
+												{tr('action.pause_30')}
+											</button>
+										</>
+									))}
+								<button
+									type="button"
+									disabled={saving}
+									class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
+									onClick={() => void handleToggle()}
+								>
+									{status.enabled ? tr('action.disable') : tr('action.enable')}
+								</button>
 							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('status.effective_mode')}</div>
-							<div class="mt-1 font-semibold text-heading">
-								{status.effective_mode === 'singbox_ruleset'
-									? tr('mode.singbox_ruleset')
-									: tr('mode.dnsmasq')}
-							</div>
-							<div class="text-muted">
-								{status.homeproxy_active
-									? tr('status.homeproxy_detected')
-									: tr('status.homeproxy_idle')}
-							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('status.domains')}</div>
-							<div class="mt-1 text-base font-bold tabular-nums text-heading">
-								{formatNumber(status.blocked_domains)}
-							</div>
-							{status.last_updated_ts > 0 && (
-								<div class="text-muted">
-									{tr('status.last_updated', {
-										time: formatDateTime(status.last_updated_ts),
-									})}
-								</div>
-							)}
-						</div>
-					</div>
+						}
+					/>
 					{updating && (
-						<p class="mt-3 text-xs text-muted">{tr('stream.running', { percent })}</p>
+						<p class="px-1 text-xs text-muted">{tr('stream.running', { percent })}</p>
 					)}
-					{logs.length > 0 && <pre class="sight-ab-log mt-2">{logs.join('\n')}</pre>}
-				</SectionCard>
+					{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
+				</div>
 			)}
 
 			<SectionCard title={tr('section.check')}>
@@ -558,16 +547,13 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							</FormField>
 						)}
 
-						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
-							<input
-								type="checkbox"
+						<div class="sm:col-span-2">
+							<Switch
 								checked={cfg.force_dns}
-								onChange={e =>
-									setCfg({ ...cfg, force_dns: (e.target as HTMLInputElement).checked })
-								}
+								onChange={checked => setCfg({ ...cfg, force_dns: checked })}
+								label={tr('field.force_dns')}
 							/>
-							<span>{tr('field.force_dns')}</span>
-						</label>
+						</div>
 					</div>
 				</SectionCard>
 			)}

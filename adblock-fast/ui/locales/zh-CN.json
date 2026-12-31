@@ -33,7 +33,6 @@
   "section.check": "域名拦截检查",
   "section.config": "自定义规则与常规设置",
   "section.sources": "订阅规则源（拦截列表）",
-  "section.status": "过滤状态",
   "status.applied": "广告过滤配置已应用",
   "status.domains": "已拦截域名数",
   "status.effective_mode": "当前生效模式",
@@ -45,5 +44,6 @@
   "status.paused": "已暂停（剩余 {mins} 分钟）",
   "stream.done": "拦截列表更新完成",
   "stream.running": "更新中（{percent}%）...",
+  "subtitle": "通过独立 dnsmasq 或 HomeProxy sing-box 规则集拦截广告与跟踪域名。",
   "title": "广告过滤"
 }

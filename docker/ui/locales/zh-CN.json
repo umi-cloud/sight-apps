@@ -89,5 +89,6 @@
   "tab.images": "镜像",
   "tab.networks": "网络",
   "tab.settings": "设置",
+  "subtitle": "管理容器、镜像、网络、Compose 编排与 Docker 引擎设置。",
   "title": "Docker"
 }

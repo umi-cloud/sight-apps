@@ -89,5 +89,6 @@
   "tab.images": "Images",
   "tab.networks": "Networks",
   "tab.settings": "Settings",
+  "subtitle": "Manage containers, images, networks, Compose stacks, and Docker Engine settings.",
   "title": "Docker"
 }

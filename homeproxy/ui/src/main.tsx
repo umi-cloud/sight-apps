@@ -3,12 +3,15 @@ import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Callout,
 	EmptyState,
 	ErrorBanner,
 	FormField,
 	INPUT_CLS,
 	PageHeader,
 	SectionCard,
+	StatusHero,
+	Switch,
 	Tabs,
 	createAppApi,
 	formatRateBps,
@@ -319,6 +322,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
+				description={tr('subtitle')}
 				actions={
 					<button
 						type="button"
@@ -332,15 +336,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && (
-				<div class="sight-card border-[var(--status-success-text)] p-3 text-xs text-heading">
-					{notice}
-				</div>
-			)}
+			{notice && <Callout tone="success">{notice}</Callout>}
 
 			{status && (
-				<SectionCard
-					title={tr('section.status')}
+				<StatusHero
+					tone={status.running ? 'success' : 'neutral'}
+					icon={<span class="text-sm font-bold">{status.running ? 'ON' : 'OFF'}</span>}
+					title={status.running ? tr('status.running') : tr('status.stopped')}
+					badge={tr('status.singbox_version', { version: status.singbox_version || '-' })}
+					subtitle={`${status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')} · ${tr('status.rules_count', { count: status.rules_count })} · ${tr('clash.connections')}: ${status.clash_api.connections} · ${tr('clash.traffic')}: ${formatRateBps(status.clash_api.download_bps)} / ${formatRateBps(status.clash_api.upload_bps)}`}
 					actions={
 						<div class="flex flex-wrap gap-1.5">
 							{status.running ? (
@@ -372,41 +376,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							</button>
 						</div>
 					}
-				>
-					<div class="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-						<div>
-							<div class="text-muted">{tr('section.status')}</div>
-							<div class="mt-1 font-semibold text-heading">
-								{status.running ? tr('status.running') : tr('status.stopped')}
-							</div>
-							<div class="text-muted">
-								{tr('status.singbox_version', { version: status.singbox_version || '-' })}
-							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('field.clash_api')}</div>
-							<div class="mt-1 font-semibold text-heading">
-								{status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')}
-							</div>
-							<div class="text-muted">
-								{tr('status.rules_count', { count: status.rules_count })}
-							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('clash.connections')}</div>
-							<div class="mt-1 text-base font-bold tabular-nums text-heading">
-								{status.clash_api.connections}
-							</div>
-						</div>
-						<div>
-							<div class="text-muted">{tr('clash.traffic')}</div>
-							<div class="mt-1 font-mono text-heading tabular-nums">
-								{formatRateBps(status.clash_api.download_bps)} /{' '}
-								{formatRateBps(status.clash_api.upload_bps)}
-							</div>
-						</div>
-					</div>
-				</SectionCard>
+				/>
 			)}
 
 			<Tabs
@@ -712,16 +682,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					}
 				>
 					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
-							<input
-								type="checkbox"
+						<div class="sm:col-span-2">
+							<Switch
 								checked={cfg.enabled}
-								onChange={e =>
-									setCfg({ ...cfg, enabled: (e.target as HTMLInputElement).checked })
-								}
+								onChange={checked => setCfg({ ...cfg, enabled: checked })}
+								label={tr('field.enabled')}
 							/>
-							<span>{tr('field.enabled')}</span>
-						</label>
+						</div>
 
 						<FormField label={tr('field.routing_mode')}>
 							<select
@@ -785,19 +752,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							/>
 						</FormField>
 
-						<label class="flex items-center gap-2 text-sm text-heading sm:col-span-2">
-							<input
-								type="checkbox"
+						<div class="sm:col-span-2">
+							<Switch
 								checked={cfg.adblock_ruleset}
-								onChange={e =>
-									setCfg({
-										...cfg,
-										adblock_ruleset: (e.target as HTMLInputElement).checked,
-									})
-								}
+								onChange={checked => setCfg({ ...cfg, adblock_ruleset: checked })}
+								label={tr('field.adblock_ruleset')}
 							/>
-							<span>{tr('field.adblock_ruleset')}</span>
-						</label>
+						</div>
 					</div>
 				</SectionCard>
 			)}

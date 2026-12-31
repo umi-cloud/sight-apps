@@ -52,7 +52,56 @@ declare module '@sight/sdk' {
 
 	export function PageHeader(props: {
 		title: string;
+		description?: string;
+		badge?: ComponentChildren;
 		actions?: ComponentChildren;
+	}): preact.JSX.Element;
+
+	export function Callout(props: {
+		tone?: 'info' | 'warning' | 'danger' | 'success';
+		children: ComponentChildren;
+		action?: ComponentChildren;
+	}): preact.JSX.Element;
+
+	export function StatusHero(props: {
+		tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+		icon: ComponentChildren;
+		title: string;
+		subtitle?: string;
+		badge?: string;
+		actions?: ComponentChildren;
+	}): preact.JSX.Element;
+
+	export function Switch(props: {
+		checked: boolean;
+		onChange: (checked: boolean) => void;
+		label?: string;
+		disabled?: boolean;
+		ariaLabel?: string;
+	}): preact.JSX.Element;
+
+	export function ToggleGroup<T extends string>(props: {
+		items: ReadonlyArray<{ id: T; label: string }>;
+		value: T;
+		onChange: (value: T) => void;
+	}): preact.JSX.Element;
+
+	export function Toolbar(props: {
+		query?: string;
+		onQueryChange?: (value: string) => void;
+		searchPlaceholder?: string;
+		filters?: ComponentChildren;
+		meta?: ComponentChildren;
+		actions?: ComponentChildren;
+	}): preact.JSX.Element;
+
+	export function Drawer(props: {
+		open: boolean;
+		title: string;
+		badge?: ComponentChildren;
+		onClose: () => void;
+		footer?: ComponentChildren;
+		children: ComponentChildren;
 	}): preact.JSX.Element;
 
 	export function SectionCard(props: {

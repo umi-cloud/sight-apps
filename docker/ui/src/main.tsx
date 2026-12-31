@@ -3,7 +3,9 @@ import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Callout,
 	ConfirmModal,
+	Drawer,
 	EmptyState,
 	ErrorBanner,
 	FormField,
@@ -12,6 +14,8 @@ import {
 	SectionCard,
 	TEXTAREA_CLS,
 	Tabs,
+	ToggleGroup,
+	Toolbar,
 	createAppApi,
 	formatBytes,
 	useQueryTab,
@@ -445,6 +449,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
+				description={tr('subtitle')}
 				actions={
 					<div class="flex flex-wrap gap-2">
 						{status?.running && (
@@ -479,14 +484,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
-			{notice && (
-				<div class="sight-card border-[var(--status-success-text)] p-3 text-xs text-heading">
-					{notice}
-				</div>
-			)}
+			{notice && <Callout tone="success">{notice}</Callout>}
 
 			{status && !status.running && (
-				<section class="sight-card p-5 text-sm text-muted">{tr('daemon.offline')}</section>
+				<Callout tone="warning">{tr('daemon.offline')}</Callout>
 			)}
 
 			{status && status.running && (
@@ -536,37 +537,25 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					</div>
 
 					{tab === 'containers' && (
-						<SectionCard
-							title={tr('tab.containers')}
-							actions={
-								<div class="flex flex-wrap items-center gap-2">
-									{(
-										[
-											['all', 'containers.filter_all'],
-											['running', 'containers.filter_running'],
-											['stopped', 'containers.filter_stopped'],
-										] as const
-									).map(([fKey, fLabel]) => (
-										<button
-											key={fKey}
-											type="button"
-											class={stateFilter === fKey ? BTN_PRIMARY_CLS : BTN_DEFAULT_CLS}
-											onClick={() => setStateFilter(fKey)}
-										>
-											{tr(fLabel)}
-										</button>
-									))}
-									<input
-										type="search"
-										value={search}
-										onInput={e => setSearch((e.target as HTMLInputElement).value)}
-										placeholder={tr('containers.search')}
-										class={`${INPUT_CLS} max-w-xs`}
-									/>
-								</div>
-							}
-							flush
-						>
+						<SectionCard title={tr('tab.containers')} flush>
+							<div class="border-b border-border-subtle px-5 py-3">
+								<Toolbar
+									query={search}
+									onQueryChange={setSearch}
+									searchPlaceholder={tr('containers.search')}
+									filters={
+										<ToggleGroup<ContainerStateFilter>
+											value={stateFilter}
+											onChange={setStateFilter}
+											items={[
+												{ id: 'all', label: tr('containers.filter_all') },
+												{ id: 'running', label: tr('containers.filter_running') },
+												{ id: 'stopped', label: tr('containers.filter_stopped') },
+											]}
+										/>
+									}
+								/>
+							</div>
 							{visibleContainers.length === 0 ? (
 								<EmptyState message={tr('containers.empty')} />
 							) : (
@@ -962,70 +951,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				</>
 			)}
 
-			{showCreate && status?.running && (
-				<SectionCard
-					title={tr('create.title')}
-					actions={
+			<Drawer
+				open={showCreate && Boolean(status?.running)}
+				title={tr('create.title')}
+				onClose={() => setShowCreate(false)}
+				footer={
+					<div class="flex justify-end gap-2">
 						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setShowCreate(false)}>
 							{tr('common.close')}
 						</button>
-					}
-				>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<FormField label={tr('create.image')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={createImage}
-								onInput={e => setCreateImage((e.target as HTMLInputElement).value)}
-							/>
-						</FormField>
-						<FormField label={tr('create.name')}>
-							<input
-								type="text"
-								class={INPUT_CLS}
-								value={createName}
-								onInput={e => setCreateName((e.target as HTMLInputElement).value)}
-							/>
-						</FormField>
-						<FormField label={tr('create.restart')}>
-							<select
-								class={INPUT_CLS}
-								value={createRestart}
-								onChange={e => setCreateRestart((e.target as HTMLSelectElement).value)}
-							>
-								<option value="unless-stopped">unless-stopped</option>
-								<option value="always">always</option>
-								<option value="on-failure">on-failure</option>
-								<option value="no">no</option>
-							</select>
-						</FormField>
-						<FormField label={tr('create.ports')}>
-							<textarea
-								rows={3}
-								class={TEXTAREA_CLS}
-								value={createPorts}
-								onInput={e => setCreatePorts((e.target as HTMLTextAreaElement).value)}
-							/>
-						</FormField>
-						<FormField label={tr('create.binds')}>
-							<textarea
-								rows={3}
-								class={TEXTAREA_CLS}
-								value={createBinds}
-								onInput={e => setCreateBinds((e.target as HTMLTextAreaElement).value)}
-							/>
-						</FormField>
-						<FormField label={tr('create.env')}>
-							<textarea
-								rows={3}
-								class={TEXTAREA_CLS}
-								value={createEnv}
-								onInput={e => setCreateEnv((e.target as HTMLTextAreaElement).value)}
-							/>
-						</FormField>
-					</div>
-					<div class="mt-3 flex justify-end">
 						<button
 							type="button"
 							disabled={busyId === 'create' || createImage.trim() === ''}
@@ -1035,19 +969,76 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							{tr('create.submit')}
 						</button>
 					</div>
-				</SectionCard>
-			)}
+				}
+			>
+				<div class="space-y-3">
+					<FormField label={tr('create.image')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={createImage}
+							onInput={e => setCreateImage((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('create.name')}>
+						<input
+							type="text"
+							class={INPUT_CLS}
+							value={createName}
+							onInput={e => setCreateName((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('create.restart')}>
+						<select
+							class={INPUT_CLS}
+							value={createRestart}
+							onChange={e => setCreateRestart((e.target as HTMLSelectElement).value)}
+						>
+							<option value="unless-stopped">unless-stopped</option>
+							<option value="always">always</option>
+							<option value="on-failure">on-failure</option>
+							<option value="no">no</option>
+						</select>
+					</FormField>
+					<FormField label={tr('create.ports')}>
+						<textarea
+							rows={3}
+							class={TEXTAREA_CLS}
+							value={createPorts}
+							onInput={e => setCreatePorts((e.target as HTMLTextAreaElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('create.binds')}>
+						<textarea
+							rows={3}
+							class={TEXTAREA_CLS}
+							value={createBinds}
+							onInput={e => setCreateBinds((e.target as HTMLTextAreaElement).value)}
+						/>
+					</FormField>
+					<FormField label={tr('create.env')}>
+						<textarea
+							rows={3}
+							class={TEXTAREA_CLS}
+							value={createEnv}
+							onInput={e => setCreateEnv((e.target as HTMLTextAreaElement).value)}
+						/>
+					</FormField>
+				</div>
+			</Drawer>
 
-			{detail && (
-				<SectionCard
-					title={tr('detail.title', { name: detail.name })}
-					actions={
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setDetail(null)}>
-							{tr('common.close')}
-						</button>
-					}
-				>
-					<div class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+			<Drawer
+				open={detail != null}
+				title={detail ? tr('detail.title', { name: detail.name }) : ''}
+				onClose={() => setDetail(null)}
+				footer={
+					<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setDetail(null)}>
+						{tr('common.close')}
+					</button>
+				}
+			>
+				{detail && (
+					<div class="space-y-3 text-xs">
 						<div>
 							<div class="text-muted">{tr('detail.restart_policy')}</div>
 							<div class="mt-0.5 font-mono text-heading">{detail.restart_policy}</div>
@@ -1062,58 +1053,64 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						</div>
 						<div>
 							<div class="text-muted">{tr('detail.mounts')}</div>
-							<div class="mt-0.5 font-mono text-heading">{detail.mounts.join('\n') || '-'}</div>
+							<div class="mt-0.5 font-mono text-heading whitespace-pre-wrap">
+								{detail.mounts.join('\n') || '-'}
+							</div>
 						</div>
-						<div class="sm:col-span-2">
+						<div>
 							<div class="text-muted">{tr('detail.env')}</div>
 							<pre class="sight-docker-terminal mt-1">{detail.env.join('\n') || '-'}</pre>
 						</div>
 					</div>
-				</SectionCard>
-			)}
+				)}
+			</Drawer>
 
-			{logsTarget && (
-				<SectionCard
-					title={tr('logs.title', { name: logsTarget.name })}
-					actions={
-						<div class="flex items-center gap-2">
-							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
-								{tr('action.clear')}
-							</button>
-							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogsTarget(null)}>
-								{tr('common.close')}
-							</button>
-						</div>
-					}
-				>
-					<pre ref={logsPreRef} class="sight-docker-terminal">
-						{logLines.length > 0 ? logLines.join('\n') : tr('logs.empty')}
-					</pre>
-				</SectionCard>
-			)}
+			<Drawer
+				open={logsTarget != null}
+				title={logsTarget ? tr('logs.title', { name: logsTarget.name }) : ''}
+				onClose={() => setLogsTarget(null)}
+				footer={
+					<div class="flex justify-end gap-2">
+						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
+							{tr('action.clear')}
+						</button>
+						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogsTarget(null)}>
+							{tr('common.close')}
+						</button>
+					</div>
+				}
+			>
+				<pre ref={logsPreRef} class="sight-docker-terminal">
+					{logLines.length > 0 ? logLines.join('\n') : tr('logs.empty')}
+				</pre>
+			</Drawer>
 
-			{execTarget && (
-				<SectionCard
-					title={tr('exec.title', { name: execTarget.name })}
-					actions={
-						<div class="flex flex-wrap items-center gap-2">
-							<label class="flex items-center gap-1 text-xs text-muted">
-								<span>{tr('exec.shell')}</span>
-								<select
-									class={`${INPUT_CLS} !h-8 !w-auto`}
-									value={execShell}
-									onChange={e => setExecShell((e.target as HTMLSelectElement).value as ExecShell)}
-								>
-									<option value="/bin/sh">/bin/sh</option>
-									<option value="/bin/bash">/bin/bash</option>
-									<option value="/bin/ash">/bin/ash</option>
-								</select>
-							</label>
-							<span class="text-xs text-muted">
-								{execConnected
-									? tr('exec.connected', { shell: execShell })
-									: tr('exec.disconnected')}
-							</span>
+			<Drawer
+				open={execTarget != null}
+				title={execTarget ? tr('exec.title', { name: execTarget.name }) : ''}
+				badge={
+					<span class="text-xs text-muted">
+						{execConnected
+							? tr('exec.connected', { shell: execShell })
+							: tr('exec.disconnected')}
+					</span>
+				}
+				onClose={() => setExecTarget(null)}
+				footer={
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<label class="flex items-center gap-1.5 text-xs text-muted">
+							<span>{tr('exec.shell')}</span>
+							<select
+								class={`${INPUT_CLS} !h-8 !w-auto`}
+								value={execShell}
+								onChange={e => setExecShell((e.target as HTMLSelectElement).value as ExecShell)}
+							>
+								<option value="/bin/sh">/bin/sh</option>
+								<option value="/bin/bash">/bin/bash</option>
+								<option value="/bin/ash">/bin/ash</option>
+							</select>
+						</label>
+						<div class="flex gap-2">
 							<button
 								type="button"
 								disabled={!execConnected}
@@ -1129,36 +1126,36 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								{tr('common.close')}
 							</button>
 						</div>
-					}
-				>
-					<pre ref={execPreRef} class="sight-docker-terminal">
-						{execOutput}
-					</pre>
-					<div class="mt-2 flex gap-2">
-						<input
-							type="text"
-							value={execInput}
-							onInput={e => setExecInput((e.target as HTMLInputElement).value)}
-							onKeyDown={e => {
-								if (e.key === 'Enter') {
-									e.preventDefault();
-									sendExecCommand();
-								}
-							}}
-							placeholder={tr('exec.input_placeholder')}
-							class={INPUT_CLS}
-						/>
-						<button
-							type="button"
-							disabled={!execConnected}
-							class={BTN_PRIMARY_CLS}
-							onClick={sendExecCommand}
-						>
-							{tr('exec.send')}
-						</button>
 					</div>
-				</SectionCard>
-			)}
+				}
+			>
+				<pre ref={execPreRef} class="sight-docker-terminal">
+					{execOutput}
+				</pre>
+				<div class="mt-2 flex gap-2">
+					<input
+						type="text"
+						value={execInput}
+						onInput={e => setExecInput((e.target as HTMLInputElement).value)}
+						onKeyDown={e => {
+							if (e.key === 'Enter') {
+								e.preventDefault();
+								sendExecCommand();
+							}
+						}}
+						placeholder={tr('exec.input_placeholder')}
+						class={INPUT_CLS}
+					/>
+					<button
+						type="button"
+						disabled={!execConnected}
+						class={BTN_PRIMARY_CLS}
+						onClick={sendExecCommand}
+					>
+						{tr('exec.send')}
+					</button>
+				</div>
+			</Drawer>
 
 			<ConfirmModal
 				open={confirmRemove != null}

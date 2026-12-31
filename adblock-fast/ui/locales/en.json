@@ -33,7 +33,6 @@
   "section.check": "Domain Lookup",
   "section.config": "Custom Rules & Settings",
   "section.sources": "Blocklist Subscriptions",
-  "section.status": "Filtering Status",
   "status.applied": "Adblock-Fast configuration applied",
   "status.domains": "Blocked Domains",
   "status.effective_mode": "Effective Mode",
@@ -45,5 +44,6 @@
   "status.paused": "Paused ({mins} min remaining)",
   "stream.done": "Blocklists updated",
   "stream.running": "Updating ({percent}%)...",
+  "subtitle": "Block ads and trackers via standalone dnsmasq or HomeProxy sing-box rulesets.",
   "title": "Adblock-Fast"
 }
