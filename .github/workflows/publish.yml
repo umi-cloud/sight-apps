@@ -1,0 +1,101 @@
+# 编出全部 sight-<id> 应用包（含前端 .gz 与 sight-docker 静态 aarch64 二进制），
+# 生成签名的 apk 源（packages.adb）与 catalog.json，发布到 sight-apps 的 gh-pages（及可选自建源）。
+name: 发布应用源
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/**'
+      - 'homeproxy/**'
+      - 'adblock-fast/**'
+      - 'sight-app.mk'
+      - 'scripts/**'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 构建应用前端产物（含 .gz 预压缩）
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run check:i18n
+          npm test
+          npm run build:apps
+
+      - name: 构建 sight-docker 静态 aarch64-unknown-linux-musl 二进制
+        working-directory: docker/backend
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --locked --release --target aarch64-unknown-linux-musl
+          mkdir -p ../dist/aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/sight-docker ../dist/aarch64-unknown-linux-musl/docker
+          readelf -h ../dist/aarch64-unknown-linux-musl/docker | grep -q 'AArch64'
+          if readelf -l ../dist/aarch64-unknown-linux-musl/docker | grep -q 'PT_INTERP'; then
+            echo "ERROR: sight-docker must be statically linked" >&2
+            exit 1
+          fi
+
+      - name: OpenWrt SDK 编包并签名索引
+        env:
+          SIGN_KEY: ${{ secrets.SIGHT_APPS_SIGN_KEY }}
+          SDK_IMAGE: ${{ vars.SDK_IMAGE || 'immortalwrt/sdk:armsr-armv8-openwrt-25.12' }}
+        run: |
+          [ -n "$SIGN_KEY" ] || { echo "缺少仓库密钥 SIGHT_APPS_SIGN_KEY" >&2; exit 1; }
+          mkdir -p out && chmod 777 out
+          docker run --rm -e SIGN_KEY \
+            -v "$PWD:/src:ro" -v "$PWD/out:/out" \
+            "$SDK_IMAGE" sh /src/scripts/build-repo.sh /src /out
+
+      - name: 发布到 gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: out
+          keep_files: true
+          commit_message: chore: 发布 Sight 应用源
+
+      - name: 同步到自建源 repo.chinac.net（可选）
+        env:
+          REPO_SSH_KEY: ${{ secrets.REPO_SSH_KEY }}
+          REPO_HOST: ${{ vars.REPO_HOST || '173.242.120.232' }}
+          REPO_USER: ${{ vars.REPO_USER || 'root' }}
+          REPO_PORT: ${{ vars.REPO_PORT || '22' }}
+          REPO_PATH: ${{ vars.REPO_PATH || '/srv/umiwrt-repo/apps' }}
+          REPO_HOST_KEY: ${{ vars.REPO_HOST_KEY }}
+        run: |
+          if [ -z "$REPO_SSH_KEY" ]; then
+            echo "未配置 REPO_SSH_KEY，跳过自建源同步"
+            exit 0
+          fi
+          key="$(mktemp)"
+          kh="$(mktemp)"
+          trap 'rm -f "$key" "$kh"' EXIT
+          printf '%s\n' "$REPO_SSH_KEY" > "$key"
+          chmod 600 "$key"
+          if [ -n "$REPO_HOST_KEY" ]; then
+            printf '%s\n' "$REPO_HOST_KEY" > "$kh"
+            ssh_opts="-i $key -p $REPO_PORT -o UserKnownHostsFile=$kh -o StrictHostKeyChecking=yes"
+          else
+            ssh_opts="-i $key -p $REPO_PORT -o StrictHostKeyChecking=accept-new"
+          fi
+          ssh $ssh_opts "$REPO_USER@$REPO_HOST" "mkdir -p '$REPO_PATH'"
+          rsync -av --chmod=D755,F644 -e "ssh $ssh_opts" out/ "$REPO_USER@$REPO_HOST:$REPO_PATH/"
+          ssh $ssh_opts "$REPO_USER@$REPO_HOST" "chown -R www-data:www-data '$REPO_PATH'"
