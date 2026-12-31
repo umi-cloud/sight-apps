@@ -257,11 +257,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [volDriver, setVolDriver] = useState('local');
 
 	// 镜像拉取流与仓库搜索
-	const [pullRef, setPullRef] = useState('');
+	const [imageQuery, setImageQuery] = useState('');
 	const [pulling, setPulling] = useState(false);
 	const [pullingRef, setPullingRef] = useState('');
 	const [pullLogs, setPullLogs] = useState<string[]>([]);
-	const [marketQuery, setMarketQuery] = useState('');
 	const [marketSearching, setMarketSearching] = useState(false);
 	const [marketResults, setMarketResults] = useState<DockerImageSearchItem[] | null>(null);
 	const pullWsRef = useRef<WebSocket | null>(null);
@@ -646,7 +645,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	};
 
 	const handleSearchMarket = async () => {
-		const term = marketQuery.trim();
+		const term = imageQuery.trim();
 		if (!term) {
 			setMarketResults(null);
 			return;
@@ -667,7 +666,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	};
 
 	const startPullImage = (overrideRef?: string) => {
-		const image = (overrideRef ?? pullRef).trim();
+		const image = (overrideRef ?? imageQuery).trim();
 		if (!isValidImageInput(image)) {
 			setError(new Error(tr('images.pull_invalid')));
 			return;
@@ -694,7 +693,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					setPulling(false);
 					setPullLogs(prev => [...prev, tr('images.pull_done')]);
 					pushToast(tr('images.pull_done'), 'success');
-					if (!overrideRef) setPullRef('');
+					if (!overrideRef) setImageQuery('');
 					void loadAll();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					setPulling(false);
@@ -776,12 +775,12 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		return sortCollator.compare(a.name, b.name) * mult;
 	});
 
-	const imageQuery = imageSearch.trim().toLowerCase();
+	const localImageQuery = imageSearch.trim().toLowerCase();
 	const sortedImages = images
 		.filter(img => {
-			if (!imageQuery) return true;
+			if (!localImageQuery) return true;
 			const tag = primaryImageTag(img).toLowerCase();
-			return tag.includes(imageQuery) || img.short_id.toLowerCase().includes(imageQuery);
+			return tag.includes(localImageQuery) || img.short_id.toLowerCase().includes(localImageQuery);
 		})
 		.sort((a, b) => {
 			const mult = imageSort.dir === 'asc' ? 1 : -1;
@@ -1090,43 +1089,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 					{tab === 'images' && (
 						<div class="space-y-4">
-							<SectionCard
-								title={tr('market.search_title')}
-								icon={<SearchIcon />}
-								actions={
-									<div class="flex flex-wrap items-center gap-2">
-										<input
-											type="text"
-											value={pullRef}
-											onInput={e => setPullRef((e.target as HTMLInputElement).value)}
-											onKeyDown={e => {
-												if (e.key === 'Enter') {
-													e.preventDefault();
-													startPullImage();
-												}
-											}}
-											placeholder={tr('images.pull_placeholder')}
-											class={`${INPUT_CLS} max-w-xs`}
-										/>
-										<button
-											type="button"
-											disabled={pulling || pullRef.trim() === ''}
-											class={BTN_PRIMARY_CLS}
-											onClick={() => startPullImage()}
-										>
-											{tr('action.pull')}
-										</button>
-									</div>
-								}
-							>
+							<SectionCard title={tr('market.search_title')} icon={<SearchIcon />}>
 								<div class="space-y-3">
 									<div class="flex flex-wrap items-center gap-2">
 										<input
 											type="text"
 											class={`${INPUT_CLS} min-w-60 flex-1`}
-											value={marketQuery}
+											value={imageQuery}
 											placeholder={tr('market.search_placeholder')}
-											onInput={e => setMarketQuery((e.target as HTMLInputElement).value)}
+											onInput={e => setImageQuery((e.target as HTMLInputElement).value)}
 											onKeyDown={e => {
 												if (e.key === 'Enter') {
 													e.preventDefault();
@@ -1136,18 +1107,26 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 										/>
 										<button
 											type="button"
-											disabled={marketSearching || marketQuery.trim() === ''}
+											disabled={marketSearching || imageQuery.trim() === ''}
 											class={BTN_DEFAULT_CLS}
 											onClick={() => void handleSearchMarket()}
 										>
 											{marketSearching ? tr('market.searching') : tr('market.search_btn')}
+										</button>
+										<button
+											type="button"
+											disabled={pulling || imageQuery.trim() === ''}
+											class={BTN_PRIMARY_CLS}
+											onClick={() => startPullImage()}
+										>
+											{tr('action.pull')}
 										</button>
 										{marketResults !== null && (
 											<button
 												type="button"
 												class={BTN_DEFAULT_CLS}
 												onClick={() => {
-													setMarketQuery('');
+													setImageQuery('');
 													setMarketResults(null);
 												}}
 											>
