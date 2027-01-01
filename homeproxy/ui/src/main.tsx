@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import './page.css';
 import {
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	Callout,
 	ConfirmModal,
 	ErrorBanner,
 	PageHeader,
@@ -26,7 +28,8 @@ import {
 } from '@sight/sdk';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
-	ActivityIcon,
+	ArrowDownIcon,
+	ArrowUpIcon,
 	GlobeIcon,
 	LayersIcon,
 	LinkIcon,
@@ -35,6 +38,7 @@ import {
 	SquareIcon,
 } from './icons';
 import {
+	splitValueUnit,
 	validateHomeProxyConfig,
 	type DiagnoseCheck,
 	type HomeProxyConfig,
@@ -472,7 +476,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll(false)} />}
 
-			{loading && !status && <PageSkeleton cards={3} />}
+			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && (
 				<div class="space-y-3">
@@ -520,23 +524,61 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						}
 					/>
 
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<StatCard
-							label={tr('clash.connections')}
-							value={formatNumber(status.clash_api.connections)}
-							icon={<LinkIcon />}
-						/>
-						<StatCard
-							label={tr('clash.traffic')}
-							value={`${formatRateBps(status.clash_api.download_bps)} / ${formatRateBps(status.clash_api.upload_bps)}`}
-							icon={<ActivityIcon />}
-						/>
-						<StatCard
-							label={tr('section.nodes')}
-							value={formatNumber(nodes.length)}
-							icon={<LayersIcon />}
-						/>
-					</div>
+					{status.running &&
+						status.rules_count === 0 &&
+						savedCfg?.routing_mode !== 'global' &&
+						savedCfg?.routing_mode !== 'direct' && (
+							<Callout
+								tone="warning"
+								title={tr('status.rules_missing_title')}
+								action={
+									<button
+										type="button"
+										disabled={rulesStatus === 'running'}
+										class={BTN_DEFAULT_SM_CLS}
+										onClick={() => {
+											setTab('maintenance');
+											startUpdateRules();
+										}}
+									>
+										{tr('action.update_rules')}
+									</button>
+								}
+							>
+								{tr('status.rules_missing_desc')}
+							</Callout>
+						)}
+
+					{(() => {
+						const dl = splitValueUnit(formatRateBps(status.clash_api.download_bps));
+						const ul = splitValueUnit(formatRateBps(status.clash_api.upload_bps));
+						return (
+							<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+								<StatCard
+									label={tr('clash.connections')}
+									value={formatNumber(status.clash_api.connections)}
+									icon={<LinkIcon />}
+								/>
+								<StatCard
+									label={tr('clash.download')}
+									value={dl.value}
+									unit={dl.unit}
+									icon={<ArrowDownIcon />}
+								/>
+								<StatCard
+									label={tr('clash.upload')}
+									value={ul.value}
+									unit={ul.unit}
+									icon={<ArrowUpIcon />}
+								/>
+								<StatCard
+									label={tr('section.nodes')}
+									value={formatNumber(nodes.length)}
+									icon={<LayersIcon />}
+								/>
+							</div>
+						);
+					})()}
 				</div>
 			)}
 

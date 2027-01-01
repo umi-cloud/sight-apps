@@ -109,6 +109,15 @@ export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
 	return null;
 }
 
+/** 将形如 "51.81 Mbps" 的带单位指标拆分为数值与单位，供 StatCard 分别渲染主数字与小号单位。 */
+export function splitValueUnit(formatted: string): { value: string; unit?: string } {
+	const trimmed = formatted.trim();
+	const idx = trimmed.indexOf(' ');
+	if (idx <= 0) return { value: trimmed };
+	const unit = trimmed.slice(idx + 1).trim();
+	return unit ? { value: trimmed.slice(0, idx), unit } : { value: trimmed };
+}
+
 function decodeBase64Utf8(raw: string): string | null {
 	const cleaned = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
 	if (!cleaned) return '';

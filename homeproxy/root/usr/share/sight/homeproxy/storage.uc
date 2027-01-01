@@ -17,7 +17,7 @@ function create_storage(c, paths) {
 		return {
 			enabled: false,
 			active_node: '',
-			routing_mode: 'gfwlist',
+			routing_mode: 'bypass_cn',
 			proxy_mode: 'redirect_tproxy',
 			outbound_type: 'vless',
 			server: '',

@@ -655,10 +655,20 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				c.emit_ndjson({ type: 'progress', percent: item.pct, message: 'Updated ' + item.name });
 			}
 			c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Downloaded %d ruleset files', updated) });
-			c.with_lock(paths.LOCK_FILE, () => {
+			let should_reload = c.with_lock(paths.LOCK_FILE, () => {
 				c.safe_unlink(paths.CN_IPV4_FILE);
 				renderer.refresh_cn_ipv4_cache(true);
+				let cfg = storage.load_config();
+				if (!cfg.enabled || !is_running())
+					return false;
+				let nodes = storage.load_nodes();
+				let r = renderer.render_and_write(cfg, nodes, true);
+				return !!r.ok;
 			});
+			if (should_reload) {
+				c.emit_ndjson({ type: 'log', level: 'info', line: 'Reloading sing-box with updated rulesets' });
+				apply_service_state(true);
+			}
 		}
 		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Ruleset update complete' });
 		c.emit_ndjson({ type: 'done', data: { updated: true, ruleset_dir: paths.RULESET_DIR } });

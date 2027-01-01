@@ -13,6 +13,7 @@ import {
 import {
 	filterNodes,
 	parseShareLink,
+	splitValueUnit,
 	validateHomeProxyConfig,
 	type HomeProxyConfig,
 	type HomeProxyNode,
@@ -80,6 +81,9 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			'error.invalid_port',
 		);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
+		expect(splitValueUnit('51.81 Mbps')).toEqual({ value: '51.81', unit: 'Mbps' });
+		expect(splitValueUnit('0 bps')).toEqual({ value: '0', unit: 'bps' });
+		expect(splitValueUnit('42')).toEqual({ value: '42' });
 
 		// IPv6 字面量应去掉外层方括号
 		const vlessIpv6 = parseShareLink('vless://uuid-123@[2001:db8::1]:8443?sni=cdn.example.com#IPv6-HK');
@@ -156,8 +160,31 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(schedRes).toEqual({ ok: true, sub_schedule: 'daily' });
 			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain('# sight-homeproxy-sub');
 
+			// 无规则集文件时，gfwlist 与 bypass_cn 均回落 final=proxy 避免首次启用境外站点全直连超时
+			runExec(
+				'save-config',
+				{
+					enabled: true,
+					active_node: 'legacy-1',
+					routing_mode: 'gfwlist',
+					proxy_mode: 'redirect_tproxy',
+				},
+				env,
+			);
+			const gfwNoRules = JSON.parse(runExec('render', {}, env));
+			const gfwNoRulesDoc = JSON.parse(fs.readFileSync(gfwNoRules.config_path, 'utf8'));
+			expect(gfwNoRulesDoc.route.final).toBe('proxy');
+
 			// 准备规则集与多行域名/CIDR/域名型国内 DoH/adblock_ruleset=false
 			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-geolocation-!cn.srs'), 'srs');
+			const gfwWithRules = JSON.parse(runExec('render', {}, env));
+			const gfwWithRulesDoc = JSON.parse(fs.readFileSync(gfwWithRules.config_path, 'utf8'));
+			expect(gfwWithRulesDoc.route.final).toBe('direct');
+			expect(gfwWithRulesDoc.route.rules).toEqual(
+				expect.arrayContaining([{ rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' }]),
+			);
+
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'srs');
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/cn_ipv4.txt'), '1.0.1.0/24, 114.114.114.0/24\n');

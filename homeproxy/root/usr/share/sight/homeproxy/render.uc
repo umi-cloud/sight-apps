@@ -362,10 +362,19 @@ function create_renderer(c, paths, storage, parser) {
 			if (length(cn_sets) > 0)
 				push(route_rules, { rule_set: cn_sets, outbound: 'direct' });
 		} else {
-			// gfwlist：未下载规则集时也保持 direct 兜底，避免首次安装静默变全局代理
-			route_final = 'direct';
-			if (has_geosite_noncn)
+			// gfwlist：具备 geolocation-!cn 规则集时仅代理境外域名并直连兜底；
+			// 尚未下载规则集时回落到 proxy 兜底（若有 CN 规则集先绕过大陆），避免首次启用后境外站点全部直连超时
+			if (has_geosite_noncn) {
 				push(route_rules, { rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' });
+				route_final = 'direct';
+			} else {
+				let cn_sets = [];
+				if (has_geosite_cn) push(cn_sets, 'geosite-cn');
+				if (has_geoip_cn) push(cn_sets, 'geoip-cn');
+				if (length(cn_sets) > 0)
+					push(route_rules, { rule_set: cn_sets, outbound: 'direct' });
+				route_final = 'proxy';
+			}
 		}
 		push(route_rules, { ip_is_private: true, outbound: 'direct' });
 
