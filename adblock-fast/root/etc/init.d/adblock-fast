@@ -1,0 +1,22 @@
+#!/bin/sh /etc/rc.common
+# Sight Adblock-Fast procd 服务脚本：
+# 负责开机后重建 tmpfs 下的 /tmp/dnsmasq.<cfg>.d/sight-adblock.conf 并对账暂停到期与强制 DNS 规则。
+
+START=96
+STOP=10
+
+BIN="/usr/libexec/sight/adblock-fast"
+
+start() {
+	[ -x "$BIN" ] || return 0
+	"$BIN" sync </dev/null >/dev/null 2>&1 || true
+}
+
+reload() {
+	start
+}
+
+stop() {
+	[ -x "$BIN" ] || return 0
+	"$BIN" cleanup-runtime </dev/null >/dev/null 2>&1 || true
+}

@@ -1,6 +1,6 @@
 {
   "id": "homeproxy",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "sdk": 1,
   "minSdkMinor": 0,
   "description": {
@@ -30,6 +30,7 @@
       "status": ["/usr/libexec/sight/homeproxy", "status"],
       "get_config": ["/usr/libexec/sight/homeproxy", "get-config"],
       "save_config": ["/usr/libexec/sight/homeproxy", "save-config"],
+      "save_sub_schedule": ["/usr/libexec/sight/homeproxy", "save-sub-schedule"],
       "apply": ["/usr/libexec/sight/homeproxy", "apply"],
       "service": ["/usr/libexec/sight/homeproxy", "service"],
       "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],
@@ -41,11 +42,12 @@
       "save_subscription": ["/usr/libexec/sight/homeproxy", "save-subscription"],
       "delete_subscription": ["/usr/libexec/sight/homeproxy", "delete-subscription"],
       "sync_subscriptions": ["/usr/libexec/sight/homeproxy", "sync-subscriptions"],
+      "sync_subscriptions_stream": ["/usr/libexec/sight/homeproxy", "sync-subscriptions-stream"],
       "test_node": ["/usr/libexec/sight/homeproxy", "test-node"],
       "logs": ["/usr/libexec/sight/homeproxy", "logs"],
       "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"]
     },
-    "streamActions": ["update_rules"],
+    "streamActions": ["update_rules", "sync_subscriptions_stream"],
     "services": ["homeproxy"]
   }
 }

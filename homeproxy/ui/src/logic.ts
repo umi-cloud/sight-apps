@@ -109,17 +109,30 @@ export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
 	return null;
 }
 
-/// 解析常见代理分享链接（vless / vmess / trojan / hysteria2 / ss）为标准节点结构（含 Reality 与 WS/gRPC 传输参数）。
+function decodeBase64Utf8(raw: string): string | null {
+	const cleaned = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+	if (!cleaned) return '';
+	const mod = cleaned.length % 4;
+	if (mod === 1) return null;
+	const padded = mod === 2 ? `${cleaned}==` : mod === 3 ? `${cleaned}=` : cleaned;
+	const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+	return new TextDecoder().decode(bytes);
+}
+
+function stripIpv6Brackets(host: string): string {
+	return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+/// 解析常见代理分享链接（vless / vmess / trojan / hysteria2 / ss）为标准节点结构（与后端 parser.uc 保持一致）。
 export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 	const line = raw.trim();
 	if (!line) return null;
 	try {
 		if (line.startsWith('vmess://')) {
-			const b64 = line.slice(8).replace(/-/g, '+').replace(/_/g, '/');
-			const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-			const decoded = new TextDecoder().decode(bytes);
+			const decoded = decodeBase64Utf8(line.slice(8));
+			if (!decoded) return null;
 			const obj = JSON.parse(decoded) as Record<string, unknown>;
-			const srv = typeof obj.add === 'string' ? obj.add.trim() : '';
+			const srv = typeof obj.add === 'string' ? stripIpv6Brackets(obj.add.trim()) : '';
 			if (!srv) return null;
 			const port = Number(obj.port) || 443;
 			const ps = typeof obj.ps === 'string' && obj.ps.trim() ? obj.ps.trim() : `${srv}:${port}`;
@@ -148,12 +161,22 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				insecure: false,
 			};
 		}
-		if (line.startsWith('vless://') || line.startsWith('trojan://') || line.startsWith('hysteria2://') || line.startsWith('hy2://')) {
+		if (
+			line.startsWith('vless://') ||
+			line.startsWith('trojan://') ||
+			line.startsWith('hysteria2://') ||
+			line.startsWith('hy2://')
+		) {
 			const normalized = line.startsWith('hy2://') ? `hysteria2://${line.slice(6)}` : line;
 			const u = new URL(normalized);
 			const proto = u.protocol.replace(':', '') as OutboundType;
 			const port = Number(u.port) || 443;
-			if (!u.hostname) return null;
+			const host = stripIpv6Brackets(u.hostname);
+			if (!host) return null;
+			// 兼容 Trojan / Hysteria2 密码含冒号（URL 解析会拆成 username + password）
+			const rawSecret = u.password
+				? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`
+				: decodeURIComponent(u.username);
 			const pbk = u.searchParams.get('pbk') ?? '';
 			const rawSec = (u.searchParams.get('security') ?? '').toLowerCase();
 			const security: NodeSecurity =
@@ -167,13 +190,13 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				rawType === 'ws' || rawType === 'grpc' || rawType === 'httpupgrade' ? rawType : 'tcp';
 			const rawInsec = u.searchParams.get('insecure') ?? u.searchParams.get('allowInsecure') ?? '';
 			return {
-				label: decodeURIComponent(u.hash.replace(/^#/, '')) || `${u.hostname}:${port}`,
+				label: decodeURIComponent(u.hash.replace(/^#/, '')) || `${host}:${port}`,
 				type: proto,
-				server: u.hostname,
+				server: host,
 				server_port: port,
-				secret: decodeURIComponent(u.username),
+				secret: rawSecret,
 				ss_method: '2022-blake3-aes-128-gcm',
-				sni: u.searchParams.get('sni') ?? u.searchParams.get('peer') ?? u.hostname,
+				sni: u.searchParams.get('sni') ?? u.searchParams.get('peer') ?? host,
 				security,
 				flow: u.searchParams.get('flow') ?? '',
 				pbk,
@@ -186,25 +209,51 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 			};
 		}
 		if (line.startsWith('ss://')) {
-			const u = new URL(line);
+			let rest = line.slice(5);
+			let label = '';
+			const hashIdx = rest.indexOf('#');
+			if (hashIdx >= 0) {
+				label = decodeURIComponent(rest.slice(hashIdx + 1));
+				rest = rest.slice(0, hashIdx);
+			}
+			const qIdx = rest.indexOf('?');
+			if (qIdx >= 0) rest = rest.slice(0, qIdx);
+
+			let normalized = `ss://${rest}`;
+			if (!rest.includes('@')) {
+				const decAll = decodeBase64Utf8(rest);
+				if (!decAll || !decAll.includes('@')) return null;
+				const at = decAll.lastIndexOf('@');
+				const ui = decAll.slice(0, at);
+				const hp = decAll.slice(at + 1);
+				const sep = ui.indexOf(':');
+				if (sep <= 0) return null;
+				const m = encodeURIComponent(ui.slice(0, sep));
+				const p = encodeURIComponent(ui.slice(sep + 1));
+				normalized = `ss://${m}:${p}@${hp}`;
+			}
+			const u = new URL(normalized);
+			const host = stripIpv6Brackets(u.hostname);
+			if (!host) return null;
 			const port = Number(u.port) || 8388;
 			let method = 'aes-256-gcm';
 			let password = decodeURIComponent(u.password);
 			if (!u.password && u.username) {
-				const decoded = atob(decodeURIComponent(u.username));
-				const sep = decoded.indexOf(':');
-				if (sep > 0) {
+				const decoded = decodeBase64Utf8(decodeURIComponent(u.username));
+				if (decoded && decoded.includes(':')) {
+					const sep = decoded.indexOf(':');
 					method = decoded.slice(0, sep);
 					password = decoded.slice(sep + 1);
+				} else {
+					password = decodeURIComponent(u.username);
 				}
 			} else if (u.username) {
 				method = decodeURIComponent(u.username);
 			}
-			if (!u.hostname) return null;
 			return {
-				label: decodeURIComponent(u.hash.replace(/^#/, '')) || `${u.hostname}:${port}`,
+				label: label || `${host}:${port}`,
 				type: 'shadowsocks',
-				server: u.hostname,
+				server: host,
 				server_port: port,
 				secret: password,
 				ss_method: method,

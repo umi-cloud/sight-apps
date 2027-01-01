@@ -481,14 +481,13 @@ dependencies = [
 
 [[package]]
 name = "sight-docker"
-version = "2.0.0"
+version = "2.5.0"
 dependencies = [
  "axum",
  "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
- "libc",
  "serde",
  "serde_json",
  "tokio",

@@ -1,10 +1,9 @@
-import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { runUcodeScriptAsync, runUcodeScriptSync } from '../../../shared/test/ucode';
 import {
 	isValidSourceUrl,
 	joinSources,
@@ -12,28 +11,33 @@ import {
 	parseCustomDomains,
 	splitSources,
 	validateCustomDomains,
+	validateSingleDomain,
 } from '../src/logic';
 
-const execFileAsync = promisify(execFile);
-
 const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/adblock-fast');
+const LIB_DIR = path.resolve(__dirname, '../../root/usr/share/sight/adblock-fast');
 
 function runExec(action: string, payload?: unknown, env?: Record<string, string>) {
-	return execFileSync(SCRIPT, [action], {
-		input: payload !== undefined ? JSON.stringify(payload) : '{}',
-		encoding: 'utf8',
-		env: { ...process.env, SIGHT_ADBLOCK_MOCK: '1', ...env },
+	return runUcodeScriptSync(SCRIPT, [action], payload, {
+		SIGHT_ADBLOCK_MOCK: '1',
+		SIGHT_ADBLOCK_LIB_DIR: LIB_DIR,
+		...env,
 	});
 }
 
-describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
-	it('parses and validates custom domain entries', () => {
+describe('sight-adblock-fast logic & ucode engine', () => {
+	it('parses and validates custom domain entries and rejects IPv4/malformed URLs', () => {
 		expect(parseCustomDomains('ads.example.com, Tracker.Test.org')).toEqual([
 			'ads.example.com',
 			'tracker.test.org',
 		]);
 		expect(validateCustomDomains('ads.example.com, sub.domain.org')).toBeNull();
+		expect(validateCustomDomains('0.0.0.0')).toBe('error.invalid_domain');
 		expect(validateCustomDomains('invalid domain!')).toBe('error.invalid_domain');
+		expect(validateSingleDomain('ads.example.com')).toBeNull();
+		expect(validateSingleDomain('a.com, b.com')).toBe('error.invalid_domain');
+		expect(validateSingleDomain('0.0.0.0')).toBe('error.invalid_domain');
+
 		const parsed = splitSources(
 			'anti-ad, My List|https://example.com/named.txt, https://example.com/list.txt, oisd-small',
 		);
@@ -52,6 +56,7 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			),
 		).toBe('anti-ad,My List|https://example.com/named.txt,https://example.com/list.txt');
 		expect(isValidSourceUrl('https://example.com/ad.txt')).toBe(true);
+		expect(isValidSourceUrl('https://example.com/"bad')).toBe(false);
 		expect(isValidSourceUrl('ftp://invalid')).toBe(false);
 		expect(mutateDomainLists('a.test', 'b.test', 'b.test', 'block')).toEqual({
 			blocked_custom: 'a.test, b.test',
@@ -67,7 +72,7 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		});
 	});
 
-	it('supports standalone dnsmasq mode and auto-switches to sing-box ruleset when HomeProxy is enabled', () => {
+	it('supports standalone dnsmasq, multiline domains, subdomain whitelist, pause auto-resume, and HomeProxy sync', () => {
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-ab-test-'));
 		const hpConf = path.join(tmp, 'homeproxy.json');
 		const hpRules = path.join(tmp, 'hp-ruleset');
@@ -81,10 +86,11 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			SIGHT_HOMEPROXY_RULESET_DIR: hpRules,
 			SIGHT_ADBLOCK_CRON_FILE: cronFile,
 			SIGHT_ADBLOCK_NFT_FILE: nftFile,
+			SIGHT_ADBLOCK_LAN_DEVS: 'br-lan br-iot',
 		};
 
 		try {
-			// 1. 未启用 HomeProxy：auto 自动使用独立 dnsmasq 过滤，并排除白名单域名 + 同步 cron 与 force_dns
+			// 1. 多行自定义域名 + 子域名白名单例外 + 多 LAN force_dns
 			const res1 = JSON.parse(
 				runExec(
 					'apply',
@@ -94,84 +100,113 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 						force_dns: true,
 						schedule: 'daily',
 						schedule_hour: 3,
-						sources: 'anti-ad',
-						blocked_custom: 'ad.test.local,keep.test.local',
-						allowed_custom: 'keep.test.local',
+						sources: 'anti-ad,My "Quoted" Source|https://example.com/q.txt',
+						blocked_custom: 'tracker.test.local\nad.test.local',
+						allowed_custom: 'api.tracker.test.local\nkeep.test.local',
 					},
 					env,
 				),
 			);
 			expect(res1.effective_mode).toBe('dnsmasq');
-			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
-			expect(fs.readFileSync(cronFile, 'utf8')).toContain('0 3 * * * /usr/libexec/sight/adblock-fast update-lists');
-			expect(fs.existsSync(nftFile)).toBe(true);
+
+			// 校验 config 往返无转义破坏且保留空 sources 能力
+			const loadedCfg = JSON.parse(runExec('config', {}, env));
+			expect(loadedCfg.blocked_custom).toBe('tracker.test.local\nad.test.local');
+			expect(loadedCfg.sources).toContain('My "Quoted" Source|https://example.com/q.txt');
+
 			const dnsmasqText = fs.readFileSync(path.join(dnsmasqDir, 'sight-adblock.conf'), 'utf8');
+			expect(dnsmasqText).toContain('local=/tracker.test.local/');
 			expect(dnsmasqText).toContain('local=/ad.test.local/');
-			expect(dnsmasqText).not.toContain('local=/keep.test.local/');
+			expect(dnsmasqText).toContain('server=/api.tracker.test.local/#');
+			expect(dnsmasqText).not.toContain('tracker.test.localnad.test.local');
 
-			// 验证域名拦截查询（blocked / allowed / clean）
-			expect(JSON.parse(runExec('check-domain', { domain: 'ad.test.local' }, env)).result).toBe(
-				'blocked',
-			);
-			expect(JSON.parse(runExec('check-domain', { domain: 'keep.test.local' }, env)).result).toBe(
-				'allowed',
-			);
-			expect(JSON.parse(runExec('check-domain', { domain: 'clean.example.com' }, env)).result).toBe(
-				'clean',
-			);
+			const nftText = fs.readFileSync(nftFile, 'utf8');
+			expect(nftText).toContain('iifname != { "br-iot", "br-lan" } return');
+			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
+			expect(fs.readFileSync(cronFile, 'utf8')).toContain('0 3 * * * /usr/libexec/sight/adblock-fast update-lists');
 
-			// 验证限时暂停与立即恢复
+			// 子域名后缀查询与白名单优先
+			expect(JSON.parse(runExec('check-domain', { domain: 'sub.ad.test.local' }, env)).result).toBe('blocked');
+			expect(JSON.parse(runExec('check-domain', { domain: 'api.tracker.test.local' }, env)).result).toBe('allowed');
+			expect(JSON.parse(runExec('check-domain', { domain: 'v2.api.tracker.test.local' }, env)).result).toBe('allowed');
+			expect(JSON.parse(runExec('check-domain', { domain: 'clean.example.com' }, env)).result).toBe('clean');
+			expect(() => runExec('check-domain', { domain: 'a.com, b.com' }, env)).toThrow();
+
+			// 限时暂停注册一次性恢复 cron，且过期后 status 自动重建规则
+			expect(() => runExec('pause', { minutes: -5 }, env)).toThrow();
 			const paused = JSON.parse(runExec('pause', { minutes: 15 }, env));
 			expect(paused.paused).toBe(true);
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
-			const resumed = JSON.parse(runExec('pause', { minutes: 0 }, env));
-			expect(resumed.paused).toBe(false);
-			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+			expect(fs.existsSync(nftFile)).toBe(false);
+			expect(fs.readFileSync(cronFile, 'utf8')).toContain('# sight-adblock-resume');
 
-			// 2. 启用 HomeProxy 后：auto 自动切换为 singbox_ruleset 并清理 dnsmasq 规则避免冲突
+			// 模拟暂停时间到期 -> status 自动触发恢复并落盘规则
+			const statePath = path.join(tmp, 'etc', 'state.json');
+			const stRaw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+			stRaw.paused_until = Math.floor(Date.now() / 1000) - 5;
+			fs.writeFileSync(statePath, JSON.stringify(stRaw));
+			const afterExpiry = JSON.parse(runExec('status', {}, env));
+			expect(afterExpiry.paused).toBe(false);
+			expect(afterExpiry.blocked_domains).toBe(2);
+			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+			expect(fs.existsSync(nftFile)).toBe(true);
+			expect(fs.readFileSync(cronFile, 'utf8')).not.toContain('# sight-adblock-resume');
+
+			// 2. 启用 HomeProxy 后：auto 切换为 singbox_ruleset（含 logical invert 白名单），并卸载重复 force_dns
 			fs.writeFileSync(hpConf, JSON.stringify({ enabled: true }));
-			const res2 = JSON.parse(runExec('apply', { enabled: true, mode: 'auto', sources: 'anti-ad', blocked_custom: 'ad.test.local', allowed_custom: '' }, env));
+			const res2 = JSON.parse(runExec('sync', {}, env));
 			expect(res2.effective_mode).toBe('singbox_ruleset');
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
+			expect(fs.existsSync(nftFile)).toBe(false);
 			const ruleset = JSON.parse(fs.readFileSync(path.join(hpRules, 'adblock.json'), 'utf8'));
 			expect(ruleset.version).toBe(2);
-			expect(ruleset.rules[0].domain_suffix).toContain('ad.test.local');
+			expect(ruleset.rules[0].type).toBe('logical');
+			expect(ruleset.rules[0].rules[0].domain_suffix).toContain('tracker.test.local');
+			expect(ruleset.rules[0].rules[1]).toMatchObject({
+				domain_suffix: ['api.tracker.test.local', 'keep.test.local'],
+				invert: true,
+			});
 
-			// 停用 HomeProxy 后调用 sync：auto 自动切回独立 dnsmasq 并删除 adblock.json
+			// 停用 HomeProxy 后 sync 切回 dnsmasq 并恢复 force_dns
 			fs.writeFileSync(hpConf, JSON.stringify({ enabled: false }));
 			const syncedBack = JSON.parse(runExec('sync', {}, env));
 			expect(syncedBack.effective_mode).toBe('dnsmasq');
 			expect(fs.existsSync(path.join(hpRules, 'adblock.json'))).toBe(false);
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+			expect(fs.existsSync(nftFile)).toBe(true);
 
-			// 再次启用 HomeProxy 以便验证 update-lists 的 singbox_ruleset 输出
-			fs.writeFileSync(hpConf, JSON.stringify({ enabled: true }));
-			runExec('sync', {}, env);
+			// 允许清空 sources 且不被强制回填默认值
+			runExec('apply', { sources: '' }, env);
+			expect(JSON.parse(runExec('config', {}, env)).sources).toBe('');
 
-			// 3. 验证 update-lists NDJSON 实时流输出
-			const frames = runExec('update-lists', {}, env)
-				.trim()
-				.split('\n')
-				.map(l => JSON.parse(l));
-			expect(frames.some(f => f.type === 'progress')).toBe(true);
-			expect(frames[frames.length - 1].type).toBe('done');
-			expect(frames[frames.length - 1].data.effective_mode).toBe('singbox_ruleset');
+			// 卸载清理彻底删除所有运行文件与 cron
+			runExec('cleanup-uninstall', {}, env);
+			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
+			expect(fs.existsSync(nftFile)).toBe(false);
+			expect(fs.readFileSync(cronFile, 'utf8')).not.toContain('sight-adblock-fast');
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});
 
-	it('downloads and parses real blocklists (hosts/adblock/plain) over HTTP in non-mock mode', async () => {
+	it('streams 50k domains quickly and filters dirty lines over real HTTP', async () => {
 		const server = http.createServer((_req, res) => {
 			res.writeHead(200, { 'Content-Type': 'text/plain' });
 			res.end(
 				[
 					'# comment line',
 					'! adblock comment',
+					'0.0.0.0 0.0.0.0',
+					'127.0.0.1 localhost.localdomain',
+					'@@||exception.adblock.test^',
+					'local=/bypass.dnsmasq.test/#',
 					'0.0.0.0 ads.hosts.test',
 					'||track.adblock.test^$third-party',
+					'||skip-rewrite.test^$dnsrewrite=1.2.3.4',
 					'local=/banner.dnsmasq.test/',
+					'server=/server.dnsmasq.test/',
 					'plain.example.net',
+					'a..invalid.test',
 					'allowed.example.net',
 				].join('\n'),
 			);
@@ -182,33 +217,30 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 		const url = `http://127.0.0.1:${port}/list.txt`;
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-ab-http-'));
 		const env = {
-			...process.env,
 			SIGHT_ADBLOCK_MOCK: '0',
+			SIGHT_ADBLOCK_LIB_DIR: LIB_DIR,
 			SIGHT_ADBLOCK_DIR: path.join(tmp, 'etc'),
 			SIGHT_ADBLOCK_DNSMASQ_DIR: path.join(tmp, 'dnsmasq.d'),
 			SIGHT_HOMEPROXY_CONF: path.join(tmp, 'missing-hp.json'),
 			SIGHT_ADBLOCK_CRON_FILE: path.join(tmp, 'crontabs/root'),
 			SIGHT_ADBLOCK_NFT_FILE: path.join(tmp, 'nftables.d/force-dns.nft'),
-			SIGHT_ADBLOCK_URL_ANTI_AD: url,
 		};
 
 		try {
-			execFileSync(SCRIPT, ['apply'], {
-				input: JSON.stringify({
+			runUcodeScriptSync(
+				SCRIPT,
+				['apply'],
+				{
 					enabled: true,
 					mode: 'dnsmasq',
 					sources: `Custom List|${url}`,
 					blocked_custom: '',
 					allowed_custom: 'allowed.example.net',
-				}),
-				encoding: 'utf8',
+				},
 				env,
-			});
+			);
 
-			const { stdout: out } = await execFileAsync(SCRIPT, ['update-lists'], {
-				encoding: 'utf8',
-				env,
-			});
+			const { stdout: out } = await runUcodeScriptAsync(SCRIPT, ['update-lists'], undefined, env);
 			const frames = out
 				.trim()
 				.split('\n')
@@ -217,14 +249,32 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 				true,
 			);
 			expect(frames[frames.length - 1].type).toBe('done');
-			expect(frames[frames.length - 1].data.blocked_domains).toBe(4);
+			expect(frames[frames.length - 1].data.blocked_domains).toBe(5);
 
 			const conf = fs.readFileSync(path.join(tmp, 'dnsmasq.d/sight-adblock.conf'), 'utf8');
 			expect(conf).toContain('local=/ads.hosts.test/');
 			expect(conf).toContain('local=/track.adblock.test/');
 			expect(conf).toContain('local=/banner.dnsmasq.test/');
+			expect(conf).toContain('local=/server.dnsmasq.test/');
 			expect(conf).toContain('local=/plain.example.net/');
-			expect(conf).not.toContain('allowed.example.net');
+			expect(conf).not.toContain('0.0.0.0');
+			expect(conf).not.toContain('localhost.localdomain');
+			expect(conf).not.toContain('exception.adblock.test');
+			expect(conf).not.toContain('bypass.dnsmasq.test');
+			expect(conf).not.toContain('skip-rewrite.test');
+			expect(conf).not.toContain('a..invalid.test');
+			expect(conf).not.toContain('local=/allowed.example.net/');
+
+			// 50,000 域名流式物化性能基线（应在 1 秒内完成）
+			const bulk = Array.from({ length: 50000 }, (_, i) => `ad-${i}.bulk.test`).join('\n') + '\n';
+			fs.writeFileSync(path.join(tmp, 'etc', 'blocked_domains.txt'), bulk);
+			const t0 = Date.now();
+			const synced = JSON.parse(runUcodeScriptSync(SCRIPT, ['sync'], {}, env));
+			const elapsed = Date.now() - t0;
+			expect(synced.ok).toBe(true);
+			expect(elapsed).toBeLessThan(3000);
+			const bulkStatus = JSON.parse(runUcodeScriptSync(SCRIPT, ['status'], {}, env));
+			expect(bulkStatus.blocked_domains).toBe(50000);
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });

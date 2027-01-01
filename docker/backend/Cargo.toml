@@ -1,6 +1,6 @@
 [package]
 name = "sight-docker"
-version = "2.0.0"
+version = "2.5.0"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "On-demand Rust UDS micro-app for Docker management in Sight"
@@ -11,7 +11,6 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "signal", "io-util", "time", "sync", "process"] }

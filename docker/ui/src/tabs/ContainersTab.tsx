@@ -1,0 +1,242 @@
+import { useMemo, useState } from 'preact/hooks';
+import {
+	BTN_DANGER_GHOST_CLS,
+	BTN_DEFAULT_SM_CLS,
+	BTN_PRIMARY_CLS,
+	BTN_PRIMARY_SM_CLS,
+	EmptyState,
+	SectionCard,
+	SortableTh,
+	ToggleGroup,
+	Toolbar,
+	sortCollator,
+	toggleSort,
+	type SortState,
+} from '@sight/sdk';
+import { BoxIcon } from '../icons';
+import {
+	filterContainers,
+	isRunningState,
+	type ContainerAction,
+	type ContainerStateFilter,
+	type DockerContainer,
+} from '../logic';
+
+const CONTAINER_STATE_KEYS: Record<string, string> = {
+	running: 'state.running',
+	exited: 'state.exited',
+	paused: 'state.paused',
+	restarting: 'state.restarting',
+	created: 'state.created',
+	dead: 'state.dead',
+};
+
+function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
+	const s = state.toLowerCase();
+	if (s === 'running') return 'success';
+	if (s === 'restarting' || s === 'paused') return 'warning';
+	if (s === 'dead') return 'danger';
+	return undefined;
+}
+
+interface ContainersTabProps {
+	tr: (key: string, params?: Record<string, string | number>) => string;
+	containers: readonly DockerContainer[];
+	isBusy: (key: string) => boolean;
+	onCreate: () => void;
+	onAction: (id: string, action: ContainerAction) => void;
+	onInspect: (id: string) => void;
+	onLogs: (c: DockerContainer) => void;
+	onExec: (c: DockerContainer) => void;
+	onRemove: (c: DockerContainer) => void;
+}
+
+export function ContainersTab({
+	tr,
+	containers,
+	isBusy,
+	onCreate,
+	onAction,
+	onInspect,
+	onLogs,
+	onExec,
+	onRemove,
+}: ContainersTabProps) {
+	const [search, setSearch] = useState('');
+	const [stateFilter, setStateFilter] = useState<ContainerStateFilter>('all');
+	const [sort, setSort] = useState<SortState<'name' | 'image' | 'state'>>({
+		key: 'name',
+		dir: 'asc',
+	});
+
+	const visible = useMemo(() => {
+		const filtered = filterContainers(containers, search, stateFilter);
+		return [...filtered].sort((a, b) => {
+			const mult = sort.dir === 'asc' ? 1 : -1;
+			if (sort.key === 'image') return sortCollator.compare(a.image, b.image) * mult;
+			if (sort.key === 'state') return sortCollator.compare(a.state, b.state) * mult;
+			return sortCollator.compare(a.name, b.name) * mult;
+		});
+	}, [containers, search, stateFilter, sort]);
+
+	return (
+		<SectionCard title={tr('tab.containers')} icon={<BoxIcon />} flush>
+			<div class="border-b border-border-subtle px-5 py-3">
+				<Toolbar
+					query={search}
+					onQueryChange={setSearch}
+					searchPlaceholder={tr('containers.search')}
+					filters={
+						<ToggleGroup<ContainerStateFilter>
+							value={stateFilter}
+							onChange={setStateFilter}
+							items={[
+								{ id: 'all', label: tr('containers.filter_all') },
+								{ id: 'running', label: tr('containers.filter_running') },
+								{ id: 'stopped', label: tr('containers.filter_stopped') },
+							]}
+						/>
+					}
+				/>
+			</div>
+			{visible.length === 0 ? (
+				<EmptyState
+					message={tr('containers.empty')}
+					action={
+						containers.length === 0 ? (
+							<button type="button" class={BTN_PRIMARY_CLS} onClick={onCreate}>
+								{tr('action.create')}
+							</button>
+						) : undefined
+					}
+				/>
+			) : (
+				<div class="sight-table-wrap">
+					<table class="sight-table">
+						<thead>
+							<tr>
+								<SortableTh
+									col="name"
+									sort={sort}
+									onSort={col => setSort(prev => toggleSort(prev, col))}
+								>
+									{tr('containers.name')}
+								</SortableTh>
+								<SortableTh
+									col="image"
+									sort={sort}
+									onSort={col => setSort(prev => toggleSort(prev, col))}
+								>
+									{tr('containers.image')}
+								</SortableTh>
+								<SortableTh
+									col="state"
+									sort={sort}
+									onSort={col => setSort(prev => toggleSort(prev, col))}
+								>
+									{tr('containers.state')}
+								</SortableTh>
+								<th>{tr('containers.ports')}</th>
+								<th class="text-right">{tr('containers.actions')}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{visible.map(c => {
+								const running = isRunningState(c.state);
+								const rowBusy = isBusy(`container:${c.id}`);
+								const stateKey = CONTAINER_STATE_KEYS[c.state.toLowerCase()];
+								return (
+									<tr key={c.id}>
+										<td>
+											<div class="font-medium text-heading">{c.name}</div>
+											<div class="font-mono text-[11px] text-muted">
+												{c.short_id}
+												{c.compose_project ? ` · ${c.compose_project}` : ''}
+											</div>
+										</td>
+										<td class="max-w-xs truncate font-mono text-xs text-text" title={c.image}>
+											{c.image}
+										</td>
+										<td>
+											<span class="sight-badge" data-tone={containerStateTone(c.state)}>
+												{stateKey ? tr(stateKey) : c.state}
+											</span>
+											{c.status && (
+												<div class="mt-0.5 text-[11px] text-muted">{c.status}</div>
+											)}
+										</td>
+										<td class="font-mono text-xs text-muted">
+											{c.ports.length > 0 ? c.ports.join(', ') : '—'}
+										</td>
+										<td class="text-right">
+											<div class="inline-flex flex-wrap justify-end gap-1">
+												{running ? (
+													<>
+														<button
+															type="button"
+															disabled={rowBusy}
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onAction(c.id, 'stop')}
+														>
+															{tr('action.stop')}
+														</button>
+														<button
+															type="button"
+															disabled={rowBusy}
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onAction(c.id, 'restart')}
+														>
+															{tr('action.restart')}
+														</button>
+														<button
+															type="button"
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onExec(c)}
+														>
+															{tr('action.exec')}
+														</button>
+													</>
+												) : (
+													<button
+														type="button"
+														disabled={rowBusy}
+														class={BTN_PRIMARY_SM_CLS}
+														onClick={() => onAction(c.id, 'start')}
+													>
+														{tr('action.start')}
+													</button>
+												)}
+												<button
+													type="button"
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => onLogs(c)}
+												>
+													{tr('action.logs')}
+												</button>
+												<button
+													type="button"
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => onInspect(c.id)}
+												>
+													{tr('action.detail')}
+												</button>
+												<button
+													type="button"
+													disabled={rowBusy}
+													class={BTN_DANGER_GHOST_CLS}
+													onClick={() => onRemove(c)}
+												>
+													{tr('action.remove')}
+												</button>
+											</div>
+										</td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</table>
+				</div>
+			)}
+		</SectionCard>
+	);
+}

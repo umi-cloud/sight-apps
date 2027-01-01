@@ -1,7 +1,8 @@
 #!/bin/sh /etc/rc.common
 # Sight HomeProxy procd 服务脚本：
-# 1. 启动前严格校验 config.json.enabled、非空节点与 sing-box check，避免异常状态下截断局域网流量；
-# 2. 不修改持久化 /etc/config/dhcp，局域网 DNS 统一经纯内存 nftables (dstnat - 10) 重定向至 sing-box :5353，停止即无痕恢复。
+# 1. 启动前严格校验 config.json.enabled、非空代理节点、sing-box check 与 nft -c -f；
+# 2. 不修改持久化 /etc/config/dhcp，局域网 DNS 经纯内存 nftables (dstnat - 10) 重定向至 sing-box :5353，停止即无痕恢复；
+# 3. 设置 65535 文件描述符上限与清晰 syslog 报错，清理策略路由时循环清空全部残留规则。
 
 START=95
 STOP=10
@@ -17,12 +18,20 @@ LEGACY_DNSMASQ_BACKUP="$CONF_DIR/.dnsmasq_orig"
 TPROXY_TABLE="100"
 TPROXY_MARK="0x1"
 
+log_err() {
+	logger -t sight-homeproxy -p daemon.err "$1" 2>/dev/null || true
+}
+
 cleanup_tproxy_route() {
 	if command -v nft >/dev/null 2>&1; then
 		nft delete table inet sight_homeproxy 2>/dev/null || true
 	fi
 	if command -v ip >/dev/null 2>&1; then
-		ip rule del fwmark "$TPROXY_MARK" table "$TPROXY_TABLE" 2>/dev/null || true
+		n=0
+		while ip rule del fwmark "$TPROXY_MARK" table "$TPROXY_TABLE" 2>/dev/null; do
+			n=$((n + 1))
+			[ "$n" -lt 16 ] || break
+		done
 		ip route flush table "$TPROXY_TABLE" 2>/dev/null || true
 	fi
 }
@@ -50,21 +59,38 @@ restore_legacy_dnsmasq_backup() {
 	rm -f "$LEGACY_DNSMASQ_BACKUP"
 }
 
+is_config_enabled() {
+	[ -f "$CONF_FILE" ] || return 1
+	if command -v ucode >/dev/null 2>&1; then
+		ucode -e '
+			import * as fs from "fs";
+			try {
+				let d = json(fs.readfile(ARGV[0]));
+				exit(d?.enabled === true ? 0 : 1);
+			} catch (e) { exit(1); }
+		' -- "$CONF_FILE" >/dev/null 2>&1
+	else
+		grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF_FILE" 2>/dev/null
+	fi
+}
+
 has_valid_outbound_server() {
 	[ -f "$SINGBOX_CFG" ] || return 1
 	if command -v ucode >/dev/null 2>&1; then
 		ucode -e '
 			import * as fs from "fs";
-			let d = json(fs.readfile(ARGV[0]));
-			for (let o in (d?.outbounds || [])) {
-				if (o?.tag == "proxy" && type(o?.server) == "string" && length(trim(o.server)) > 0) {
-					exit(0);
+			try {
+				let d = json(fs.readfile(ARGV[0]));
+				for (let o in (d?.outbounds || [])) {
+					if (o?.tag == "proxy" && type(o?.server) == "string" && length(trim(o.server)) > 0) {
+						exit(0);
+					}
 				}
-			}
+			} catch (e) {}
 			exit(1);
 		' -- "$SINGBOX_CFG" >/dev/null 2>&1
 	else
-		grep -Eq '"server"[[:space:]]*:[[:space:]]*"[^"]+"' "$SINGBOX_CFG" 2>/dev/null
+		return 1
 	fi
 }
 
@@ -73,33 +99,49 @@ start_service() {
 	restore_legacy_dnsmasq_backup
 
 	[ -x "$SINGBOX_BIN" ] || return 0
-	[ -f "$CONF_FILE" ] || return 0
-	grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF_FILE" 2>/dev/null || return 0
+	is_config_enabled || return 0
 
-	# 每次启动先由编排脚本重新渲染最新配置与 nft 规则（render 不递归调用 init.d），若无效则安全退出
-	/usr/libexec/sight/homeproxy render </dev/null >/dev/null 2>&1 || return 0
-	has_valid_outbound_server || return 0
-	"$SINGBOX_BIN" check -c "$SINGBOX_CFG" >/dev/null 2>&1 || return 0
+	# 每次启动先由编排脚本渲染最新配置与 nft 规则（render 不递归调用 init.d）
+	if ! /usr/libexec/sight/homeproxy render </dev/null >/dev/null 2>&1; then
+		log_err "failed to render sing-box config and nftables rules"
+		return 1
+	fi
+	if ! has_valid_outbound_server; then
+		log_err "no valid proxy outbound server configured; skipping start"
+		return 0
+	fi
+	if ! "$SINGBOX_BIN" check -c "$SINGBOX_CFG" >/dev/null 2>&1; then
+		log_err "sing-box config check failed; refusing to load nftables"
+		return 1
+	fi
 
 	if [ -f "$NFT_FILE" ] && command -v nft >/dev/null 2>&1; then
-		nft -c -f "$NFT_FILE" >/dev/null 2>&1 || return 0
+		if ! nft -c -f "$NFT_FILE" >/dev/null 2>&1; then
+			log_err "nftables syntax check failed; refusing to start"
+			return 1
+		fi
 		if grep -q 'tproxy ip to' "$NFT_FILE" 2>/dev/null && command -v ip >/dev/null 2>&1; then
 			ip rule add fwmark "$TPROXY_MARK" table "$TPROXY_TABLE" 2>/dev/null || true
 			ip route replace local 0.0.0.0/0 dev lo table "$TPROXY_TABLE" 2>/dev/null || true
 		fi
 		# TUN 模式兜底确保 fw4 forward 链立即放行 singtun0（持久化钩子由 /usr/share/nftables.d/chain-pre/forward 提供）
-		if grep -q '"interface_name":[[:space:]]*"singtun0"' "$SINGBOX_CFG" 2>/dev/null; then
+		if grep -q '"interface_name"[[:space:]]*:[[:space:]]*"singtun0"' "$SINGBOX_CFG" 2>/dev/null; then
 			if ! nft list chain inet fw4 forward 2>/dev/null | grep -q 'singtun0'; then
 				nft insert rule inet fw4 forward oifname "singtun0" accept comment "!sight-homeproxy: allow TUN egress" 2>/dev/null || true
 				nft insert rule inet fw4 forward iifname "singtun0" accept comment "!sight-homeproxy: allow TUN ingress" 2>/dev/null || true
 			fi
 		fi
-		nft -f "$NFT_FILE" 2>/dev/null || { cleanup_tproxy_route; return 1; }
+		if ! nft -f "$NFT_FILE" 2>/dev/null; then
+			log_err "failed to apply homeproxy nftables rules"
+			cleanup_tproxy_route
+			return 1
+		fi
 	fi
 
 	procd_open_instance
 	procd_set_param command "$SINGBOX_BIN" run -c "$SINGBOX_CFG"
-	procd_set_param respawn
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance

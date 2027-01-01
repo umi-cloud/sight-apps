@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
+use hyper::client::conn::http1::SendRequest;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
@@ -10,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-const DOCKER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DOCKER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DOCKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -20,6 +22,18 @@ pub enum DockerError {
     Conflict(String),
     BadRequest(String),
     Upstream(String),
+}
+
+impl DockerError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Unavailable(m)
+            | Self::NotFound(m)
+            | Self::Conflict(m)
+            | Self::BadRequest(m)
+            | Self::Upstream(m) => m,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -36,25 +50,39 @@ impl DockerClient {
         &self.socket_path
     }
 
+    /// 建立带超时的 Docker UDS + HTTP/1.1 连接，供 REST 与 WebSocket 流端点共用。
+    pub async fn connect_http1(&self) -> Result<SendRequest<Full<Bytes>>, DockerError> {
+        let stream = tokio::time::timeout(
+            DOCKER_CONNECT_TIMEOUT,
+            UnixStream::connect(&self.socket_path),
+        )
+        .await
+        .map_err(|_| DockerError::Unavailable("Docker socket connect timed out".into()))?
+        .map_err(|e| DockerError::Unavailable(format!("Docker daemon unreachable: {e}")))?;
+
+        let io = TokioIo::new(stream);
+        let (sender, conn) = tokio::time::timeout(
+            DOCKER_CONNECT_TIMEOUT,
+            hyper::client::conn::http1::handshake(io),
+        )
+        .await
+        .map_err(|_| DockerError::Upstream("Docker HTTP handshake timed out".into()))?
+        .map_err(|e| DockerError::Upstream(format!("Docker handshake failed: {e}")))?;
+
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        Ok(sender)
+    }
+
     pub async fn request_raw(
         &self,
         method: Method,
         path_and_query: &str,
         body: Option<Bytes>,
     ) -> Result<(StatusCode, Bytes), DockerError> {
-        let stream = tokio::time::timeout(DOCKER_TIMEOUT, UnixStream::connect(&self.socket_path))
-            .await
-            .map_err(|_| DockerError::Unavailable("Docker socket connect timed out".into()))?
-            .map_err(|e| DockerError::Unavailable(format!("Docker daemon unreachable: {e}")))?;
-
-        let io = TokioIo::new(stream);
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-            .await
-            .map_err(|e| DockerError::Upstream(format!("Docker handshake failed: {e}")))?;
-
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
+        let mut sender = self.connect_http1().await?;
 
         let mut builder = Request::builder()
             .method(method)
@@ -72,15 +100,18 @@ impl DockerClient {
             .map_err(|e| DockerError::Upstream(format!("Request build failed: {e}")))?;
 
         let resp: Response<Incoming> =
-            tokio::time::timeout(DOCKER_TIMEOUT, sender.send_request(req))
+            tokio::time::timeout(DOCKER_REQUEST_TIMEOUT, sender.send_request(req))
                 .await
                 .map_err(|_| DockerError::Upstream("Docker request timed out".into()))?
                 .map_err(|e| DockerError::Upstream(format!("Docker request failed: {e}")))?;
 
         let status = resp.status();
-        let collected = tokio::time::timeout(DOCKER_TIMEOUT, collect_limited(resp.into_body()))
-            .await
-            .map_err(|_| DockerError::Upstream("Docker response body timed out".into()))??;
+        let collected = tokio::time::timeout(
+            DOCKER_REQUEST_TIMEOUT,
+            collect_limited(resp.into_body(), MAX_BODY_BYTES),
+        )
+        .await
+        .map_err(|_| DockerError::Upstream("Docker response body timed out".into()))??;
 
         Ok((status, collected))
     }
@@ -118,15 +149,16 @@ impl DockerClient {
     }
 }
 
-async fn collect_limited(mut body: Incoming) -> Result<Bytes, DockerError> {
+pub async fn collect_limited(mut body: Incoming, max_bytes: usize) -> Result<Bytes, DockerError> {
     let mut out = Vec::new();
     while let Some(frame_res) = body.frame().await {
         let frame = frame_res.map_err(|e| DockerError::Upstream(e.to_string()))?;
         if let Some(chunk) = frame.data_ref() {
-            if out.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-                return Err(DockerError::Upstream(
-                    "Docker response exceeded 4 MiB safety limit".into(),
-                ));
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(DockerError::Upstream(format!(
+                    "Docker response exceeded {} bytes safety limit",
+                    max_bytes
+                )));
             }
             out.extend_from_slice(chunk);
         }
@@ -134,14 +166,19 @@ async fn collect_limited(mut body: Incoming) -> Result<Bytes, DockerError> {
     Ok(Bytes::from(out))
 }
 
+pub fn extract_docker_error_message(status: StatusCode, body: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("Docker API returned HTTP {}", status.as_u16()))
+}
+
 fn map_status_error(status: StatusCode, body: &[u8]) -> Result<(), DockerError> {
     if status.is_success() || status == StatusCode::NOT_MODIFIED {
         return Ok(());
     }
-    let msg = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| format!("Docker API returned HTTP {}", status.as_u16()));
+    let msg = extract_docker_error_message(status, body);
     match status {
         StatusCode::NOT_FOUND => Err(DockerError::NotFound(msg)),
         StatusCode::CONFLICT => Err(DockerError::Conflict(msg)),
@@ -150,22 +187,59 @@ fn map_status_error(status: StatusCode, body: &[u8]) -> Result<(), DockerError> 
     }
 }
 
+/// 严格校验容器/镜像/网络/卷 ID 或名称：拒绝 `.`、`..` 与 `-` 开头，防止路径与 CLI 选项注入。
 pub fn is_valid_docker_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && !id.contains("..")
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-' | b'@'))
+    if id.is_empty() || id.len() > 128 || id == "." || id == ".." || id.contains("..") {
+        return false;
+    }
+    let bytes = id.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-' | b'@'))
+}
+
+/// 严格校验 Docker Compose 项目名（与 Docker Compose 规范一致：小写字母数字开头，禁止 `.` 与 `-` 开头）。
+pub fn is_valid_project_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// 校验网络名与卷名（允许大小写与 `.`，但禁止 `.` / `..` 及非字母数字开头）。
+pub fn is_valid_resource_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 || name == "." || name == ".." || name.contains("..") {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 pub fn is_valid_image_ref(image: &str) -> bool {
-    !image.is_empty()
-        && image.len() <= 255
-        && !image.contains("..")
-        && image.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'.' | b'_' | b'-' | b'@')
-        })
+    if image.is_empty() || image.len() > 255 || image.contains("..") {
+        return false;
+    }
+    let bytes = image.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'.' | b'_' | b'-' | b'@'))
 }
 
 pub fn is_valid_search_term(term: &str) -> bool {
@@ -175,6 +249,24 @@ pub fn is_valid_search_term(term: &str) -> bool {
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b' '))
+}
+
+pub fn is_valid_mirror_url(url: &str) -> bool {
+    if url.len() > 512 {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() {
+        return false;
+    }
+    !url.bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'"' | b'\\'))
 }
 
 #[derive(Debug, Serialize)]
@@ -361,15 +453,6 @@ pub fn parse_image_search(val: &Value) -> Vec<ImageSearchItem> {
         .collect()
 }
 
-pub fn is_valid_project_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && !name.contains("..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-}
-
 #[derive(Debug, Serialize)]
 pub struct ContainerDetail {
     pub id: String,
@@ -377,10 +460,14 @@ pub struct ContainerDetail {
     pub image: String,
     pub state: String,
     pub restart_policy: String,
+    pub network_mode: String,
+    pub privileged: bool,
     pub cmd: Vec<String>,
     pub env: Vec<String>,
     pub mounts: Vec<String>,
+    pub mount_specs: Vec<String>,
     pub networks: Vec<String>,
+    pub network_names: Vec<String>,
 }
 
 pub fn parse_container_detail(val: &Value) -> ContainerDetail {
@@ -396,6 +483,7 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
         .trim_start_matches('/')
         .to_string();
     let config = val.get("Config");
+    let host_config = val.get("HostConfig");
     let image = config
         .and_then(|c| c.get("Image"))
         .and_then(Value::as_str)
@@ -407,13 +495,21 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
-    let restart_policy = val
-        .get("HostConfig")
+    let restart_policy = host_config
         .and_then(|h| h.get("RestartPolicy"))
         .and_then(|r| r.get("Name"))
         .and_then(Value::as_str)
         .unwrap_or("no")
         .to_string();
+    let network_mode = host_config
+        .and_then(|h| h.get("NetworkMode"))
+        .and_then(Value::as_str)
+        .unwrap_or("bridge")
+        .to_string();
+    let privileged = host_config
+        .and_then(|h| h.get("Privileged"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let cmd = config
         .and_then(|c| c.get("Cmd"))
         .and_then(Value::as_array)
@@ -434,37 +530,44 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
                 .collect()
         })
         .unwrap_or_default();
-    let mounts = val
-        .get("Mounts")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| {
-                    let src = m.get("Source").and_then(Value::as_str)?;
-                    let dst = m.get("Destination").and_then(Value::as_str)?;
-                    let rw = m.get("RW").and_then(Value::as_bool).unwrap_or(true);
-                    Some(format!("{src}:{dst} ({})", if rw { "rw" } else { "ro" }))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let networks = val
+
+    let mut mounts = Vec::new();
+    let mut mount_specs = Vec::new();
+    if let Some(arr) = val.get("Mounts").and_then(Value::as_array) {
+        for m in arr {
+            let Some(src) = m.get("Source").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(dst) = m.get("Destination").and_then(Value::as_str) else {
+                continue;
+            };
+            let rw = m.get("RW").and_then(Value::as_bool).unwrap_or(true);
+            mounts.push(format!("{src}:{dst} ({})", if rw { "rw" } else { "ro" }));
+            mount_specs.push(if rw {
+                format!("{src}:{dst}")
+            } else {
+                format!("{src}:{dst}:ro")
+            });
+        }
+    }
+
+    let mut networks = Vec::new();
+    let mut network_names = Vec::new();
+    if let Some(map) = val
         .get("NetworkSettings")
         .and_then(|ns| ns.get("Networks"))
         .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .map(|(net, info)| {
-                    let ip = info.get("IPAddress").and_then(Value::as_str).unwrap_or("");
-                    if ip.is_empty() {
-                        net.clone()
-                    } else {
-                        format!("{net} ({ip})")
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    {
+        for (net, info) in map {
+            network_names.push(net.clone());
+            let ip = info.get("IPAddress").and_then(Value::as_str).unwrap_or("");
+            if ip.is_empty() {
+                networks.push(net.clone());
+            } else {
+                networks.push(format!("{net} ({ip})"));
+            }
+        }
+    }
 
     ContainerDetail {
         id,
@@ -472,16 +575,20 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
         image,
         state,
         restart_policy,
+        network_mode,
+        privileged,
         cmd,
         env,
         mounts,
+        mount_specs,
         networks,
+        network_names,
     }
 }
 
-/// 屏蔽常见密钥/口令环境变量明文，避免在详情接口意外回显敏感凭据。
-fn mask_sensitive_env(entry: &str) -> String {
-    let Some((k, _)) = entry.split_once('=') else {
+/// 屏蔽常见密钥/口令环境变量与含凭据的 DSN/URL，避免详情接口回显敏感明文。
+pub fn mask_sensitive_env(entry: &str) -> String {
+    let Some((k, v)) = entry.split_once('=') else {
         return entry.to_string();
     };
     let upper = k.to_ascii_uppercase();
@@ -489,6 +596,12 @@ fn mask_sensitive_env(entry: &str) -> String {
         || upper.contains("SECRET")
         || upper.contains("TOKEN")
         || upper.contains("KEY")
+        || upper.contains("AUTH")
+        || upper.contains("PWD")
+        || upper.contains("CREDENTIAL")
+        || upper.contains("JWT")
+        || upper.contains("DSN")
+        || (v.contains("://") && v.contains('@'))
     {
         format!("{k}=***")
     } else {

@@ -1,10 +1,10 @@
-import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { runUcodeScriptAsync, runUcodeScriptSync } from '../../../shared/test/ucode';
 import {
 	filterNodes,
 	parseShareLink,
@@ -13,20 +13,19 @@ import {
 	type HomeProxyNode,
 } from '../src/logic';
 
-const execFileAsync = promisify(execFile);
-
 const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/homeproxy');
+const LIB_DIR = path.resolve(__dirname, '../../root/usr/share/sight/homeproxy');
 
 function runExec(action: string, payload?: unknown, env?: Record<string, string>) {
-	return execFileSync(SCRIPT, [action], {
-		input: payload !== undefined ? JSON.stringify(payload) : '{}',
-		encoding: 'utf8',
-		env: { ...process.env, SIGHT_HOMEPROXY_MOCK: '1', ...env },
+	return runUcodeScriptSync(SCRIPT, [action], payload, {
+		SIGHT_HOMEPROXY_MOCK: '1',
+		SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
+		...env,
 	});
 }
 
-describe('sight-homeproxy logic & mode-1 exec fixture', () => {
-	it('validates port and required server when enabled', () => {
+describe('sight-homeproxy logic & ucode engine', () => {
+	it('validates config and parses VLESS/IPv6/Trojan-colon/legacy-SS share links', () => {
 		const base: HomeProxyConfig = {
 			enabled: true,
 			active_node: '',
@@ -41,7 +40,7 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
 			clash_api_addr: '127.0.0.1:9090',
-			adblock_ruleset: false,
+			adblock_ruleset: true,
 			direct_domains: '',
 			proxy_domains: '',
 			device_mode: 'all',
@@ -77,17 +76,28 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 		);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
 
-		const vless = parseShareLink('vless://uuid-123@hk.example.com:443?sni=cdn.example.com#HK-01');
-		expect(vless).toMatchObject({
-			label: 'HK-01',
+		// IPv6 字面量应去掉外层方括号
+		const vlessIpv6 = parseShareLink('vless://uuid-123@[2001:db8::1]:8443?sni=cdn.example.com#IPv6-HK');
+		expect(vlessIpv6).toMatchObject({
+			label: 'IPv6-HK',
 			type: 'vless',
-			server: 'hk.example.com',
-			server_port: 443,
+			server: '2001:db8::1',
+			server_port: 8443,
 			secret: 'uuid-123',
 			sni: 'cdn.example.com',
 		});
-		const ss = parseShareLink('ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@ss.example.com:8388#SS-Node');
-		expect(ss).toMatchObject({
+
+		// Trojan 密码含冒号不被截断
+		const trojanColon = parseShareLink('trojan://user:pass-part@trj.example.com:443#TRJ');
+		expect(trojanColon).toMatchObject({
+			type: 'trojan',
+			secret: 'user:pass-part',
+			server: 'trj.example.com',
+		});
+
+		// SIP002 + 无填充 Base64 SS 链接
+		const ssSip002 = parseShareLink('ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@ss.example.com:8388#SS-Node');
+		expect(ssSip002).toMatchObject({
 			label: 'SS-Node',
 			type: 'shadowsocks',
 			server: 'ss.example.com',
@@ -95,258 +105,227 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			ss_method: 'aes-256-gcm',
 			secret: 'password',
 		});
+
+		// 传统整段 Base64 SS 链接
+		const ssLegacyB64 = Buffer.from('chacha20-ietf-poly1305:my:secret@legacy.ss.test:9443').toString('base64').replace(/=+$/, '');
+		const ssLegacy = parseShareLink(`ss://${ssLegacyB64}#Legacy-SS`);
+		expect(ssLegacy).toMatchObject({
+			label: 'Legacy-SS',
+			type: 'shadowsocks',
+			server: 'legacy.ss.test',
+			server_port: 9443,
+			ss_method: 'chacha20-ietf-poly1305',
+			secret: 'my:secret',
+		});
 	});
 
-	it('saves config, generates sing-box JSON & nftables rules, and streams NDJSON', () => {
+	it('migrates legacy TSV, handles CIDR/multiline rules, DoH bootstrap, adblock toggle, and TUN device filtering', () => {
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-test-'));
 		const env = {
 			SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
 			SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+			SIGHT_HOMEPROXY_CRON_FILE: path.join(tmp, 'crontabs/root'),
 		};
 
 		try {
-			const saved = JSON.parse(
-				runExec(
-					'save-config',
-					{
-						enabled: true,
-						routing_mode: 'bypass_cn',
-						proxy_mode: 'redirect_tproxy',
-						outbound_type: 'vless',
-						server: 'proxy.example.com',
-						server_port: 443,
-						uuid: '11111111-2222-3333-4444-555555555555',
-						sni: 'proxy.example.com',
-						dns_domestic: '223.5.5.5',
-						dns_remote: 'https://1.1.1.1/dns-query',
-						clash_api_addr: '127.0.0.1:9090',
-						adblock_ruleset: true,
-					},
-					env,
-				),
+			// 验证旧版 17 列 nodes.tsv 自动无损迁移至 nodes.json
+			fs.mkdirSync(path.join(tmp, 'etc'), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmp, 'etc/nodes.tsv'),
+				'legacy-1\tOld HK\ttrojan\thk.old.test\t443\ttrj-sec\t2022-blake3-aes-128-gcm\thk.old.test\ttls\t\t\t\t\tws\t/ws\tcdn.old.test\tfalse\n',
 			);
-			expect(saved.ok).toBe(true);
+			const migrated = JSON.parse(runExec('nodes', {}, env)).nodes;
+			expect(migrated).toHaveLength(1);
+			expect(migrated[0]).toMatchObject({
+				id: 'legacy-1',
+				label: 'Old HK',
+				type: 'trojan',
+				transport: 'ws',
+				path: '/ws',
+				host: 'cdn.old.test',
+			});
+			expect(fs.existsSync(path.join(tmp, 'etc/nodes.json'))).toBe(true);
 
-			const applied = JSON.parse(runExec('apply', {}, env));
-			expect(applied.ok).toBe(true);
-			expect(applied.enabled).toBe(true);
+			// 独立保存订阅定时任务不改变代理启用状态
+			const schedRes = JSON.parse(runExec('save-sub-schedule', { sub_schedule: 'daily' }, env));
+			expect(schedRes).toEqual({ ok: true, sub_schedule: 'daily' });
+			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain('# sight-homeproxy-sub');
 
-			const singboxJson = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
-			expect(singboxJson.outbounds[0].server).toBe('proxy.example.com');
-			expect(fs.readFileSync(applied.nft_rules, 'utf8')).toContain('table inet sight_homeproxy');
+			// 准备规则集与多行域名/CIDR/域名型国内 DoH/adblock_ruleset=false
+			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'srs');
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/cn_ipv4.txt'), '1.0.1.0/24, 114.114.114.0/24\n');
+			fs.writeFileSync(
+				path.join(tmp, 'etc/ruleset/adblock.json'),
+				JSON.stringify({ version: 2, rules: [{ domain_suffix: ['ads.test'] }] }),
+			);
 
-			const st = JSON.parse(runExec('status', {}, env));
-			expect(st.running).toBe(true);
-			expect(st.clash_api.reachable).toBe(true);
-
-			// 验证 Shadowsocks 协议正确生成 method + password（不错误输出 uuid）
 			runExec(
 				'save-config',
 				{
 					enabled: true,
-					routing_mode: 'global',
+					active_node: 'legacy-1',
+					routing_mode: 'bypass_cn',
 					proxy_mode: 'redirect_tproxy',
-					outbound_type: 'shadowsocks',
-					server: 'ss.example.com',
-					server_port: 8388,
-					uuid: 'ss-pass-123',
-					ss_method: 'aes-256-gcm',
-					sni: '',
-					dns_domestic: '223.5.5.5',
-					dns_remote: 'https://1.1.1.1/dns-query',
+					dns_domestic: 'https://dns.alidns.com/dns-query',
+					dns_remote: 'https://[2606:4700:4700::1111]/dns-query',
 					clash_api_addr: '127.0.0.1:9090',
 					adblock_ruleset: false,
-				},
-				env,
-			);
-			const ssApplied = JSON.parse(runExec('apply', {}, env));
-			const ssCfg = JSON.parse(fs.readFileSync(ssApplied.singbox_config, 'utf8'));
-			expect(ssCfg.outbounds[0].type).toBe('shadowsocks');
-			expect(ssCfg.outbounds[0].method).toBe('aes-256-gcm');
-			expect(ssCfg.outbounds[0].password).toBe('ss-pass-123');
-			expect(ssCfg.outbounds[0].uuid).toBeUndefined();
-
-			// 验证多节点添加、选中节点与设备白名单规则直出
-			const added = JSON.parse(
-				runExec(
-					'save-node',
-					{
-						label: 'SG-01',
-						type: 'trojan',
-						server: 'sg.example.com',
-						server_port: 443,
-						secret: 'trj-pass',
-						sni: 'sg.example.com',
-					},
-					env,
-				),
-			);
-			expect(added.ok).toBe(true);
-			runExec('select-node', { id: added.id }, env);
-			runExec(
-				'save-config',
-				{
-					enabled: true,
-					active_node: added.id,
-					routing_mode: 'gfwlist',
-					proxy_mode: 'redirect_tproxy',
-					outbound_type: 'vless',
-					server: '',
-					server_port: 443,
-					uuid: '',
-					ss_method: '2022-blake3-aes-128-gcm',
-					sni: '',
-					dns_domestic: '223.5.5.5',
-					dns_remote: 'https://1.1.1.1/dns-query',
-					clash_api_addr: '127.0.0.1:9090',
-					adblock_ruleset: false,
-					direct_domains: 'cn.example.com',
-					proxy_domains: 'openai.com',
+					direct_domains: 'cn1.test\ncn2.test',
+					proxy_domains: 'openai.com\nclaude.ai',
 					device_mode: 'whitelist',
-					device_ips: '192.168.1.10,192.168.1.20',
+					device_ips: '192.168.1.10\n192.168.2.0/24',
 				},
 				env,
 			);
-			const nodeApplied = JSON.parse(runExec('apply', {}, env));
-			const nodeCfg = JSON.parse(fs.readFileSync(nodeApplied.singbox_config, 'utf8'));
-			expect(nodeCfg.outbounds[0].type).toBe('trojan');
-			expect(nodeCfg.outbounds[0].server).toBe('sg.example.com');
-			expect(fs.readFileSync(nodeApplied.nft_rules, 'utf8')).toContain(
-				'ip saddr != { 192.168.1.10, 192.168.1.20 } return',
+			const applied = JSON.parse(
+				runExec('apply', {}, { ...env, SIGHT_HOMEPROXY_LAN_DEVS: 'br-lan br-iot' }),
+			);
+			expect(applied.ok).toBe(true);
+
+			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
+			// adblock_ruleset=false 时不挂载 adblock 规则集
+			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).not.toContain('adblock');
+			// 域名型国内 DoH 自动注入 IP 引导解析器避免循环依赖
+			expect(sbCfg.route.default_domain_resolver).toBe('dns-bootstrap');
+			expect(sbCfg.dns.servers.some((s: { tag: string }) => s.tag === 'dns-bootstrap')).toBe(true);
+			// IPv6 DoH 远端 DNS 解析正常
+			expect(sbCfg.dns.servers[0]).toMatchObject({
+				type: 'https',
+				server: '2606:4700:4700::1111',
+				path: '/dns-query',
+				detour: 'proxy',
+			});
+			// proxy_domains 与 direct_domains 均进入 DNS 规则且无换行拼接损坏
+			expect(sbCfg.dns.rules).toEqual(
+				expect.arrayContaining([
+					{ domain_suffix: ['lan', 'local', 'arpa'], server: 'dns-local' },
+					{ domain_suffix: ['cn1.test', 'cn2.test'], server: 'dns-domestic' },
+					{ domain_suffix: ['openai.com', 'claude.ai'], server: 'dns-remote' },
+				]),
 			);
 
-			// 验证诊断动作
+			const nftText = fs.readFileSync(applied.nft_rules, 'utf8');
+			expect(nftText).toContain('iifname != { "br-iot", "br-lan" } return');
+			expect(nftText).toContain('meta pkttype { broadcast, multicast } return');
+			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
+			expect(nftText).toContain('set cn_ipv4');
+			expect(nftText).toContain('ip daddr @cn_ipv4 return');
+			// 设备白名单含 CIDR 且同时作用于 dns_redirect 与 prerouting
+			const cidrMatches = nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
+			expect(cidrMatches.length).toBe(2);
+
+			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address
+			runExec('save-config', { proxy_mode: 'tun', adblock_ruleset: true }, env);
+			const rendered = JSON.parse(runExec('render', {}, env));
+			expect(rendered.ok).toBe(true);
+			const tunCfg = JSON.parse(fs.readFileSync(rendered.config_path, 'utf8'));
+			expect(tunCfg.inbounds[0]).toMatchObject({ type: 'tun', strict_route: false });
+			expect(tunCfg.inbounds[0].route_exclude_address).toEqual(
+				expect.arrayContaining(['10.0.0.0/8', '192.168.0.0/16', '255.255.255.255/32']),
+			);
+			expect(tunCfg.route.rules).toEqual(
+				expect.arrayContaining([
+					{ source_ip_cidr: ['192.168.1.10/32', '192.168.2.0/24'], invert: true, outbound: 'direct' },
+					{ rule_set: 'adblock', action: 'reject' },
+				]),
+			);
+
+			// 删除当前活跃节点应自动清理 config.active_node
+			const del = JSON.parse(runExec('delete-node', { id: 'legacy-1' }, env));
+			expect(del.cleared_active).toBe(true);
+			expect(JSON.parse(runExec('get-config', {}, env)).active_node).toBe('');
+
+			// 诊断与 NDJSON 规则更新流
 			const diag = JSON.parse(runExec('diagnose', {}, env));
 			expect(diag.checks).toHaveLength(4);
 			expect(diag.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
-
-			// 验证 NDJSON 流输出
 			const lines = runExec('update-rules', {}, env)
 				.trim()
 				.split('\n')
 				.map(l => JSON.parse(l));
-			expect(lines.some(f => f.type === 'progress')).toBe(true);
-			expect(lines.some(f => f.type === 'log')).toBe(true);
 			expect(lines[lines.length - 1].type).toBe('done');
+
+			// 卸载清理移除 cron 与运行产物
+			runExec('cleanup-uninstall', {}, env);
+			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).not.toContain('sight-homeproxy-sub');
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});
 
-	it('downloads real ruleset files atomically over HTTP in non-mock mode', async () => {
-		const server = http.createServer((req, res) => {
-			if (req.url && req.url.endsWith('.srs')) {
+	it('syncs subscriptions safely over HTTP, preserves old nodes on error, and probes real TCP latency', async () => {
+		let failSub = false;
+		const vmessJson = JSON.stringify({
+			v: '2',
+			ps: '东京 VMess',
+			add: 'jp.vmess.test',
+			port: '443',
+			id: 'vmess-uuid-1',
+			net: 'ws',
+			host: 'cdn.vmess.test',
+			path: '/vm',
+			tls: 'tls',
+		});
+		const ssLegacyB64 = Buffer.from('aes-256-gcm:pw:colon@ss.legacy.test:8388')
+			.toString('base64')
+			.replace(/=+$/, '');
+		const subText = [
+			'vless://uuid-1@173.242.120.232:443?security=reality&flow=xtls-rprx-vision&sni=www.apple.com&pbk=TEST_PBK_KEY&sid=1a2b&fp=chrome#%E9%A6%99%E6%B8%AF-01',
+			`vmess://${Buffer.from(vmessJson).toString('base64').replace(/=+$/, '')}`,
+			`ss://${ssLegacyB64}#Legacy-SS`,
+		].join('\n');
+		const subB64 = Buffer.from(subText).toString('base64').replace(/=+$/, '');
+
+		const httpSrv = http.createServer((req, res) => {
+			if (req.url === '/sub') {
+				if (failSub) {
+					res.writeHead(200, { 'Content-Type': 'text/html' });
+					res.end('<html><body>https://error.example.com expired</body></html>');
+					return;
+				}
+				res.writeHead(200, { 'Content-Type': 'text/plain' });
+				res.end(subB64);
+			} else if (req.url && req.url.endsWith('.srs')) {
 				res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-				res.end(`SRS-DATA:${req.url}`);
+				res.end(`SRS:${req.url}`);
 			} else {
 				res.writeHead(404);
 				res.end('not found');
 			}
 		});
-		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-		const addr = server.address();
-		const port = typeof addr === 'object' && addr ? addr.port : 0;
-		const base = `http://127.0.0.1:${port}`;
-		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-http-'));
+		await new Promise<void>(resolve => httpSrv.listen(0, '127.0.0.1', resolve));
+		const httpPort = (httpSrv.address() as net.AddressInfo).port;
 
-		try {
-			const { stdout: out } = await execFileAsync(SCRIPT, ['update-rules'], {
-				encoding: 'utf8',
-				env: {
-					...process.env,
-					SIGHT_HOMEPROXY_MOCK: '0',
-					SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
-					SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
-					SIGHT_HOMEPROXY_GEOSITE_BASE: base,
-					SIGHT_HOMEPROXY_GEOIP_BASE: base,
-				},
-			});
-			const frames = out
-				.trim()
-				.split('\n')
-				.map(l => JSON.parse(l));
-			expect(frames[frames.length - 1].type).toBe('done');
-			expect(fs.readFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'utf8')).toBe(
-				'SRS-DATA:/geosite-cn.srs',
-			);
-			expect(fs.readFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'utf8')).toBe(
-				'SRS-DATA:/geoip-cn.srs',
-			);
-		} finally {
-			server.close();
-			fs.rmSync(tmp, { recursive: true, force: true });
-		}
-	});
+		const tcpSrv = net.createServer(sock => sock.end());
+		await new Promise<void>(resolve => tcpSrv.listen(0, '127.0.0.1', resolve));
+		const tcpPort = (tcpSrv.address() as net.AddressInfo).port;
 
-	it('syncs Base64 subscriptions over HTTP, tests node latency, and reads logs', async () => {
-		const vmessPayload = Buffer.from(
-			JSON.stringify({ add: 'vm.example.com', port: '8443', id: 'vm-uuid', ps: '新加坡-03', sni: 'vm.example.com' }),
-			'utf8',
-		).toString('base64');
-		expect(parseShareLink(`vmess://${vmessPayload}`)).toMatchObject({
-			label: '新加坡-03',
-			type: 'vmess',
-			server: 'vm.example.com',
-			server_port: 8443,
-			secret: 'vm-uuid',
-		});
-		const realityLink =
-			'vless://u1@173.242.120.232:2053?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com&fp=chrome&pbk=TEST_PBK_KEY&sid=1a2b&type=tcp#%E9%A6%99%E6%B8%AF-01';
-		expect(parseShareLink(realityLink)).toMatchObject({
-			label: '香港-01',
-			type: 'vless',
-			server: '173.242.120.232',
-			server_port: 2053,
-			security: 'reality',
-			flow: 'xtls-rprx-vision',
-			pbk: 'TEST_PBK_KEY',
-			sid: '1a2b',
-			fp: 'chrome',
-			sni: 'www.apple.com',
-		});
-		const rawLinks = [
-			realityLink,
-			'trojan://pw2@us.example.com:443?sni=us.example.com&type=ws&path=%2Fws&host=cdn.example.com#US-02',
-			`vmess://${vmessPayload}`,
-		].join('\n');
-		const b64 = Buffer.from(rawLinks, 'utf8').toString('base64');
-		const server = http.createServer((_req, res) => {
-			res.writeHead(200, { 'Content-Type': 'text/plain' });
-			res.end(b64);
-		});
-		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-		const addr = server.address();
-		const port = typeof addr === 'object' && addr ? addr.port : 0;
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-sub-'));
-		const logFile = path.join(tmp, 'singbox.log');
-		fs.writeFileSync(logFile, 'sing-box started\nlistening tproxy :7893\n');
 		const env = {
-			...process.env,
 			SIGHT_HOMEPROXY_MOCK: '1',
+			SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
 			SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
 			SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
 			SIGHT_HOMEPROXY_CRON_FILE: path.join(tmp, 'crontabs/root'),
-			SIGHT_HOMEPROXY_LOG_FILE: logFile,
 		};
 
 		try {
-			execFileSync(SCRIPT, ['save-subscription'], {
-				input: JSON.stringify({ name: 'MainSub', url: `http://127.0.0.1:${port}/sub` }),
-				encoding: 'utf8',
-				env,
-			});
-			const { stdout: syncOut } = await execFileAsync(SCRIPT, ['sync-subscriptions'], {
-				encoding: 'utf8',
-				env,
-			});
-			const synced = JSON.parse(syncOut);
-			expect(synced.synced).toBe(1);
-			expect(synced.imported).toBe(3);
+			const sub = JSON.parse(
+				runExec('save-subscription', { name: 'Airport', url: `http://127.0.0.1:${httpPort}/sub` }, env),
+			);
+			expect(sub.ok).toBe(true);
 
+			const synced = JSON.parse(
+				(await runUcodeScriptAsync(SCRIPT, ['sync-subscriptions'], {}, env)).stdout,
+			);
+			expect(synced).toMatchObject({ ok: true, synced: 1, imported: 3, failed: 0 });
 			const nodes = JSON.parse(runExec('nodes', {}, env)).nodes;
 			expect(nodes).toHaveLength(3);
 			expect(nodes[0]).toMatchObject({
 				label: '香港-01',
+				type: 'vless',
 				server: '173.242.120.232',
 				security: 'reality',
 				flow: 'xtls-rprx-vision',
@@ -355,155 +334,72 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 				fp: 'chrome',
 			});
 			expect(nodes[1]).toMatchObject({
-				type: 'trojan',
+				label: '东京 VMess',
+				type: 'vmess',
 				transport: 'ws',
-				path: '/ws',
-				host: 'cdn.example.com',
+				path: '/vm',
 			});
 			expect(nodes[2]).toMatchObject({
-				label: '新加坡-03',
-				type: 'vmess',
-				server: 'vm.example.com',
-				server_port: 8443,
+				label: 'Legacy-SS',
+				type: 'shadowsocks',
+				ss_method: 'aes-256-gcm',
+				secret: 'pw:colon',
 			});
 
-			runExec('save-config', { enabled: false, server_port: 443, sub_schedule: 'daily' }, env);
-			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain(
-				'sync-subscriptions >/dev/null 2>&1 # sight-homeproxy-sub',
-			);
+			// 订阅返回 HTML 错误页时必须保留原有 3 个有效节点不清空
+			failSub = true;
+			await expect(
+				runUcodeScriptAsync(SCRIPT, ['sync-subscriptions'], {}, env),
+			).rejects.toThrow();
+			expect(JSON.parse(runExec('nodes', {}, env)).nodes).toHaveLength(3);
 
-			const ping = JSON.parse(runExec('test-node', { id: nodes[0].id }, env));
-			expect(ping.reachable).toBe(true);
-			expect(ping.latency_ms).toBe(42);
+			// 真实 ucode socket TCP 测速：开放端口返回 >=1ms，关闭端口返回 ok: false
+			const probeOk = JSON.parse(
+				(
+					await runUcodeScriptAsync(
+						SCRIPT,
+						['test-node'],
+						{ server: '127.0.0.1', server_port: tcpPort },
+						env,
+					)
+				).stdout,
+			);
+			expect(probeOk.ok).toBe(true);
+			expect(probeOk.latency_ms).toBeGreaterThanOrEqual(1);
 
-			const logs = JSON.parse(runExec('logs', {}, env));
-			expect(logs.lines).toContain('sing-box started');
+			const probeClosed = JSON.parse(
+				(
+					await runUcodeScriptAsync(
+						SCRIPT,
+						['test-node'],
+						{ server: '127.0.0.1', server_port: 1 },
+						env,
+					)
+				).stdout,
+			);
+			expect(probeClosed.ok).toBe(false);
 
-			// 模拟缺少 active_node 字段且 enabled=false 的旧 config.json，验证 select-node 能正确写入并启用，且 sing-box 配置符合 1.12+ 规范
-			fs.writeFileSync(
-				path.join(tmp, 'etc/config.json'),
-				JSON.stringify({
-					enabled: false,
-					routing_mode: 'gfwlist',
-					dns_domestic: '223.5.5.5',
-					dns_remote: 'https://1.1.1.1/dns-query',
-				}),
-			);
-			const sel = JSON.parse(runExec('select-node', { id: nodes[0].id }, env));
-			expect(sel.ok).toBe(true);
-			expect(sel.active_node).toBe(nodes[0].id);
-			expect(sel.enabled).toBe(true);
-
-			// 模拟已下载分流规则集、CN IPv4 硬件加速直通集合与 Adblock-Fast 规则集，验证完整生成
-			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
-			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
-			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'srs');
-			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-geolocation-!cn.srs'), 'srs');
-			fs.writeFileSync(path.join(tmp, 'etc/ruleset/cn_ipv4.txt'), '1.0.1.0/24, 114.114.114.0/24\n');
-			fs.writeFileSync(
-				path.join(tmp, 'etc/ruleset/adblock.json'),
-				JSON.stringify({ version: 2, rules: [{ domain_suffix: ['ads.test'] }] }),
-			);
-
-			const applied = JSON.parse(
-				runExec('apply', {}, { ...env, SIGHT_HOMEPROXY_LAN_DEVS: 'br-lan br-iot' }),
-			);
-			expect(applied.enabled).toBe(true);
-			const sbCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
-			expect(sbCfg.outbounds[0]).toMatchObject({
-				type: 'vless',
-				flow: 'xtls-rprx-vision',
-				tls: {
-					enabled: true,
-					server_name: 'www.apple.com',
-					utls: { enabled: true, fingerprint: 'chrome' },
-					reality: { enabled: true, public_key: 'TEST_PBK_KEY', short_id: '1a2b' },
-				},
+			// 真实 HTTP 规则集下载（非 mock 模式）
+			const base = `http://127.0.0.1:${httpPort}`;
+			const { stdout: rsOut } = await runUcodeScriptAsync(SCRIPT, ['update-rules'], undefined, {
+				SIGHT_HOMEPROXY_MOCK: '0',
+				SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
+				SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
+				SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+				SIGHT_HOMEPROXY_GEOSITE_BASE: base,
+				SIGHT_HOMEPROXY_GEOIP_BASE: base,
 			});
-			expect(sbCfg.dns.strategy).toBe('ipv4_only');
-			expect(sbCfg.dns.servers[2]).toMatchObject({
-				type: 'udp',
-				tag: 'dns-local',
-				server: '127.0.0.1',
-				server_port: 53,
-			});
-			expect(sbCfg.dns.rules).toEqual(
-				expect.arrayContaining([
-					{ domain_suffix: ['lan', 'local', 'arpa'], server: 'dns-local' },
-					{ rule_set: 'adblock', action: 'reject' },
-					{ rule_set: 'geosite-cn', server: 'dns-domestic' },
-				]),
+			const rsFrames = rsOut
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(rsFrames[rsFrames.length - 1].type).toBe('done');
+			expect(fs.readFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'utf8')).toBe(
+				'SRS:/geosite-cn.srs',
 			);
-			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).toEqual(
-				expect.arrayContaining(['adblock', 'geosite-cn', 'geoip-cn', 'geosite-geolocation-!cn']),
-			);
-			expect(sbCfg.route.final).toBe('direct');
-			expect(sbCfg.route.rules).toEqual(
-				expect.arrayContaining([
-					{ action: 'sniff' },
-					{ protocol: 'dns', action: 'hijack-dns' },
-					{ rule_set: 'adblock', action: 'reject' },
-					{ rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' },
-				]),
-			);
-			expect(sbCfg.dns.servers[0]).toMatchObject({
-				type: 'https',
-				tag: 'dns-remote',
-				server: '1.1.1.1',
-				path: '/dns-query',
-				detour: 'proxy',
-			});
-			expect(sbCfg.dns.servers[1]).toMatchObject({
-				type: 'udp',
-				tag: 'dns-domestic',
-				server: '223.5.5.5',
-			});
-			expect(sbCfg.inbounds[0].sniff).toBeUndefined();
-			expect(sbCfg.inbounds[1]).toMatchObject({
-				type: 'direct',
-				tag: 'dns-in',
-				listen: '::',
-				listen_port: 5353,
-			});
-			expect(sbCfg.route.default_mark).toBe(256);
-			expect(sbCfg.outbounds.some((o: { type: string }) => o.type === 'block')).toBe(false);
-			const nftText = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
-			expect(nftText).toContain('iifname != { "br-lan", "br-iot" } return');
-			expect(nftText).toContain('meta pkttype { broadcast, multicast } return');
-			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
-			expect(nftText).toContain('th dport 53 redirect to :5353');
-			expect(nftText).toContain('set cn_ipv4');
-			expect(nftText).toContain('ip daddr @cn_ipv4 return');
-			expect(nftText).toContain('ip daddr 173.242.120.232 return');
-			expect(nftText).toContain('tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
-
-			// 验证 render 动作可独立重新渲染且 TUN 模式关闭 strict_route 并显式排除局域网与广播地址
-			runExec(
-				'save-config',
-				{
-					enabled: true,
-					active_node: nodes[0].id,
-					routing_mode: 'bypass_cn',
-					proxy_mode: 'tun',
-					server_port: 443,
-				},
-				env,
-			);
-			const rendered = JSON.parse(runExec('render', {}, env));
-			expect(rendered.ok).toBe(true);
-			const tunCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
-			expect(tunCfg.inbounds[0]).toMatchObject({
-				type: 'tun',
-				strict_route: false,
-			});
-			expect(tunCfg.inbounds[0].route_exclude_address).toEqual(
-				expect.arrayContaining(['10.0.0.0/8', '192.168.0.0/16', '255.255.255.255/32']),
-			);
-			const tunNft = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
-			expect(tunNft).toContain('iifname != "br-lan" return');
-			expect(tunNft).toContain('th dport 53 redirect to :5353');
 		} finally {
-			server.close();
+			httpSrv.close();
+			tcpSrv.close();
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});

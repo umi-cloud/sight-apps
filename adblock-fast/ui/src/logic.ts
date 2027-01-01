@@ -41,7 +41,7 @@ export interface CustomSource {
 	url: string;
 }
 
-const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const DOMAIN_RE = /^(?![0-9.]+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
 function parseCustomSource(item: string): CustomSource {
 	const sep = item.indexOf('|');
@@ -94,7 +94,15 @@ export function joinSources(
 
 export function isValidSourceUrl(raw: string): boolean {
 	const trimmed = raw.trim();
-	return /^https?:\/\/[^\s,]+$/i.test(trimmed);
+	return /^https?:\/\/[^\s,'"\\<>]+$/i.test(trimmed) && !/[\x00-\x1f\x7f]/.test(trimmed);
+}
+
+export function validateSingleDomain(raw: string): string | null {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed || /[\s,;]/.test(trimmed) || !DOMAIN_RE.test(trimmed)) {
+		return 'error.invalid_domain';
+	}
+	return null;
 }
 
 export function parseCustomDomains(raw: string): string[] {

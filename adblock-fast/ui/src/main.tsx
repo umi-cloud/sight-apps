@@ -1,22 +1,13 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
-	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
-	Callout,
 	ErrorBanner,
-	FormField,
-	INPUT_CLS,
 	PageHeader,
 	PageSkeleton,
-	SectionCard,
-	SettingRow,
 	StatusHero,
-	Switch,
-	TEXTAREA_CLS,
 	Tabs,
-	ToggleGroup,
 	createAppApi,
 	createTranslator,
 	errorText,
@@ -28,267 +19,192 @@ import {
 	useRequestSeq,
 	type AppMountProps,
 } from '@sight/sdk';
+import { StreamTaskPanel, type StreamTaskStatus } from '../../../shared/ui/StreamTaskPanel';
+import { useBusySet } from '../../../shared/ui/useBusySet';
+import { useDraftConfig } from '../../../shared/ui/useDraftConfig';
+import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
 import {
-	PRESET_SOURCES,
-	PRESET_SOURCE_META,
-	isValidSourceUrl,
-	joinSources,
 	mutateDomainLists,
-	splitSources,
 	validateCustomDomains,
 	type AdblockConfig,
-	type AdblockMode,
-	type AdblockSchedule,
 	type AdblockStatus,
-	type PresetSource,
 } from './logic';
+import { DomainCheckTab, type CheckDomainResult } from './tabs/DomainCheckTab';
+import { SettingsTab } from './tabs/SettingsTab';
+import { SourcesTab } from './tabs/SourcesTab';
 
 const api = createAppApi('adblock-fast');
 type AdblockTab = 'sources' | 'settings' | 'check';
 const ADBLOCK_TABS: readonly AdblockTab[] = ['sources', 'settings', 'check'];
-
-function ShieldIcon() {
-	return (
-		<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-			<path d="m9 12 2 2 4-4" />
-		</svg>
-	);
-}
-
-function RefreshIcon() {
-	return (
-		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
-			<polyline points="21 3 21 8 16 8" />
-		</svg>
-	);
-}
-
-function DownloadIcon() {
-	return (
-		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-			<polyline points="7 10 12 15 17 10" />
-			<line x1="12" y1="15" x2="12" y2="3" />
-		</svg>
-	);
-}
-
-function PowerIcon() {
-	return (
-		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-			<line x1="12" y1="2" x2="12" y2="12" />
-		</svg>
-	);
-}
-
-function ListIcon() {
-	return (
-		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<line x1="8" y1="6" x2="21" y2="6" />
-			<line x1="8" y1="12" x2="21" y2="12" />
-			<line x1="8" y1="18" x2="21" y2="18" />
-			<line x1="3" y1="6" x2="3.01" y2="6" />
-			<line x1="3" y1="12" x2="3.01" y2="12" />
-			<line x1="3" y1="18" x2="3.01" y2="18" />
-		</svg>
-	);
-}
-
-function SlidersIcon() {
-	return (
-		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<line x1="4" y1="21" x2="4" y2="14" />
-			<line x1="4" y1="10" x2="4" y2="3" />
-			<line x1="12" y1="21" x2="12" y2="12" />
-			<line x1="12" y1="8" x2="12" y2="3" />
-			<line x1="20" y1="21" x2="20" y2="16" />
-			<line x1="20" y1="12" x2="20" y2="3" />
-			<line x1="1" y1="14" x2="7" y2="14" />
-			<line x1="9" y1="8" x2="15" y2="8" />
-			<line x1="17" y1="16" x2="23" y2="16" />
-		</svg>
-	);
-}
-
-function SearchIcon() {
-	return (
-		<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<circle cx="11" cy="11" r="8" />
-			<line x1="21" y1="21" x2="16.65" y2="16.65" />
-		</svg>
-	);
-}
 
 export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const tr = createTranslator(dict);
 
 	const [tab, setTab] = useQueryTab<AdblockTab>(ADBLOCK_TABS, 'sources');
 	const [status, setStatus] = useState<AdblockStatus | null>(null);
-	const [cfg, setCfg] = useState<AdblockConfig | null>(null);
+	const {
+		saved: savedCfg,
+		draft: cfg,
+		dirty,
+		syncFromServer,
+		setDraft,
+		markSaved,
+	} = useDraftConfig<AdblockConfig>();
 	const [loading, setLoading] = useState(true);
-	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<unknown>(null);
+	const busy = useBusySet();
 	const reqSeq = useRequestSeq();
 
-	const [updating, setUpdating] = useState(false);
+	const [streamStatus, setStreamStatus] = useState<StreamTaskStatus>('idle');
+	const [streamError, setStreamError] = useState<string | null>(null);
 	const [percent, setPercent] = useState(0);
 	const [logs, setLogs] = useState<string[]>([]);
-	const [newSourceName, setNewSourceName] = useState('');
-	const [newSourceUrl, setNewSourceUrl] = useState('');
-	const [editingSourceUrl, setEditingSourceUrl] = useState<string | null>(null);
-	const [editSourceName, setEditSourceName] = useState('');
-	const [editSourceUrl, setEditSourceUrl] = useState('');
-	const [checkInput, setCheckInput] = useState('');
-	const [checkResult, setCheckResult] = useState<{
-		domain: string;
-		result: 'allowed' | 'blocked' | 'clean';
-		effective_mode: string;
-	} | null>(null);
 	const closeStreamRef = useRef<(() => void) | null>(null);
+	const streamTerminalRef = useRef(false);
 
-	const loadAll = async () => {
-		const seq = reqSeq.next();
-		setLoading(true);
-		setError(null);
+	const loadStatusOnly = useCallback(async () => {
 		try {
-			const [st, c] = await Promise.all([
-				api.action<AdblockStatus>('status'),
-				api.action<AdblockConfig>('config'),
-			]);
-			if (!reqSeq.isCurrent(seq)) return;
+			const st = await api.action<AdblockStatus>('status');
 			setStatus(st);
-			setCfg(c);
-		} catch (err) {
-			if (!reqSeq.isCurrent(seq)) return;
-			setError(err);
-		} finally {
-			if (reqSeq.isCurrent(seq)) setLoading(false);
+		} catch {
+			// 后台倒计时轮询不打断前台编辑
 		}
-	};
+	}, []);
 
-	usePageRefresh(loadAll);
+	const loadAll = useCallback(
+		async (forceDraft = false) => {
+			const seq = reqSeq.next();
+			setLoading(true);
+			setError(null);
+			try {
+				const [st, c] = await Promise.all([
+					api.action<AdblockStatus>('status'),
+					api.action<AdblockConfig>('config'),
+				]);
+				if (!reqSeq.isCurrent(seq)) return;
+				setStatus(st);
+				syncFromServer(c, forceDraft);
+			} catch (err) {
+				if (!reqSeq.isCurrent(seq)) return;
+				setError(err);
+			} finally {
+				if (reqSeq.isCurrent(seq)) setLoading(false);
+			}
+		},
+		[reqSeq, syncFromServer],
+	);
+
+	usePageRefresh(() => void loadAll(false));
 
 	useEffect(() => {
-		void loadAll();
+		void loadAll(true);
 		return () => {
 			closeStreamRef.current?.();
 		};
-	}, []);
+	}, [loadAll]);
 
-	// 限时暂停期间每 30 秒自动刷新倒计时，到期后自动恢复显示
+	// 限时暂停期间仅轮询 status，绝不覆盖用户正在编辑的草稿配置
 	useEffect(() => {
 		if (!status?.paused) return;
 		const timer = window.setInterval(() => {
-			void loadAll();
+			void loadStatusOnly();
 		}, 30_000);
 		return () => window.clearInterval(timer);
-	}, [status?.paused]);
+	}, [status?.paused, loadStatusOnly]);
 
-	const handleToggle = async () => {
-		setSaving(true);
-		setError(null);
+	const updating = streamStatus === 'running';
+	const lockMutations = updating || busy.anyBusy;
+
+	const handleToggle = () =>
+		busy.runBusy('toggle', async () => {
+			setError(null);
+			try {
+				await api.action('toggle');
+				await loadAll(false);
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+			}
+		});
+
+	const handlePause = (minutes: number) =>
+		busy.runBusy('pause', async () => {
+			setError(null);
+			try {
+				await api.action('pause', { minutes });
+				await loadAll(false);
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+			}
+		});
+
+	const handleApply = () =>
+		busy.runBusy('apply', async () => {
+			if (!cfg) return;
+			const badBlocked = validateCustomDomains(cfg.blocked_custom);
+			const badAllowed = validateCustomDomains(cfg.allowed_custom);
+			if (badBlocked || badAllowed) {
+				setError(new Error(tr(badBlocked ?? badAllowed!)));
+				return;
+			}
+			setError(null);
+			try {
+				const payload: AdblockConfig = { ...cfg, enabled: status?.enabled ?? cfg.enabled };
+				await api.action('apply', payload);
+				markSaved(payload);
+				pushToast(tr('status.applied'), 'success');
+				await loadStatusOnly();
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+			}
+		});
+
+	const handleCheckDomain = async (domain: string): Promise<CheckDomainResult | null> => {
 		try {
-			await api.action('toggle');
-			await loadAll();
+			return await api.action<CheckDomainResult>('check_domain', { domain });
 		} catch (err) {
 			setError(err);
-		} finally {
-			setSaving(false);
+			return null;
 		}
 	};
 
-	const handlePause = async (minutes: number) => {
-		setSaving(true);
-		setError(null);
-		try {
-			await api.action('pause', { minutes });
-			await loadAll();
-		} catch (err) {
-			setError(err);
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	const handleApply = async () => {
-		if (!cfg) return;
-		const badBlocked = validateCustomDomains(cfg.blocked_custom);
-		const badAllowed = validateCustomDomains(cfg.allowed_custom);
-		if (badBlocked || badAllowed) {
-			setError(new Error(tr(badBlocked ?? badAllowed!)));
-			return;
-		}
-		setSaving(true);
-		setError(null);
-		try {
-			await api.action('apply', { ...cfg, enabled: status?.enabled ?? cfg.enabled });
-			pushToast(tr('status.applied'), 'success');
-			await loadAll();
-		} catch (err) {
-			setError(err);
-			pushToast(errorText(err), 'danger');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	const handleCheckDomain = async () => {
-		const target = checkInput.trim();
-		const invalid = validateCustomDomains(target);
-		if (!target || invalid) {
-			setError(new Error(tr('error.invalid_domain')));
-			return;
-		}
-		setSaving(true);
-		setError(null);
-		try {
-			const res = await api.action<{
-				domain: string;
-				result: 'allowed' | 'blocked' | 'clean';
-				effective_mode: string;
-			}>('check_domain', { domain: target });
-			setCheckResult(res);
-		} catch (err) {
-			setError(err);
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	const handleQuickDomainAction = async (
+	// 一键拉黑/放行仅基于服务端已保存配置增量修改黑白名单，避免误提交其他标签页半成品草稿
+	const handleQuickDomainAction = (
 		domain: string,
 		action: 'block' | 'allow' | 'unallow',
-	) => {
-		if (!cfg) return;
-		const nextLists = mutateDomainLists(cfg.blocked_custom, cfg.allowed_custom, domain, action);
-		const nextCfg: AdblockConfig = { ...cfg, ...nextLists };
-		setSaving(true);
-		setError(null);
-		try {
-			await api.action('apply', { ...nextCfg, enabled: status?.enabled ?? nextCfg.enabled });
-			setCfg(nextCfg);
-			pushToast(tr('status.applied'), 'success');
-			await loadAll();
-			const res = await api.action<{
-				domain: string;
-				result: 'allowed' | 'blocked' | 'clean';
-				effective_mode: string;
-			}>('check_domain', { domain });
-			setCheckResult(res);
-		} catch (err) {
-			setError(err);
-			pushToast(errorText(err), 'danger');
-		} finally {
-			setSaving(false);
-		}
-	};
+	): Promise<CheckDomainResult | null> =>
+		busy.runBusy('quick', async () => {
+			const base = savedCfg ?? cfg;
+			if (!base) return null;
+			const nextLists = mutateDomainLists(base.blocked_custom, base.allowed_custom, domain, action);
+			setError(null);
+			try {
+				await api.action('apply', {
+					blocked_custom: nextLists.blocked_custom,
+					allowed_custom: nextLists.allowed_custom,
+				});
+				if (!dirty) {
+					markSaved({ ...base, ...nextLists });
+				} else if (cfg) {
+					setDraft({ ...cfg, ...nextLists });
+				}
+				pushToast(tr('status.applied'), 'success');
+				await loadStatusOnly();
+				return await api.action<CheckDomainResult>('check_domain', { domain });
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+				return null;
+			}
+		});
 
 	const handleUpdateLists = () => {
 		closeStreamRef.current?.();
-		setUpdating(true);
+		streamTerminalRef.current = false;
+		setStreamStatus('running');
+		setStreamError(null);
 		setPercent(0);
 		setLogs([]);
 		const handle = api.streamAction('update_lists', {
@@ -302,22 +218,30 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				} else if (frame.type === 'log' && typeof frame.line === 'string') {
 					setLogs(prev => [...prev, frame.line as string]);
 				} else if (frame.type === 'done') {
+					streamTerminalRef.current = true;
 					setPercent(100);
-					setUpdating(false);
+					setStreamStatus('done');
 					setLogs(prev => [...prev, tr('stream.done')]);
 					pushToast(tr('stream.done'), 'success');
-					void loadAll();
+					void loadStatusOnly();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
-					setUpdating(false);
+					streamTerminalRef.current = true;
+					setStreamStatus('error');
+					setStreamError(frame.message);
 					setLogs(prev => [...prev, `[error] ${frame.message}`]);
 					pushToast(frame.message, 'danger');
 				}
 			},
 			onClose() {
-				setUpdating(false);
+				if (!streamTerminalRef.current) {
+					setStreamStatus('error');
+					setStreamError(tr('stream.failed'));
+				}
 			},
 			onError(msg) {
-				setUpdating(false);
+				streamTerminalRef.current = true;
+				setStreamStatus('error');
+				setStreamError(msg);
 				setLogs(prev => [...prev, `[error] ${msg}`]);
 			},
 		});
@@ -346,7 +270,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						type="button"
 						class={BTN_DEFAULT_CLS}
 						disabled={loading}
-						onClick={() => void loadAll()}
+						onClick={() => void loadAll(false)}
 					>
 						<RefreshIcon />
 						{tr('action.refresh')}
@@ -354,7 +278,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				}
 			/>
 
-			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll()} />}
+			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll(false)} />}
 
 			{loading && !status && <PageSkeleton cards={2} />}
 
@@ -386,7 +310,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							<div class="flex flex-wrap items-center gap-1.5">
 								<button
 									type="button"
-									disabled={updating}
+									disabled={lockMutations}
 									class={BTN_DEFAULT_CLS}
 									onClick={handleUpdateLists}
 								>
@@ -397,7 +321,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 									(status.paused ? (
 										<button
 											type="button"
-											disabled={saving}
+											disabled={lockMutations}
 											class={BTN_PRIMARY_CLS}
 											onClick={() => void handlePause(0)}
 										>
@@ -407,7 +331,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										<div class="inline-flex items-center gap-1">
 											<button
 												type="button"
-												disabled={saving}
+												disabled={lockMutations}
 												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(5)}
 											>
@@ -415,7 +339,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											</button>
 											<button
 												type="button"
-												disabled={saving}
+												disabled={lockMutations}
 												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(15)}
 											>
@@ -423,7 +347,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											</button>
 											<button
 												type="button"
-												disabled={saving}
+												disabled={lockMutations}
 												class={BTN_DEFAULT_SM_CLS}
 												onClick={() => void handlePause(30)}
 											>
@@ -433,7 +357,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 									))}
 								<button
 									type="button"
-									disabled={saving}
+									disabled={lockMutations}
 									class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
 									onClick={() => void handleToggle()}
 								>
@@ -444,469 +368,70 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						}
 					/>
 
-					{(updating || logs.length > 0) && (
-						<div class="sight-ab-log-wrap">
-							<div class="sight-ab-log-bar">
-								<span class="text-xs font-medium text-heading">
-									{updating ? tr('stream.running', { percent }) : tr('stream.done')}
-								</span>
-								{!updating && (
-									<button
-										type="button"
-										class={BTN_DEFAULT_SM_CLS}
-										onClick={() => setLogs([])}
-									>
-										{tr('action.clear')}
-									</button>
-								)}
-							</div>
-							{updating && (
-								<div class="sight-ab-progress">
-									<div
-										class="sight-ab-progress-bar"
-										style={{ width: `${Math.min(100, Math.max(4, percent))}%` }}
-									/>
-								</div>
-							)}
-							{logs.length > 0 && <pre class="sight-ab-log">{logs.join('\n')}</pre>}
-						</div>
-					)}
+					<StreamTaskPanel
+						status={streamStatus}
+						percent={percent}
+						titleRunning={tr('stream.running', { percent })}
+						titleDone={tr('stream.done')}
+						titleError={tr('stream.failed')}
+						logs={logs}
+						errorMessage={streamError}
+						closeLabel={tr('action.clear')}
+						onClose={() => {
+							setStreamStatus('idle');
+							setStreamError(null);
+							setLogs([]);
+						}}
+					/>
 				</div>
 			)}
 
-			<Tabs
-				items={[
-					{ id: 'sources', label: tr('tab.sources') },
-					{ id: 'settings', label: tr('tab.settings') },
-					{ id: 'check', label: tr('tab.check') },
-				]}
-				active={tab}
-				onChange={next => setTab(next as AdblockTab)}
-			/>
+			{status && (
+				<>
+					<Tabs
+						items={[
+							{ id: 'sources', label: tr('tab.sources') },
+							{ id: 'settings', label: tr('tab.settings') },
+							{ id: 'check', label: tr('tab.check') },
+						]}
+						active={tab}
+						onChange={next => setTab(next as AdblockTab)}
+					/>
 
-			{tab === 'sources' && cfg && (() => {
-				const { presets, customList } = splitSources(cfg.sources);
-				const enabledCount = presets.length + customList.length;
-				const togglePreset = (src: PresetSource) => {
-					const next = presets.includes(src)
-						? presets.filter(p => p !== src)
-						: [...presets, src];
-					setCfg({ ...cfg, sources: joinSources(next, customList) });
-				};
-				const addCustomSource = () => {
-					const url = newSourceUrl.trim();
-					if (!isValidSourceUrl(url)) {
-						setError(new Error(tr('error.invalid_source_url')));
-						return;
-					}
-					const name = newSourceName.replace(/[,|]/g, ' ').trim();
-					if (!customList.some(item => item.url === url)) {
-						setCfg({
-							...cfg,
-							sources: joinSources(presets, [...customList, { name, url }]),
-						});
-					}
-					setNewSourceName('');
-					setNewSourceUrl('');
-					setError(null);
-				};
-				const removeCustomSource = (url: string) => {
-					if (editingSourceUrl === url) setEditingSourceUrl(null);
-					setCfg({
-						...cfg,
-						sources: joinSources(
-							presets,
-							customList.filter(item => item.url !== url),
-						),
-					});
-				};
-				const startEditSource = (item: { name: string; url: string }) => {
-					setEditingSourceUrl(item.url);
-					setEditSourceName(item.name);
-					setEditSourceUrl(item.url);
-					setError(null);
-				};
-				const saveEditSource = () => {
-					if (!editingSourceUrl) return;
-					const url = editSourceUrl.trim();
-					if (!isValidSourceUrl(url)) {
-						setError(new Error(tr('error.invalid_source_url')));
-						return;
-					}
-					const name = editSourceName.replace(/[,|]/g, ' ').trim();
-					const nextCustom = customList.map(item =>
-						item.url === editingSourceUrl ? { name, url } : item,
-					);
-					setCfg({ ...cfg, sources: joinSources(presets, nextCustom) });
-					setEditingSourceUrl(null);
-					setError(null);
-				};
-				return (
-					<SectionCard
-						title={tr('section.sources')}
-						icon={<ListIcon />}
-						actions={
-							<div class="flex items-center gap-2">
-								<span
-									class="sight-badge"
-									data-tone={enabledCount > 0 ? 'info' : 'warning'}
-								>
-									{tr('sources.enabled_count', { count: enabledCount })}
-								</span>
-								<button
-									type="button"
-									disabled={saving}
-									class={BTN_PRIMARY_CLS}
-									onClick={() => void handleApply()}
-								>
-									{tr('action.apply')}
-								</button>
-							</div>
-						}
-					>
-						<div class="space-y-4">
-							{enabledCount === 0 && (
-								<Callout tone="warning">{tr('sources.none_warning')}</Callout>
-							)}
-							<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle">
-								{PRESET_SOURCES.map(src => {
-									const meta = PRESET_SOURCE_META[src];
-									const enabled = presets.includes(src);
-									return (
-										<div
-											key={src}
-											class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
-										>
-											<div class="min-w-0">
-												<div class="flex items-center gap-2">
-													<span class="font-semibold text-heading">{meta.name}</span>
-													<span class="sight-badge">{tr('sources.preset')}</span>
-												</div>
-												<div
-													class="mt-0.5 truncate font-mono text-[11px] text-muted"
-													title={meta.url}
-												>
-													{meta.url}
-												</div>
-											</div>
-											<Switch
-												checked={enabled}
-												onChange={() => togglePreset(src)}
-												ariaLabel={meta.name}
-											/>
-										</div>
-									);
-								})}
-								{customList.map(item =>
-									editingSourceUrl === item.url ? (
-										<div
-											key={item.url}
-											class="flex flex-wrap items-center gap-2 px-4 py-3 text-xs"
-										>
-											<input
-												type="text"
-												class={`${INPUT_CLS} w-full sm:w-40`}
-												value={editSourceName}
-												placeholder={tr('field.custom_source_name_placeholder')}
-												onInput={e => setEditSourceName((e.target as HTMLInputElement).value)}
-											/>
-											<input
-												type="url"
-												class={`${INPUT_CLS} min-w-52 flex-1`}
-												value={editSourceUrl}
-												placeholder={tr('field.custom_source_placeholder')}
-												onInput={e => setEditSourceUrl((e.target as HTMLInputElement).value)}
-												onKeyDown={e => {
-													if (e.key === 'Enter') {
-														e.preventDefault();
-														saveEditSource();
-													}
-												}}
-											/>
-											<button
-												type="button"
-												class={BTN_PRIMARY_CLS}
-												onClick={saveEditSource}
-											>
-												{tr('action.save')}
-											</button>
-											<button
-												type="button"
-												class={BTN_DEFAULT_CLS}
-												onClick={() => setEditingSourceUrl(null)}
-											>
-												{tr('action.cancel')}
-											</button>
-										</div>
-									) : (
-										<div
-											key={item.url}
-											class="sight-ab-source-row flex items-center justify-between gap-3 px-4 py-3 text-xs"
-										>
-											<div class="min-w-0">
-												{item.name ? (
-													<>
-														<div class="flex items-center gap-2">
-															<span class="font-semibold text-heading">{item.name}</span>
-															<span class="sight-badge" data-tone="info">
-																{tr('sources.custom')}
-															</span>
-														</div>
-														<div
-															class="mt-0.5 truncate font-mono text-[11px] text-muted"
-															title={item.url}
-														>
-															{item.url}
-														</div>
-													</>
-												) : (
-													<div class="flex items-center gap-2">
-														<span class="truncate font-mono text-heading" title={item.url}>
-															{item.url}
-														</span>
-														<span class="sight-badge" data-tone="info">
-															{tr('sources.custom')}
-														</span>
-													</div>
-												)}
-											</div>
-											<div class="flex items-center gap-1.5">
-												<button
-													type="button"
-													class={BTN_DEFAULT_SM_CLS}
-													onClick={() => startEditSource(item)}
-												>
-													{tr('action.edit')}
-												</button>
-												<button
-													type="button"
-													class={BTN_DANGER_GHOST_CLS}
-													onClick={() => removeCustomSource(item.url)}
-												>
-													{tr('action.delete')}
-												</button>
-											</div>
-										</div>
-									),
-								)}
-							</div>
-							<div class="flex flex-wrap items-center gap-2">
-								<input
-									type="text"
-									class={`${INPUT_CLS} w-full sm:w-44`}
-									value={newSourceName}
-									placeholder={tr('field.custom_source_name_placeholder')}
-									onInput={e => setNewSourceName((e.target as HTMLInputElement).value)}
-									onKeyDown={e => {
-										if (e.key === 'Enter') {
-											e.preventDefault();
-											if (newSourceUrl.trim() !== '') addCustomSource();
-										}
-									}}
-								/>
-								<input
-									type="url"
-									class={`${INPUT_CLS} min-w-60 flex-1`}
-									value={newSourceUrl}
-									placeholder={tr('field.custom_source_placeholder')}
-									onInput={e => setNewSourceUrl((e.target as HTMLInputElement).value)}
-									onKeyDown={e => {
-										if (e.key === 'Enter') {
-											e.preventDefault();
-											addCustomSource();
-										}
-									}}
-								/>
-								<button
-									type="button"
-									disabled={newSourceUrl.trim() === ''}
-									class={BTN_DEFAULT_CLS}
-									onClick={addCustomSource}
-								>
-									{tr('action.add_source')}
-								</button>
-							</div>
-						</div>
-					</SectionCard>
-				);
-			})()}
+					{tab === 'sources' && cfg && (
+						<SourcesTab
+							tr={tr}
+							cfg={cfg}
+							dirty={dirty}
+							busy={lockMutations}
+							onChange={setDraft}
+							onApply={() => void handleApply()}
+							onError={setError}
+						/>
+					)}
 
-			{tab === 'settings' && cfg && (
-				<SectionCard
-					title={tr('section.config')}
-					icon={<SlidersIcon />}
-					actions={
-						<button
-							type="button"
-							disabled={saving}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => void handleApply()}
-						>
-							{tr('action.apply')}
-						</button>
-					}
-				>
-					<div class="space-y-4">
-						<div class="divide-y divide-border-subtle">
-							<SettingRow label={tr('field.mode')} description={tr('field.mode_desc')}>
-								<ToggleGroup<AdblockMode>
-									value={cfg.mode}
-									onChange={mode => setCfg({ ...cfg, mode })}
-									items={[
-										{ id: 'auto', label: tr('mode.auto') },
-										{ id: 'dnsmasq', label: tr('mode.dnsmasq') },
-										{ id: 'singbox_ruleset', label: tr('mode.singbox_ruleset') },
-									]}
-								/>
-							</SettingRow>
+					{tab === 'settings' && cfg && (
+						<SettingsTab
+							tr={tr}
+							cfg={cfg}
+							dirty={dirty}
+							busy={lockMutations}
+							onChange={setDraft}
+							onApply={() => void handleApply()}
+						/>
+					)}
 
-							<SettingRow label={tr('field.schedule')}>
-								<div class="flex flex-wrap items-center gap-2">
-									<ToggleGroup<AdblockSchedule>
-										value={cfg.schedule}
-										onChange={schedule => setCfg({ ...cfg, schedule })}
-										items={[
-											{ id: 'off', label: tr('schedule.off') },
-											{ id: 'daily', label: tr('schedule.daily') },
-											{ id: 'weekly', label: tr('schedule.weekly') },
-										]}
-									/>
-									{cfg.schedule !== 'off' && (
-										<label class="inline-flex items-center gap-1.5 text-xs text-muted">
-											<span>{tr('field.schedule_hour')}</span>
-											<input
-												type="number"
-												min={0}
-												max={23}
-												class={`${INPUT_CLS} !w-20 tabular-nums`}
-												value={cfg.schedule_hour}
-												onInput={e =>
-													setCfg({
-														...cfg,
-														schedule_hour: Math.min(
-															23,
-															Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
-														),
-													})
-												}
-											/>
-										</label>
-									)}
-								</div>
-							</SettingRow>
-
-							<SettingRow label={tr('field.force_dns')}>
-								<Switch
-									checked={cfg.force_dns}
-									onChange={checked => setCfg({ ...cfg, force_dns: checked })}
-									ariaLabel={tr('field.force_dns')}
-								/>
-							</SettingRow>
-						</div>
-
-						<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
-							<FormField label={tr('field.blocked_custom')}>
-								<textarea
-									rows={3}
-									class={TEXTAREA_CLS}
-									value={cfg.blocked_custom}
-									onInput={e =>
-										setCfg({ ...cfg, blocked_custom: (e.target as HTMLTextAreaElement).value })
-									}
-								/>
-							</FormField>
-
-							<FormField label={tr('field.allowed_custom')}>
-								<textarea
-									rows={3}
-									class={TEXTAREA_CLS}
-									value={cfg.allowed_custom}
-									onInput={e =>
-										setCfg({ ...cfg, allowed_custom: (e.target as HTMLTextAreaElement).value })
-									}
-								/>
-							</FormField>
-						</div>
-					</div>
-				</SectionCard>
-			)}
-
-			{tab === 'check' && (
-				<SectionCard title={tr('section.check')} icon={<SearchIcon />}>
-					<div class="space-y-3">
-						<div class="flex flex-wrap items-center gap-2">
-							<input
-								type="text"
-								class={`${INPUT_CLS} max-w-md flex-1`}
-								value={checkInput}
-								placeholder={tr('check.placeholder')}
-								onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
-								onKeyDown={e => {
-									if (e.key === 'Enter') {
-										e.preventDefault();
-										void handleCheckDomain();
-									}
-								}}
-							/>
-							<button
-								type="button"
-								disabled={saving || checkInput.trim() === ''}
-								class={BTN_PRIMARY_CLS}
-								onClick={() => void handleCheckDomain()}
-							>
-								{tr('action.check')}
-							</button>
-						</div>
-						{checkResult && (
-							<Callout
-								tone={
-									checkResult.result === 'allowed'
-										? 'success'
-										: checkResult.result === 'blocked'
-											? 'warning'
-											: 'info'
-								}
-								action={
-									cfg && (
-										<button
-											type="button"
-											disabled={saving}
-											class={BTN_DEFAULT_SM_CLS}
-											onClick={() =>
-												void handleQuickDomainAction(
-													checkResult.domain,
-													checkResult.result === 'allowed'
-														? 'unallow'
-														: checkResult.result === 'blocked'
-															? 'allow'
-															: 'block',
-												)
-											}
-										>
-											{checkResult.result === 'allowed'
-												? tr('check.action_unallow')
-												: checkResult.result === 'blocked'
-													? tr('check.action_allow')
-													: tr('check.action_block')}
-										</button>
-									)
-								}
-							>
-								{checkResult.result === 'allowed'
-									? tr('check.allowed', { domain: checkResult.domain })
-									: checkResult.result === 'blocked'
-										? tr('check.blocked', {
-												domain: checkResult.domain,
-												mode:
-													checkResult.effective_mode === 'singbox_ruleset'
-														? tr('mode.singbox_ruleset')
-														: tr('mode.dnsmasq'),
-											})
-										: tr('check.clean', { domain: checkResult.domain })}
-							</Callout>
-						)}
-					</div>
-				</SectionCard>
+					{tab === 'check' && (
+						<DomainCheckTab
+							tr={tr}
+							canMutate={Boolean(savedCfg ?? cfg)}
+							mutating={lockMutations}
+							onCheck={handleCheckDomain}
+							onQuickAction={handleQuickDomainAction}
+							onError={setError}
+						/>
+					)}
+				</>
 			)}
 		</div>
 	);

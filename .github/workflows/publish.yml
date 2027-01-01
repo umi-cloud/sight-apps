@@ -9,6 +9,7 @@ on:
       - 'docker/**'
       - 'homeproxy/**'
       - 'adblock-fast/**'
+      - 'shared/**'
       - 'sight-app.mk'
       - 'scripts/**'
       - '.github/workflows/publish.yml'
@@ -31,6 +32,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: 缓存并准备 ucode 测试运行时
+        uses: actions/cache@v4
+        with:
+          path: .cache/ucode
+          key: ucode-${{ runner.os }}-${{ hashFiles('scripts/ensure-ucode.sh') }}
+
+      - name: 安装或构建 ucode
+        run: |
+          if [ ! -x .cache/ucode/bin/ucode ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake
+          fi
+          ./scripts/ensure-ucode.sh
 
       - name: 构建应用前端产物（含 .gz 预压缩）
         run: |

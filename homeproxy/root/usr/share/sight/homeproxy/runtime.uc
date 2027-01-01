@@ -1,0 +1,679 @@
+// Sight HomeProxy 运行时编排层：
+// - 原生 ucode socket + clock(true) 毫秒测速（彻底消除 BusyBox date/nc 缺陷）
+// - Clash API 状态查询、订阅拉取（异常保留旧节点不清空）、规则集流式下载、服务启停回滚防黑洞
+'use strict';
+
+import * as fs from 'fs';
+
+const MAX_RULESET_BYTES = 32 * 1024 * 1024;
+const MAX_SUB_BYTES = 4 * 1024 * 1024;
+
+function create_runtime(c, paths, storage, parser, renderer) {
+	function sync_sub_cron(sched) {
+		let line = null;
+		if (sched == 'daily')
+			line = '30 4 * * * /usr/libexec/sight/homeproxy sync-subscriptions >/dev/null 2>&1';
+		else if (sched == 'weekly')
+			line = '30 4 * * 0 /usr/libexec/sight/homeproxy sync-subscriptions >/dev/null 2>&1';
+		c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-sub', line, !paths.MOCK_MODE);
+	}
+
+	function notify_adblock_sync() {
+		if (paths.MOCK_MODE || getenv('SIGHT_SKIP_ADBLOCK_NOTIFY') == '1')
+			return;
+		if (c.is_executable(paths.ADBLOCK_BIN)) {
+			c.exec_capture([
+				'env', 'SIGHT_SKIP_HOMEPROXY_NOTIFY=1',
+				paths.ADBLOCK_BIN, 'sync'
+			], { quiet_stderr: true });
+		}
+	}
+
+	function is_running() {
+		if (paths.MOCK_MODE)
+			return fs.stat(paths.RUN_DIR + '/mock.running') != null;
+		let r = c.exec_capture(['pidof', 'sing-box'], { quiet_stderr: true });
+		return r.code == 0 && length(trim(r.stdout)) > 0;
+	}
+
+	function get_singbox_version() {
+		if (paths.MOCK_MODE)
+			return '1.14.0-mock';
+		if (!c.is_executable(paths.SINGBOX_BIN))
+			return '';
+		let r = c.exec_capture([paths.SINGBOX_BIN, 'version'], { quiet_stderr: true });
+		if (r.code != 0)
+			return '';
+		let m = match(r.stdout, /sing-box version ([0-9.a-zA-Z_-]+)/);
+		return m ? m[1] : '';
+	}
+
+	function count_rulesets() {
+		let files = fs.glob(paths.RULESET_DIR + '/*.srs') || [];
+		let n = length(files);
+		if (fs.stat(paths.RULESET_DIR + '/adblock.json') && !fs.stat(paths.RULESET_DIR + '/adblock.srs'))
+			n += 1;
+		return n;
+	}
+
+	function query_clash_api(addr) {
+		if (paths.MOCK_MODE) {
+			return {
+				reachable: is_running(),
+				connections: is_running() ? 3 : 0,
+				upload_bps: is_running() ? 12800 : 0,
+				download_bps: is_running() ? 65536 : 0,
+			};
+		}
+		let safe_addr = storage.sanitize_clash_addr(addr);
+		let curl = c.find_bin('curl');
+		if (!curl)
+			return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
+		let r = c.exec_capture([
+			curl, '-fsS',
+			'--proto', '=http',
+			'--connect-timeout', '1',
+			'--max-time', '2',
+			'--', 'http://' + safe_addr + '/connections'
+		], { quiet_stderr: true });
+		if (r.code != 0 || length(trim(r.stdout)) == 0)
+			return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
+		try {
+			let d = json(r.stdout);
+			if (type(d) == 'object') {
+				let conns = (type(d.connections) == 'array') ? length(d.connections) : 0;
+				return {
+					reachable: true,
+					connections: conns,
+					upload_bps: int(d.uploadTotal || 0),
+					download_bps: int(d.downloadTotal || 0),
+				};
+			}
+		} catch (e) {}
+		return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
+	}
+
+	function apply_service_state(want_enabled) {
+		if (paths.MOCK_MODE) {
+			if (want_enabled)
+				c.write_file_atomic(paths.RUN_DIR + '/mock.running', '1\n');
+			else
+				c.safe_unlink(paths.RUN_DIR + '/mock.running');
+			return { ok: true };
+		}
+		if (!c.is_executable('/etc/init.d/homeproxy'))
+			return { ok: true };
+		if (!want_enabled) {
+			c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+			return { ok: true };
+		}
+		let res = c.exec_capture(['/etc/init.d/homeproxy', 'restart'], { merge_stderr: true });
+		if (res.code != 0) {
+			c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+			return { ok: false, message: trim(res.stdout) || 'Failed to start homeproxy service' };
+		}
+		// 轮询确认 sing-box 已实际存活（最长 1.5s），若闪退立即停服删表，杜绝 LAN 黑洞
+		for (let i = 0; i < 6; i++) {
+			if (is_running())
+				return { ok: true };
+			sleep(250);
+		}
+		c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+		return { ok: false, message: 'sing-box failed to stay running after start; nftables rolled back' };
+	}
+
+	function tcp_probe_ms(host, port, timeout_ms) {
+		let t0 = c.now_ms();
+		try {
+			let sock_mod = require('socket');
+			let infos = sock_mod.addrinfo(host, '' + port, { socktype: sock_mod.SOCK_STREAM });
+			if (!infos || length(infos) == 0)
+				return { ok: false, latency_ms: 0 };
+			for (let info in infos) {
+				let s = sock_mod.create(info.family, sock_mod.SOCK_STREAM | sock_mod.SOCK_NONBLOCK, info.protocol);
+				if (!s)
+					continue;
+				let connected = s.connect(info.addr);
+				let ok = false;
+				if (connected) {
+					ok = true;
+				} else {
+					let polled = sock_mod.poll(timeout_ms, [s, sock_mod.POLLOUT]);
+					if (polled && length(polled) > 0) {
+						let err = s.getopt(sock_mod.SOL_SOCKET, sock_mod.SO_ERROR);
+						if (err == 0)
+							ok = true;
+					}
+				}
+				s.close();
+				if (ok) {
+					let dt = c.now_ms() - t0;
+					return { ok: true, latency_ms: dt < 1 ? 1 : dt };
+				}
+			}
+			return { ok: false, latency_ms: 0 };
+		} catch (e) {
+			// 若未安装 ucode-mod-socket，回落 curl telnet 探测（支持 IPv6 方括号，带 --max-time）
+			let curl = c.find_bin('curl');
+			if (!curl)
+				return { ok: false, latency_ms: 0 };
+			let target_host = (index(host, ':') >= 0) ? ('[' + host + ']') : host;
+			let r = c.exec_capture([
+				curl, '--connect-timeout', '3', '--max-time', '4', '-fsS', '--',
+				sprintf('telnet://%s:%d', target_host, port)
+			], { quiet_stderr: true });
+			let dt = c.now_ms() - t0;
+			// curl telnet 连上后可能因超时/协议返回 0 或 28(连接已建但无输出) 以外的码；仅在连上时计 ok
+			if (r.code == 0)
+				return { ok: true, latency_ms: dt < 1 ? 1 : dt };
+			return { ok: false, latency_ms: 0 };
+		}
+	}
+
+	function cmd_status() {
+		let cfg = storage.load_config();
+		let nodes = storage.load_nodes();
+		return {
+			running: is_running(),
+			enabled: cfg.enabled,
+			active_node: cfg.active_node,
+			nodes_count: length(nodes),
+			routing_mode: cfg.routing_mode,
+			singbox_version: get_singbox_version(),
+			rules_count: count_rulesets(),
+			clash_api: query_clash_api(cfg.clash_api_addr),
+		};
+	}
+
+	function cmd_get_config() {
+		return storage.load_config();
+	}
+
+	function cmd_save_config(body) {
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let prev = storage.load_config();
+			let merged = {};
+			for (let k in keys(prev))
+				merged[k] = prev[k];
+			for (let k in keys(body))
+				merged[k] = body[k];
+			let saved = storage.save_config(merged);
+			sync_sub_cron(saved.sub_schedule);
+			return { ok: true };
+		});
+	}
+
+	function cmd_save_sub_schedule(body) {
+		let sched = (type(body.sub_schedule) == 'string') ? body.sub_schedule : '';
+		if (sched != 'off' && sched != 'daily' && sched != 'weekly')
+			c.fail_json('invalid_input', 'sub_schedule must be off, daily, or weekly');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let cfg = storage.load_config();
+			cfg.sub_schedule = sched;
+			storage.save_config(cfg);
+			sync_sub_cron(sched);
+			return { ok: true, sub_schedule: sched };
+		});
+	}
+
+	function cmd_render() {
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let cfg = storage.load_config();
+			let nodes = storage.load_nodes();
+			let r = renderer.render_and_write(cfg, nodes, false);
+			if (!r.ok)
+				c.fail_json(r.code || 'internal_error', r.message);
+			return { ok: true, config_path: paths.SINGBOX_CFG, nft_path: paths.NFT_FILE };
+		});
+	}
+
+	function cmd_apply() {
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let cfg = storage.load_config();
+			let nodes = storage.load_nodes();
+			let r = renderer.render_and_write(cfg, nodes, true);
+			if (!r.ok)
+				c.fail_json(r.code || 'invalid_input', r.message);
+			let svc = apply_service_state(cfg.enabled);
+			if (!svc.ok)
+				c.fail_json('bad_gateway', svc.message);
+			notify_adblock_sync();
+			return {
+				ok: true,
+				enabled: cfg.enabled,
+				singbox_config: paths.SINGBOX_CFG,
+				nft_rules: paths.NFT_FILE,
+			};
+		});
+	}
+
+	function cmd_service(body) {
+		let op = (type(body.op) == 'string') ? body.op : '';
+		if (op != 'start' && op != 'stop' && op != 'restart')
+			c.fail_json('invalid_input', 'op must be start, stop, or restart');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let cfg = storage.load_config();
+			let nodes = storage.load_nodes();
+			cfg.enabled = (op != 'stop');
+			cfg = storage.save_config(cfg);
+			if (cfg.enabled) {
+				let r = renderer.render_and_write(cfg, nodes, true);
+				if (!r.ok) {
+					cfg.enabled = false;
+					storage.save_config(cfg);
+					c.fail_json(r.code || 'invalid_input', r.message);
+				}
+			}
+			let svc = apply_service_state(cfg.enabled);
+			if (!svc.ok) {
+				cfg.enabled = false;
+				storage.save_config(cfg);
+				c.fail_json('bad_gateway', svc.message);
+			}
+			notify_adblock_sync();
+			return { ok: true, op };
+		});
+	}
+
+	function cmd_nodes() {
+		return { nodes: storage.load_nodes() };
+	}
+
+	function cmd_save_node(body) {
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let nodes = storage.load_nodes();
+			let id = (type(body.id) == 'string' && length(trim(body.id)) > 0)
+				? trim(body.id)
+				: sprintf('node-%d-%d', c.now_sec(), c.now_ms() % 10000);
+			let node = storage.normalize_node(body, id);
+			if (!node)
+				c.fail_json('invalid_input', 'server is required and must be valid');
+			node = storage.strip_undefined(node);
+
+			let replaced = false;
+			for (let i = 0; i < length(nodes); i++) {
+				if (nodes[i].id == node.id) {
+					nodes[i] = node;
+					replaced = true;
+					break;
+				}
+			}
+			if (!replaced)
+				push(nodes, node);
+			storage.save_nodes(nodes);
+			return { ok: true, id: node.id };
+		});
+	}
+
+	function cmd_delete_node(body) {
+		let id = (type(body.id) == 'string') ? trim(body.id) : '';
+		if (length(id) == 0)
+			c.fail_json('invalid_input', 'id is required');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let nodes = storage.load_nodes();
+			let next = [];
+			for (let n in nodes) {
+				if (n.id != id)
+					push(next, n);
+			}
+			storage.save_nodes(next);
+			let cfg = storage.load_config();
+			let cleared_active = false;
+			if (cfg.active_node == id) {
+				cfg.active_node = '';
+				storage.save_config(cfg);
+				cleared_active = true;
+			}
+			return { ok: true, id, cleared_active };
+		});
+	}
+
+	function cmd_select_node(body) {
+		let id = (type(body.id) == 'string') ? trim(body.id) : '';
+		if (length(id) == 0)
+			c.fail_json('invalid_input', 'id is required');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let nodes = storage.load_nodes();
+			let found = false;
+			for (let n in nodes) {
+				if (n.id == id) {
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+				c.fail_json('not_found', 'Node not found: ' + id);
+			let cfg = storage.load_config();
+			cfg.active_node = id;
+			cfg.enabled = true;
+			cfg = storage.save_config(cfg);
+			let r = renderer.render_and_write(cfg, nodes, true);
+			if (!r.ok)
+				c.fail_json(r.code || 'invalid_input', r.message);
+			let svc = apply_service_state(true);
+			if (!svc.ok)
+				c.fail_json('bad_gateway', svc.message);
+			notify_adblock_sync();
+			return { ok: true, active_node: id, enabled: true };
+		});
+	}
+
+	function cmd_subscriptions() {
+		return { subscriptions: storage.load_subs() };
+	}
+
+	function cmd_save_subscription(body) {
+		let url = (type(body.url) == 'string') ? trim(body.url) : '';
+		if (!c.is_safe_http_url(url))
+			c.fail_json('invalid_input', 'Valid http:// or https:// subscription url is required');
+		let name = (type(body.name) == 'string' && length(trim(body.name)) > 0) ? trim(body.name) : 'Subscription';
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let subs = storage.load_subs();
+			let id = (type(body.id) == 'string' && length(trim(body.id)) > 0)
+				? trim(body.id)
+				: sprintf('sub-%d-%d', c.now_sec(), c.now_ms() % 10000);
+			let replaced = false;
+			for (let i = 0; i < length(subs); i++) {
+				if (subs[i].id == id) {
+					subs[i] = { id, name, url, updated_ts: subs[i].updated_ts || 0 };
+					replaced = true;
+					break;
+				}
+			}
+			if (!replaced)
+				push(subs, { id, name, url, updated_ts: 0 });
+			storage.save_subs(subs);
+			return { ok: true, id };
+		});
+	}
+
+	function cmd_delete_subscription(body) {
+		let id = (type(body.id) == 'string') ? trim(body.id) : '';
+		if (length(id) == 0)
+			c.fail_json('invalid_input', 'id is required');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let subs = storage.load_subs();
+			let next_subs = [];
+			for (let s in subs) {
+				if (s.id != id)
+					push(next_subs, s);
+			}
+			storage.save_subs(next_subs);
+			let prefix = 'sub-' + id + '-';
+			let nodes = storage.load_nodes();
+			let next_nodes = [];
+			for (let n in nodes) {
+				if (n.sub_id == id || substr(n.id, 0, length(prefix)) == prefix)
+					continue;
+				push(next_nodes, n);
+			}
+			storage.save_nodes(next_nodes);
+			return { ok: true, id };
+		});
+	}
+
+	// 网络拉取放锁外执行，避免阻塞并发操作；解析成功才在短锁内原子合并（失败或 0 节点保留旧有效节点）
+	function run_sync_subscriptions(stream_mode) {
+		let subs = storage.load_subs();
+		if (stream_mode)
+			c.emit_ndjson({ type: 'progress', percent: 5, message: 'Preparing subscription sync' });
+
+		if (length(subs) == 0) {
+			let res = { ok: true, synced: 0, imported: 0, failed: 0, errors: [] };
+			if (stream_mode) {
+				c.emit_ndjson({ type: 'progress', percent: 100, message: 'No subscriptions configured' });
+				c.emit_ndjson({ type: 'done', data: res });
+				return;
+			}
+			return res;
+		}
+
+		let tmp_dir = sprintf('/tmp/sight-hp-sub-%d', c.now_sec());
+		c.mkdir_p(tmp_dir);
+		let results = {};
+		let errors = [];
+		let synced = 0;
+		let imported = 0;
+		let total = length(subs);
+
+		let caught = null;
+		try {
+			for (let i = 0; i < total; i++) {
+				let sub = subs[i];
+				if (stream_mode)
+					c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching subscription: ' + sub.name });
+				let tmp_file = sprintf('%s/%d.txt', tmp_dir, i);
+				let dl = c.download_file(sub.url, tmp_file, { timeout_sec: 25, max_bytes: MAX_SUB_BYTES });
+				if (!dl.ok) {
+					let msg = sprintf('%s: %s', sub.name, dl.error);
+					push(errors, msg);
+					if (stream_mode)
+						c.emit_ndjson({ type: 'log', level: 'warn', line: 'Download failed: ' + msg });
+				} else {
+					let raw = fs.readfile(tmp_file) || '';
+					c.safe_unlink(tmp_file);
+					let parsed = parser.parse_subscription_body(raw, sub.id, sub.name);
+					if (length(parsed) == 0) {
+						let msg = sprintf('%s: no valid proxy nodes found (preserved existing nodes)', sub.name);
+						push(errors, msg);
+						if (stream_mode)
+							c.emit_ndjson({ type: 'log', level: 'warn', line: msg });
+					} else {
+						results[sub.id] = { nodes: parsed, ts: c.now_sec() };
+						synced += 1;
+						imported += length(parsed);
+						if (stream_mode)
+							c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('%s: imported %d nodes', sub.name, length(parsed)) });
+					}
+				}
+				if (stream_mode) {
+					let pct = 10 + int(((i + 1) * 80) / total);
+					c.emit_ndjson({ type: 'progress', percent: pct, message: sprintf('Processed %d/%d subscriptions', i + 1, total) });
+				}
+			}
+		} catch (e) {
+			caught = e;
+		}
+		for (let f in (fs.glob(tmp_dir + '/*') || []))
+			c.safe_unlink(f);
+		fs.rmdir(tmp_dir);
+		if (caught != null)
+			die(caught);
+
+		// 短锁原子合并：仅替换成功同步且解析出有效节点的订阅
+		if (synced > 0) {
+			c.with_lock(paths.LOCK_FILE, () => {
+				let cur_nodes = storage.load_nodes();
+				let next_nodes = [];
+				for (let n in cur_nodes) {
+					let belong_updated = false;
+					for (let sid in keys(results)) {
+						let prefix = 'sub-' + sid + '-';
+						if (n.sub_id == sid || substr(n.id, 0, length(prefix)) == prefix) {
+							belong_updated = true;
+							break;
+						}
+					}
+					if (!belong_updated)
+						push(next_nodes, n);
+				}
+				for (let sid in keys(results)) {
+					for (let n in results[sid].nodes)
+						push(next_nodes, storage.strip_undefined(n));
+				}
+				storage.save_nodes(next_nodes);
+
+				let cur_subs = storage.load_subs();
+				for (let i = 0; i < length(cur_subs); i++) {
+					let r = results[cur_subs[i].id];
+					if (r)
+						cur_subs[i].updated_ts = r.ts;
+				}
+				storage.save_subs(cur_subs);
+			});
+		}
+
+		let summary = {
+			ok: synced > 0 || length(errors) == 0,
+			synced,
+			imported,
+			failed: length(errors),
+			errors,
+		};
+		if (stream_mode) {
+			if (!summary.ok) {
+				c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: join('; ', errors) });
+				exit(1);
+			}
+			c.emit_ndjson({ type: 'progress', percent: 100, message: 'Subscription sync complete' });
+			c.emit_ndjson({ type: 'done', data: summary });
+			return;
+		}
+		if (!summary.ok)
+			c.fail_json('bad_gateway', join('; ', errors));
+		return summary;
+	}
+
+	function cmd_test_node(body) {
+		let id = (type(body.id) == 'string') ? trim(body.id) : '';
+		let srv = (type(body.server) == 'string') ? replace(trim(body.server), /^\[(.*)\]$/, '$1') : '';
+		let port = int(body.server_port || 0);
+		if (length(id) > 0) {
+			for (let n in storage.load_nodes()) {
+				if (n.id == id) {
+					srv = n.server;
+					port = n.server_port;
+					break;
+				}
+			}
+		}
+		if (port < 1 || port > 65535)
+			port = 443;
+		if (length(srv) == 0)
+			c.fail_json('invalid_input', 'Node server is required');
+
+		let probe = tcp_probe_ms(srv, port, 3000);
+		return {
+			ok: probe.ok,
+			reachable: probe.ok,
+			id,
+			server: srv,
+			server_port: port,
+			latency_ms: probe.latency_ms,
+		};
+	}
+
+	function cmd_logs(body) {
+		let max_lines = int(body.lines || 80);
+		if (max_lines < 10) max_lines = 10;
+		if (max_lines > 500) max_lines = 500;
+		let lines = [];
+
+		if (paths.MOCK_MODE) {
+			let mock_log = paths.RUN_DIR + '/mock.log';
+			let raw = fs.readfile(mock_log);
+			if (raw) {
+				let all = split(trim(raw, '\n'), '\n');
+				let start = length(all) > max_lines ? (length(all) - max_lines) : 0;
+				lines = slice(all, start);
+			}
+		} else {
+			let logread = c.find_bin('logread');
+			if (logread) {
+				let r = c.exec_capture([logread, '-e', 'sing-box|homeproxy', '-l', '' + max_lines], { quiet_stderr: true });
+				if (r.code == 0 && length(trim(r.stdout)) > 0)
+					lines = split(trim(r.stdout, '\n'), '\n');
+			}
+		}
+		return { lines };
+	}
+
+	function cmd_diagnose() {
+		let cfg = storage.load_config();
+		let clash = query_clash_api(cfg.clash_api_addr);
+		return {
+			checks: [
+				{ name: 'sing_box_binary', ok: paths.MOCK_MODE || c.is_executable(paths.SINGBOX_BIN) },
+				{ name: 'nftables_cli', ok: paths.MOCK_MODE || c.find_bin('nft') != null },
+				{ name: 'generated_config', ok: fs.stat(paths.SINGBOX_CFG) != null },
+				{ name: 'clash_api', ok: clash.reachable },
+			],
+		};
+	}
+
+	function cmd_update_rules() {
+		storage.ensure_dirs();
+		c.emit_ndjson({ type: 'progress', percent: 10, message: 'Preparing ruleset directory' });
+		c.emit_ndjson({ type: 'log', level: 'info', line: 'Target directory: ' + paths.RULESET_DIR });
+
+		if (paths.MOCK_MODE) {
+			c.write_file_atomic(paths.RULESET_DIR + '/geosite-cn.srs', 'mock-ruleset\n');
+			c.write_file_atomic(paths.RULESET_DIR + '/geoip-cn.srs', 'mock-ruleset\n');
+			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Verified mock rulesets' });
+			c.emit_ndjson({ type: 'log', level: 'info', line: 'Updated geosite-cn.srs and geoip-cn.srs' });
+		} else {
+			let items = [
+				{ name: 'geosite-cn.srs', url: paths.GEOSITE_BASE + '/geosite-cn.srs', pct: 40 },
+				{ name: 'geosite-geolocation-!cn.srs', url: paths.GEOSITE_BASE + '/geosite-geolocation-!cn.srs', pct: 65 },
+				{ name: 'geoip-cn.srs', url: paths.GEOIP_BASE + '/geoip-cn.srs', pct: 90 },
+			];
+			let updated = 0;
+			for (let item in items) {
+				c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading ' + item.name });
+				let dl = c.download_file(item.url, paths.RULESET_DIR + '/' + item.name, {
+					timeout_sec: 90,
+					max_bytes: MAX_RULESET_BYTES,
+				});
+				if (!dl.ok) {
+					c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: sprintf('Failed to download %s: %s', item.name, dl.error) });
+					exit(1);
+				}
+				updated += 1;
+				c.emit_ndjson({ type: 'progress', percent: item.pct, message: 'Updated ' + item.name });
+			}
+			c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Downloaded %d ruleset files', updated) });
+			c.with_lock(paths.LOCK_FILE, () => {
+				c.safe_unlink(paths.CN_IPV4_FILE);
+				renderer.refresh_cn_ipv4_cache(true);
+			});
+		}
+		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Ruleset update complete' });
+		c.emit_ndjson({ type: 'done', data: { updated: true, ruleset_dir: paths.RULESET_DIR } });
+	}
+
+	function cmd_cleanup_uninstall() {
+		return c.with_lock(paths.LOCK_FILE, () => {
+			c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-sub', null, !paths.MOCK_MODE);
+			c.safe_unlink(paths.SINGBOX_CFG);
+			c.safe_unlink(paths.NFT_FILE);
+			c.safe_unlink(paths.CN_IPV4_FILE);
+			return { ok: true };
+		});
+	}
+
+	return {
+		cmd_status,
+		cmd_get_config,
+		cmd_save_config,
+		cmd_save_sub_schedule,
+		cmd_render,
+		cmd_apply,
+		cmd_service,
+		cmd_nodes,
+		cmd_save_node,
+		cmd_delete_node,
+		cmd_select_node,
+		cmd_subscriptions,
+		cmd_save_subscription,
+		cmd_delete_subscription,
+		cmd_sync_subscriptions: () => run_sync_subscriptions(false),
+		cmd_sync_subscriptions_stream: () => run_sync_subscriptions(true),
+		cmd_test_node,
+		cmd_logs,
+		cmd_diagnose,
+		cmd_update_rules,
+		cmd_cleanup_uninstall,
+	};
+}
+
+return { create_runtime };

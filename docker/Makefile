@@ -5,13 +5,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-docker
-PKG_VERSION:=2.2.0
+PKG_VERSION:=2.5.0
 PKG_RELEASE:=1
 
 SIGHT_APP_ID:=docker
 SIGHT_APP_TITLE:=Docker micro-app for Sight
 SIGHT_APP_ARCH?=
-SIGHT_APP_DEPENDS:=@(aarch64||arm||x86_64) +dockerd +docker
+SIGHT_APP_DEPENDS:=@aarch64 +dockerd +docker
 SIGHT_APP_LICENSE:=GPL-2.0-only
 SIGHT_APP_BINARY:=./dist/aarch64-unknown-linux-musl/docker
 

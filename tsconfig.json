@@ -21,6 +21,8 @@
   },
   "include": [
     "types/**/*.d.ts",
+    "shared/**/*.ts",
+    "shared/**/*.tsx",
     "docker/ui/src/**/*.ts",
     "docker/ui/src/**/*.tsx",
     "docker/ui/test/**/*.ts",

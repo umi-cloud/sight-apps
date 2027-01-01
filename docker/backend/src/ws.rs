@@ -1,13 +1,22 @@
-use crate::docker::DockerClient;
+use crate::docker::{
+    collect_limited, extract_docker_error_message, DockerClient, DOCKER_CONNECT_TIMEOUT,
+    DOCKER_REQUEST_TIMEOUT,
+};
 use axum::extract::ws::{Message, WebSocket};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request};
-use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+
+const MAX_PENDING_BYTES: usize = 256 * 1024;
+const MAX_LINE_BYTES: usize = 16 * 1024;
+const COMPOSE_STREAM_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -16,40 +25,55 @@ enum ExecControlMsg {
     Ping,
 }
 
-/// 实时流式推送容器日志：自动兼容 Docker 8 字节多路复用帧头与 TTY 原始文本流。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogStreamMode {
+    Multiplexed,
+    Tty,
+}
+
+/// 实时流式推送容器日志：先通过容器 inspect 获取精确 `Config.Tty` 标志，严控缓冲上限避免 OOM。
 pub async fn stream_container_logs(
     mut ws: WebSocket,
     client: DockerClient,
     container_id: String,
     tail: u32,
 ) {
-    let stream = match UnixStream::connect(client.socket_path()).await {
-        Ok(s) => s,
+    let mode = match client
+        .get_json(&format!("/containers/{container_id}/json"))
+        .await
+    {
+        Ok(detail) => {
+            if detail
+                .pointer("/Config/Tty")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                LogStreamMode::Tty
+            } else {
+                LogStreamMode::Multiplexed
+            }
+        }
         Err(e) => {
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker daemon unreachable: {e}") }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.message() }),
             )
             .await;
             return;
         }
     };
 
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
-        Ok(pair) => pair,
+    let mut sender = match client.connect_http1().await {
+        Ok(s) => s,
         Err(e) => {
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.message() }),
             )
             .await;
             return;
         }
     };
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
 
     let uri = format!("/containers/{container_id}/logs?stdout=1&stderr=1&follow=1&tail={tail}");
     let req = match Request::builder()
@@ -62,20 +86,33 @@ pub async fn stream_container_logs(
         Err(_) => return,
     };
 
-    let resp = match sender.send_request(req).await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
+    let resp = match tokio::time::timeout(DOCKER_REQUEST_TIMEOUT, sender.send_request(req)).await {
+        Ok(Ok(r)) if r.status().is_success() => r,
+        Ok(Ok(r)) => {
+            let status = r.status();
+            let err_bytes = collect_limited(r.into_body(), 16 * 1024)
+                .await
+                .unwrap_or_default();
+            let msg = extract_docker_error_message(status, &err_bytes);
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker logs HTTP {}", r.status().as_u16()) }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": msg }),
             )
             .await;
             return;
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             let _ = send_ws_json(
                 &mut ws,
                 &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+            )
+            .await;
+            return;
+        }
+        Err(_) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "gateway_timeout", "message": "Docker logs request timed out" }),
             )
             .await;
             return;
@@ -91,19 +128,59 @@ pub async fn stream_container_logs(
                 match frame {
                     Some(Ok(f)) => {
                         if let Some(chunk) = f.data_ref() {
+                            if pending.len().saturating_add(chunk.len()) > MAX_PENDING_BYTES {
+                                let _ = send_ws_json(&mut ws, &json!({
+                                    "type": "error",
+                                    "code": "bad_gateway",
+                                    "message": "Log stream buffer limit exceeded"
+                                })).await;
+                                return;
+                            }
                             pending.extend_from_slice(chunk);
-                            for (stream_name, line) in drain_docker_log_frames(&mut pending) {
-                                if !send_ws_json(&mut ws, &json!({
-                                    "type": "log",
-                                    "stream": stream_name,
-                                    "line": line,
-                                })).await {
+                            match drain_docker_log_frames(&mut pending, mode) {
+                                Ok(lines) => {
+                                    for (stream_name, line) in lines {
+                                        if !send_ws_json(&mut ws, &json!({
+                                            "type": "log",
+                                            "stream": stream_name,
+                                            "line": line,
+                                        })).await {
+                                            return;
+                                        }
+                                    }
+                                }
+                                Err(msg) => {
+                                    let _ = send_ws_json(&mut ws, &json!({
+                                        "type": "error",
+                                        "code": "bad_gateway",
+                                        "message": msg
+                                    })).await;
                                     return;
                                 }
                             }
                         }
                     }
-                    Some(Err(_)) | None => break,
+                    Some(Err(e)) => {
+                        let _ = send_ws_json(&mut ws, &json!({
+                            "type": "error",
+                            "code": "bad_gateway",
+                            "message": e.to_string()
+                        })).await;
+                        break;
+                    }
+                    None => {
+                        if mode == LogStreamMode::Tty && !pending.is_empty() {
+                            let tail_line = String::from_utf8_lossy(&pending).trim_end_matches('\r').to_string();
+                            if !tail_line.is_empty() {
+                                let _ = send_ws_json(&mut ws, &json!({
+                                    "type": "log",
+                                    "stream": "stdout",
+                                    "line": tail_line,
+                                })).await;
+                            }
+                        }
+                        break;
+                    }
                 }
             }
             incoming = ws.recv() => {
@@ -121,48 +198,84 @@ pub async fn stream_container_logs(
     }
 }
 
-/// 解析 Docker multiplexed stream（8 字节头：[stream_type, 0, 0, 0, size_be_u32]）或回退为原始 TTY 行流。
-pub fn drain_docker_log_frames(buf: &mut Vec<u8>) -> Vec<(&'static str, String)> {
+/// 按明确流模式解析 Docker 日志帧：
+/// - Multiplexed: 严格解码 8 字节头 `[stream_type, 0, 0, 0, len_be_u32]`，帧长超限返回错误防止死锁；
+/// - Tty: 按 `\n` 或 `\r` 切行，单行超 `MAX_LINE_BYTES` 时强制刷新防 OOM。
+pub fn drain_docker_log_frames(
+    buf: &mut Vec<u8>,
+    mode: LogStreamMode,
+) -> Result<Vec<(&'static str, String)>, String> {
     let mut out = Vec::new();
-    while !buf.is_empty() {
-        let is_multiplexed =
-            buf.len() >= 8 && matches!(buf[0], 1 | 2) && buf[1] == 0 && buf[2] == 0 && buf[3] == 0;
-        if is_multiplexed {
-            let len = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
-            if len > 1024 * 1024 {
-                // 防止异常长度卡死，回退按行切分
-                break;
+    match mode {
+        LogStreamMode::Multiplexed => {
+            while buf.len() >= 8 {
+                if !matches!(buf[0], 0..=2) || buf[1] != 0 || buf[2] != 0 || buf[3] != 0 {
+                    return Err("Malformed Docker multiplexed log frame header".into());
+                }
+                let len = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+                if len > MAX_PENDING_BYTES {
+                    return Err(format!(
+                        "Docker log frame length {len} exceeds safety limit"
+                    ));
+                }
+                if buf.len() < 8 + len {
+                    break;
+                }
+                let stream = if buf[0] == 2 { "stderr" } else { "stdout" };
+                let payload = String::from_utf8_lossy(&buf[8..8 + len]);
+                for line in payload.split('\n') {
+                    let trimmed = line.trim_end_matches('\r');
+                    if !trimmed.is_empty() {
+                        out.push((stream, trimmed.to_string()));
+                    }
+                }
+                buf.drain(..8 + len);
             }
-            if buf.len() < 8 + len {
-                break;
-            }
-            let stream = if buf[0] == 2 { "stderr" } else { "stdout" };
-            let payload = String::from_utf8_lossy(&buf[8..8 + len]);
-            for line in payload.split('\n') {
-                let trimmed = line.trim_end_matches('\r');
-                if !trimmed.is_empty() {
-                    out.push((stream, trimmed.to_string()));
+        }
+        LogStreamMode::Tty => {
+            while !buf.is_empty() {
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    let line = String::from_utf8_lossy(&buf[..pos])
+                        .trim_end_matches('\r')
+                        .to_string();
+                    buf.drain(..=pos);
+                    out.push(("stdout", line));
+                } else if buf.len() >= MAX_LINE_BYTES {
+                    let split_at = buf
+                        .iter()
+                        .rposition(|&b| b == b'\r')
+                        .unwrap_or(MAX_LINE_BYTES);
+                    let take = if split_at == 0 {
+                        MAX_LINE_BYTES
+                    } else {
+                        split_at
+                    };
+                    let line = String::from_utf8_lossy(&buf[..take])
+                        .trim_end_matches('\r')
+                        .to_string();
+                    let drain_end =
+                        if split_at > 0 && split_at < buf.len() && buf[split_at] == b'\r' {
+                            split_at + 1
+                        } else {
+                            take
+                        };
+                    buf.drain(..drain_end);
+                    if !line.is_empty() {
+                        out.push(("stdout", line));
+                    }
+                } else {
+                    break;
                 }
             }
-            buf.drain(..8 + len);
-            continue;
-        }
-
-        // TTY 原始流按换行符输出
-        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let line = String::from_utf8_lossy(&buf[..pos])
-                .trim_end_matches('\r')
-                .to_string();
-            buf.drain(..=pos);
-            out.push(("stdout", line));
-        } else {
-            break;
         }
     }
-    out
+    Ok(out)
 }
 
-/// 交互式 `docker exec` PTY 终端桥接：Binary 帧传终端字节流，Text 帧传 resize/ping 控制消息。
+/// 交互式 `docker exec` PTY 终端桥接：
+/// - 连接/升级均有明确超时；
+/// - resize 异步执行不阻塞 PTY 读写循环；
+/// - 退出前查询 `/exec/{id}/json` 返回真实退出码。
 pub async fn stream_container_exec(
     mut ws: WebSocket,
     client: DockerClient,
@@ -187,7 +300,7 @@ pub async fn stream_container_exec(
         Err(e) => {
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": format!("{e:?}") }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.message() }),
             )
             .await;
             return;
@@ -203,12 +316,25 @@ pub async fn stream_container_exec(
         return;
     };
 
-    let mut unix = match UnixStream::connect(client.socket_path()).await {
-        Ok(s) => s,
-        Err(e) => {
+    let mut unix = match tokio::time::timeout(
+        DOCKER_CONNECT_TIMEOUT,
+        UnixStream::connect(client.socket_path()),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker daemon unreachable: {e}") }),
+            )
+            .await;
+            return;
+        }
+        Err(_) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "gateway_timeout", "message": "Docker exec connect timed out" }),
             )
             .await;
             return;
@@ -221,25 +347,45 @@ pub async fn stream_container_exec(
         start_body.len(),
         start_body
     );
-    if unix.write_all(raw_req.as_bytes()).await.is_err() {
+    if tokio::time::timeout(DOCKER_CONNECT_TIMEOUT, unix.write_all(raw_req.as_bytes()))
+        .await
+        .map_or(true, |r| r.is_err())
+    {
+        let _ = send_ws_json(
+            &mut ws,
+            &json!({ "type": "error", "code": "bad_gateway", "message": "Failed to start Docker exec stream" }),
+        )
+        .await;
         return;
     }
 
     // 读取 HTTP 101 响应头并保留升级后已读到的首包负载
     let mut header_buf = Vec::with_capacity(512);
     let mut tmp = [0u8; 512];
-    let header_end = loop {
-        let Ok(n) = unix.read(&mut tmp).await else {
-            return;
-        };
-        if n == 0 {
-            return;
+    let header_end = match tokio::time::timeout(DOCKER_REQUEST_TIMEOUT, async {
+        loop {
+            let n = unix.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            header_buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = find_header_end(&header_buf) {
+                return Some(pos);
+            }
+            if header_buf.len() > 8192 {
+                return None;
+            }
         }
-        header_buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = find_header_end(&header_buf) {
-            break pos;
-        }
-        if header_buf.len() > 8192 {
+    })
+    .await
+    {
+        Ok(Some(pos)) => pos,
+        _ => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": "Docker exec upgrade timed out or closed" }),
+            )
+            .await;
             return;
         }
     };
@@ -271,8 +417,17 @@ pub async fn stream_container_exec(
         tokio::select! {
             res = u_read.read(&mut read_buf) => {
                 match res {
-                    Ok(0) | Err(_) => {
-                        let _ = send_ws_json(&mut ws, &json!({ "type": "exit", "code": 0 })).await;
+                    Ok(0) => {
+                        let code = query_exec_exit_code(&client, &exec_id).await;
+                        let _ = send_ws_json(&mut ws, &json!({ "type": "exit", "code": code })).await;
+                        break;
+                    }
+                    Err(e) => {
+                        let _ = send_ws_json(&mut ws, &json!({
+                            "type": "error",
+                            "code": "bad_gateway",
+                            "message": format!("Exec stream read error: {e}")
+                        })).await;
                         break;
                     }
                     Ok(n) => {
@@ -295,9 +450,18 @@ pub async fn stream_container_exec(
                                 ExecControlMsg::Resize { cols, rows } => {
                                     let c = cols.clamp(20, 400);
                                     let r = rows.clamp(5, 200);
-                                    let _ = client
-                                        .post_json(&format!("/exec/{exec_id}/resize?h={r}&w={c}"), None)
+                                    let resize_client = client.clone();
+                                    let resize_id = exec_id.clone();
+                                    tokio::spawn(async move {
+                                        let _ = tokio::time::timeout(
+                                            Duration::from_secs(3),
+                                            resize_client.post_json(
+                                                &format!("/exec/{resize_id}/resize?h={r}&w={c}"),
+                                                None,
+                                            ),
+                                        )
                                         .await;
+                                    });
                                 }
                                 ExecControlMsg::Ping => {
                                     let _ = send_ws_json(&mut ws, &json!({ "type": "pong" })).await;
@@ -318,39 +482,35 @@ pub async fn stream_container_exec(
     }
 }
 
+async fn query_exec_exit_code(client: &DockerClient, exec_id: &str) -> i64 {
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        client.get_json(&format!("/exec/{exec_id}/json")),
+    )
+    .await
+    {
+        Ok(Ok(info)) => info.get("ExitCode").and_then(Value::as_i64).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-/// 流式拉取镜像：转发 Docker `POST /images/create?fromImage=...` 的逐行进度 JSON 到 WebSocket。
+/// 流式拉取镜像：支持客户端随时取消、有界缓冲与 EOF 残余行校验。
 pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: String) {
-    let stream = match UnixStream::connect(client.socket_path()).await {
+    let mut sender = match client.connect_http1().await {
         Ok(s) => s,
         Err(e) => {
             let _ = send_ws_json(
                 &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker daemon unreachable: {e}") }),
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.message() }),
             )
             .await;
             return;
         }
     };
-
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
-        Ok(pair) => pair,
-        Err(e) => {
-            let _ = send_ws_json(
-                &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
-            )
-            .await;
-            return;
-        }
-    };
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
 
     let encoded = percent_encode_query(&image);
     let req = match Request::builder()
@@ -363,23 +523,33 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
         Err(_) => return,
     };
 
-    let resp = match sender.send_request(req).await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            let _ = send_ws_json(
-                &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Docker pull HTTP {}", r.status().as_u16()) }),
-            )
-            .await;
-            return;
+    // 发送请求阶段同步监听客户端断开，防止拉取卡住阻塞空闲回收
+    let resp = tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(60), sender.send_request(req)) => {
+            match res {
+                Ok(Ok(r)) if r.status().is_success() => r,
+                Ok(Ok(r)) => {
+                    let status = r.status();
+                    let err_bytes = collect_limited(r.into_body(), 16 * 1024).await.unwrap_or_default();
+                    let msg = extract_docker_error_message(status, &err_bytes);
+                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": msg })).await;
+                    return;
+                }
+                Ok(Err(e)) => {
+                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() })).await;
+                    return;
+                }
+                Err(_) => {
+                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "gateway_timeout", "message": "Docker pull header timed out" })).await;
+                    return;
+                }
+            }
         }
-        Err(e) => {
-            let _ = send_ws_json(
-                &mut ws,
-                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
-            )
-            .await;
-            return;
+        incoming = ws.recv() => {
+            match incoming {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => return,
+            }
         }
     };
 
@@ -393,35 +563,20 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
                 match frame {
                     Some(Ok(f)) => {
                         if let Some(chunk) = f.data_ref() {
+                            if pending.len().saturating_add(chunk.len()) > MAX_PENDING_BYTES {
+                                let _ = send_ws_json(&mut ws, &json!({
+                                    "type": "error",
+                                    "code": "bad_gateway",
+                                    "message": "Image pull progress buffer limit exceeded"
+                                })).await;
+                                return;
+                            }
                             pending.extend_from_slice(chunk);
                             while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
                                 let raw = String::from_utf8_lossy(&pending[..pos]).trim().to_string();
                                 pending.drain(..=pos);
-                                if raw.is_empty() {
-                                    continue;
-                                }
-                                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                                    if let Some(err_msg) = v.get("error").and_then(Value::as_str) {
-                                        let _ = send_ws_json(&mut ws, &json!({
-                                            "type": "error",
-                                            "code": "bad_gateway",
-                                            "message": err_msg
-                                        })).await;
-                                        return;
-                                    }
-                                    let status = v.get("status").and_then(Value::as_str).unwrap_or("");
-                                    let id = v.get("id").and_then(Value::as_str).unwrap_or("");
-                                    let progress = v.get("progress").and_then(Value::as_str).unwrap_or("");
-                                    let line = if id.is_empty() {
-                                        format!("{status} {progress}").trim().to_string()
-                                    } else {
-                                        format!("{id}: {status} {progress}").trim().to_string()
-                                    };
-                                    if !line.is_empty()
-                                        && !send_ws_json(&mut ws, &json!({ "type": "log", "line": line })).await
-                                    {
-                                        return;
-                                    }
+                                if !handle_pull_json_line(&mut ws, &raw).await {
+                                    return;
                                 }
                             }
                         }
@@ -435,11 +590,22 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
                         })).await;
                         break;
                     }
-                    None => break,
+                    None => {
+                        let tail = String::from_utf8_lossy(&pending).trim().to_string();
+                        if !tail.is_empty() && !handle_pull_json_line(&mut ws, &tail).await {
+                            return;
+                        }
+                        break;
+                    }
                 }
             }
             incoming = ws.recv() => {
                 match incoming {
+                    Some(Ok(Message::Ping(p))) => {
+                        if ws.send(Message::Pong(p)).await.is_err() {
+                            return;
+                        }
+                    }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                     _ => {}
                 }
@@ -453,6 +619,235 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
             &json!({ "type": "done", "data": { "image": image } }),
         )
         .await;
+    }
+}
+
+async fn handle_pull_json_line(ws: &mut WebSocket, raw: &str) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return true;
+    };
+    if let Some(err_msg) = v.get("error").and_then(Value::as_str) {
+        let _ = send_ws_json(
+            ws,
+            &json!({ "type": "error", "code": "bad_gateway", "message": err_msg }),
+        )
+        .await;
+        return false;
+    }
+    let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+    let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+    let progress = v.get("progress").and_then(Value::as_str).unwrap_or("");
+    let line = if id.is_empty() {
+        format!("{status} {progress}").trim().to_string()
+    } else {
+        format!("{id}: {status} {progress}").trim().to_string()
+    };
+    if !line.is_empty() {
+        return send_ws_json(ws, &json!({ "type": "log", "line": line })).await;
+    }
+    true
+}
+
+/// 解析可用 Compose 命令（优先 `docker compose`，次选独立 `docker-compose`）。
+pub fn resolve_compose_command() -> Option<(&'static str, Vec<&'static str>)> {
+    let has_plugin = [
+        "/usr/libexec/docker/cli-plugins/docker-compose",
+        "/usr/lib/docker/cli-plugins/docker-compose",
+        "/usr/local/lib/docker/cli-plugins/docker-compose",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).is_file());
+    if has_plugin && std::path::Path::new("/usr/bin/docker").is_file() {
+        return Some(("/usr/bin/docker", vec!["compose"]));
+    }
+    if std::path::Path::new("/usr/bin/docker-compose").is_file() {
+        return Some(("/usr/bin/docker-compose", vec![]));
+    }
+    if std::path::Path::new("/usr/bin/docker").is_file() {
+        return Some(("/usr/bin/docker", vec!["compose"]));
+    }
+    None
+}
+
+pub fn build_compose_command(
+    socket_path: &std::path::Path,
+    project: &str,
+    file_path: &std::path::Path,
+    subargs: &[&str],
+) -> Result<tokio::process::Command, String> {
+    let Some((bin, prefix)) = resolve_compose_command() else {
+        return Err("Neither docker compose plugin nor docker-compose binary was found".into());
+    };
+    let mut cmd = tokio::process::Command::new(bin);
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    cmd.env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", home)
+        .env("DOCKER_HOST", format!("unix://{}", socket_path.display()))
+        .args(prefix)
+        .args(["-p", project, "-f"])
+        .arg(file_path)
+        .args(subargs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    Ok(cmd)
+}
+
+/// WebSocket 流式执行 Compose `up -d` / `down`，彻底规避 `sightd` 10s HTTP 反代超时并实时推送输出。
+pub async fn stream_compose_cmd(
+    mut ws: WebSocket,
+    client: DockerClient,
+    project: String,
+    file_path: PathBuf,
+    action: &'static str,
+) {
+    let subargs: &[&str] = match action {
+        "deploy" => &["up", "-d"],
+        "down" => &["down"],
+        _ => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "invalid_input", "message": "Unsupported compose stream action" }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let mut cmd = match build_compose_command(client.socket_path(), &project, &file_path, subargs) {
+        Ok(c) => c,
+        Err(msg) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": msg }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": format!("Failed to spawn compose command: {e}") }),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let mut out_lines = stdout.map(|s| BufReader::new(s).lines());
+    let mut err_lines = stderr.map(|s| BufReader::new(s).lines());
+    let deadline = tokio::time::sleep(COMPOSE_STREAM_TIMEOUT);
+    tokio::pin!(deadline);
+
+    let mut out_done = out_lines.is_none();
+    let mut err_done = err_lines.is_none();
+    let mut last_err_line = String::new();
+
+    while !out_done || !err_done {
+        tokio::select! {
+            _ = &mut deadline => {
+                let _ = child.kill().await;
+                let _ = send_ws_json(&mut ws, &json!({
+                    "type": "error",
+                    "code": "gateway_timeout",
+                    "message": "Compose operation timed out"
+                })).await;
+                return;
+            }
+            line = async {
+                match out_lines.as_mut() {
+                    Some(l) => l.next_line().await,
+                    None => std::future::pending().await,
+                }
+            }, if !out_done => {
+                match line {
+                    Ok(Some(text)) => {
+                        if !send_ws_json(&mut ws, &json!({ "type": "log", "stream": "stdout", "line": text })).await {
+                            let _ = child.kill().await;
+                            return;
+                        }
+                    }
+                    _ => { out_done = true; }
+                }
+            }
+            line = async {
+                match err_lines.as_mut() {
+                    Some(l) => l.next_line().await,
+                    None => std::future::pending().await,
+                }
+            }, if !err_done => {
+                match line {
+                    Ok(Some(text)) => {
+                        if !text.trim().is_empty() {
+                            last_err_line = text.clone();
+                        }
+                        if !send_ws_json(&mut ws, &json!({ "type": "log", "stream": "stderr", "line": text })).await {
+                            let _ = child.kill().await;
+                            return;
+                        }
+                    }
+                    _ => { err_done = true; }
+                }
+            }
+            incoming = ws.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(p))) => {
+                        if ws.send(Message::Pong(p)).await.is_err() {
+                            let _ = child.kill().await;
+                            return;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                        let _ = child.kill().await;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    match child.wait().await {
+        Ok(status) if status.success() => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "done", "data": { "project": project, "action": action } }),
+            )
+            .await;
+        }
+        Ok(status) => {
+            let msg = if last_err_line.is_empty() {
+                format!(
+                    "Compose {action} failed with exit code {}",
+                    status.code().unwrap_or(-1)
+                )
+            } else {
+                last_err_line
+            };
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": msg }),
+            )
+            .await;
+        }
+        Err(e) => {
+            let _ = send_ws_json(
+                &mut ws,
+                &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() }),
+            )
+            .await;
+        }
     }
 }
 
@@ -482,14 +877,12 @@ mod tests {
     #[test]
     fn decodes_multiplexed_and_tty_docker_log_frames() {
         let mut buf = Vec::new();
-        // stdout frame: "hello\n"
         buf.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 6]);
         buf.extend_from_slice(b"hello\n");
-        // stderr frame: "warn\n"
         buf.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 5]);
         buf.extend_from_slice(b"warn\n");
 
-        let lines = drain_docker_log_frames(&mut buf);
+        let lines = drain_docker_log_frames(&mut buf, LogStreamMode::Multiplexed).unwrap();
         assert_eq!(
             lines,
             vec![
@@ -499,9 +892,20 @@ mod tests {
         );
         assert!(buf.is_empty());
 
+        // 畸形超长帧必须显式报错，不能永久卡死缓冲
+        let mut huge = vec![1, 0, 0, 0, 0x01, 0x00, 0x00, 0x00];
+        assert!(drain_docker_log_frames(&mut huge, LogStreamMode::Multiplexed).is_err());
+
+        // TTY 正常换行与超长无换行行均不堆积 OOM
         let mut tty = b"raw line 1\r\npartial".to_vec();
-        let tty_lines = drain_docker_log_frames(&mut tty);
+        let tty_lines = drain_docker_log_frames(&mut tty, LogStreamMode::Tty).unwrap();
         assert_eq!(tty_lines, vec![("stdout", "raw line 1".to_string())]);
         assert_eq!(tty, b"partial");
+
+        let mut long_tty = vec![b'x'; MAX_LINE_BYTES + 100];
+        let flushed = drain_docker_log_frames(&mut long_tty, LogStreamMode::Tty).unwrap();
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].1.len(), MAX_LINE_BYTES);
+        assert_eq!(long_tty.len(), 100);
     }
 }

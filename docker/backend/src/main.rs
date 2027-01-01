@@ -1,5 +1,6 @@
 mod docker;
 mod routes;
+mod store;
 mod ws;
 
 use std::env;

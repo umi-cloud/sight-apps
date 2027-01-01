@@ -5,14 +5,17 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-adblock-fast
-PKG_VERSION:=2.4.0
+PKG_VERSION:=2.5.0
 PKG_RELEASE:=1
 
 SIGHT_APP_ID:=adblock-fast
 SIGHT_APP_TITLE:=Adblock-Fast for Sight
 SIGHT_APP_ARCH:=all
-SIGHT_APP_DEPENDS:=+dnsmasq-full
+SIGHT_APP_DEPENDS:=+dnsmasq-full +firewall4 +ca-bundle +curl +ucode +ucode-mod-fs
 SIGHT_APP_LICENSE:=GPL-2.0-only
+SIGHT_APP_SHARED_UCODE:=1
+SIGHT_APP_INIT_SCRIPT:=adblock-fast
+SIGHT_APP_PRERM_EXTRA:=/usr/libexec/sight/adblock-fast cleanup-uninstall </dev/null >/dev/null 2>&1 || true
 
 define Package/sight-adblock-fast/description
   Lightweight DNS ad blocker for Sight supporting standalone dnsmasq filtering

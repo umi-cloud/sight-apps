@@ -1,5 +1,6 @@
 export interface DockerStatus {
 	running: boolean;
+	compose_available?: boolean;
 	reason?: string;
 	version?: string;
 	storage_driver?: string;
@@ -56,10 +57,14 @@ export interface DockerContainerDetail {
 	image: string;
 	state: string;
 	restart_policy: string;
+	network_mode?: string;
+	privileged?: boolean;
 	cmd: string[];
 	env: string[];
 	mounts: string[];
+	mount_specs?: string[];
 	networks: string[];
+	network_names?: string[];
 }
 
 export interface DockerComposeFile {
@@ -99,25 +104,27 @@ export interface DockerImageSearchItem {
 	is_automated: boolean;
 }
 
+export interface CreateContainerDraft {
+	image: string;
+	name: string;
+	restart_policy: string;
+	network_mode: string;
+	privileged: boolean;
+	cmd: string;
+	ports: string;
+	binds: string;
+	env: string;
+}
+
 export type DockerTab = 'containers' | 'images' | 'volumes' | 'networks' | 'compose' | 'settings';
 export type ContainerAction = 'start' | 'stop' | 'restart';
 export type ContainerStateFilter = 'all' | 'running' | 'stopped';
 export type ExecShell = '/bin/sh' | '/bin/bash' | '/bin/ash';
 
-const ANSI_CSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
+const ANSI_ESC_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 
 export function stripAnsi(text: string): string {
-	return text.replace(ANSI_CSI_RE, '');
-}
-
-export function buildAppWsUrl(
-	protocol: string,
-	host: string,
-	subPath: string,
-): string {
-	const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
-	const clean = subPath.startsWith('/') ? subPath : `/${subPath}`;
-	return `${wsProto}//${host}/api/v1/apps/docker${clean}`;
+	return text.replace(ANSI_ESC_RE, '').replace(/\r\n/g, '\n');
 }
 
 export function isRunningState(state: string): boolean {
@@ -134,14 +141,94 @@ export function isImagePulled(images: readonly DockerImage[], imageRef: string):
 	return images.some(img =>
 		img.repo_tags.some(tag => {
 			const lower = tag.toLowerCase();
-			return lower === normalized || lower === `docker.io/library/${normalized}` || lower === `docker.io/${normalized}`;
+			return (
+				lower === normalized ||
+				lower === `docker.io/library/${normalized}` ||
+				lower === `docker.io/${normalized}`
+			);
 		}),
 	);
 }
 
 export function isValidImageInput(raw: string): boolean {
 	const trimmed = raw.trim();
-	return trimmed.length > 0 && trimmed.length <= 255 && !trimmed.includes('..') && /^[a-zA-Z0-9/:._@-]+$/.test(trimmed);
+	return (
+		trimmed.length > 0 &&
+		trimmed.length <= 255 &&
+		!trimmed.includes('..') &&
+		/^[a-zA-Z0-9][a-zA-Z0-9/:._@-]*$/.test(trimmed)
+	);
+}
+
+export function parseShellArgs(raw: string): string[] {
+	const out: string[] = [];
+	let cur = '';
+	let quote: '"' | "'" | null = null;
+	let hasToken = false;
+	for (let i = 0; i < raw.length; i += 1) {
+		const ch = raw[i]!;
+		if (quote) {
+			if (ch === quote) {
+				quote = null;
+			} else if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+				i += 1;
+				cur += raw[i]!;
+			} else {
+				cur += ch;
+			}
+			hasToken = true;
+		} else if (ch === '"' || ch === "'") {
+			quote = ch;
+			hasToken = true;
+		} else if (/\s/.test(ch)) {
+			if (hasToken) {
+				out.push(cur);
+				cur = '';
+				hasToken = false;
+			}
+		} else {
+			cur += ch;
+			hasToken = true;
+		}
+	}
+	if (hasToken) out.push(cur);
+	return out;
+}
+
+export function formatShellArgs(args: readonly string[]): string {
+	return args
+		.map(arg => (/[\s"'\\]/.test(arg) ? `"${arg.replace(/(["\\])/g, '\\$1')}"` : arg))
+		.join(' ');
+}
+
+/** 将容器详情安全转换为新建容器表单预设：保留真实网络名、`:ro` 挂载与带空格启动参数。 */
+export function detailToCreateDraft(d: DockerContainerDetail): CreateContainerDraft {
+	const netName =
+		(d.network_mode && d.network_mode.trim()) ||
+		(d.network_names && d.network_names[0]) ||
+		(d.networks[0] ? d.networks[0].replace(/\s+\([^)]*\)$/, '').trim() : '') ||
+		'bridge';
+
+	const bindLines =
+		d.mount_specs && d.mount_specs.length > 0
+			? d.mount_specs
+			: d.mounts.map(m => {
+					if (m.endsWith(' (ro)')) return `${m.slice(0, -5)}:ro`;
+					if (m.endsWith(' (rw)')) return m.slice(0, -5);
+					return m;
+				});
+
+	return {
+		image: d.image,
+		name: `${d.name}-copy`,
+		restart_policy: d.restart_policy || 'unless-stopped',
+		network_mode: netName,
+		privileged: Boolean(d.privileged),
+		cmd: formatShellArgs(d.cmd),
+		ports: '',
+		binds: bindLines.join('\n'),
+		env: d.env.filter(e => !e.endsWith('=***')).join('\n'),
+	};
 }
 
 export function filterContainers(
