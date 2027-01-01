@@ -95,9 +95,9 @@ async fn search_via_local_proxy(term: &str, limit: u32) -> Option<Vec<ImageSearc
             "--proxy",
             &proxy_url,
             "--connect-timeout",
-            "4",
+            "6",
             "--max-time",
-            "8",
+            "12",
             "--",
             &url,
         ])
@@ -106,7 +106,7 @@ async fn search_via_local_proxy(term: &str, limit: u32) -> Option<Vec<ImageSearc
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+    let output = match tokio::time::timeout(Duration::from_secs(14), cmd.output()).await {
         Ok(Ok(out)) if out.status.success() && out.stdout.len() <= MAX_PROXY_SEARCH_BYTES => out,
         _ => return None,
     };

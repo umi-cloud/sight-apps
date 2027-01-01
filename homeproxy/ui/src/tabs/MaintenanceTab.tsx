@@ -22,7 +22,7 @@ const DIAG_LABEL_KEYS: Record<string, string> = {
 	service_running: 'diag.service_running',
 	dns_listener: 'diag.dns_listener',
 	proxy_connectivity: 'diag.proxy_connectivity',
-	flow_offload_compat: 'diag.flow_offload_compat',
+	br_netfilter_compat: 'diag.br_netfilter_compat',
 };
 
 const RULESET_DESC_KEYS: Record<string, string> = {
@@ -243,8 +243,8 @@ export function MaintenanceTab({
 													? item.name === 'proxy_connectivity' && (item.latency_ms ?? 0) > 0
 														? tr('nodes.latency_ms', { ms: item.latency_ms ?? 0 })
 														: tr('diag.ok')
-													: item.name === 'flow_offload_compat'
-														? tr('diag.flow_offload_conflict')
+													: item.name === 'br_netfilter_compat'
+														? tr('diag.br_netfilter_conflict')
 														: tr('diag.fail')}
 											</span>
 										</div>

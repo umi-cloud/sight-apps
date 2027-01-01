@@ -910,17 +910,15 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		return probe_proxy_http_ms();
 	}
 
-	function is_flow_offload_enabled() {
-		let env_val = getenv('SIGHT_HOMEPROXY_FLOW_OFFLOAD');
+	function is_br_netfilter_iptables_enabled() {
+		let env_val = getenv('SIGHT_HOMEPROXY_BR_NETFILTER');
 		if (env_val != null && length(env_val) > 0)
 			return env_val == '1';
 		if (paths.MOCK_MODE)
 			return false;
-		let uci = c.find_bin('uci');
-		if (!uci)
-			return false;
-		let r = c.exec_capture([uci, '-q', 'get', 'firewall.@defaults[0].flow_offloading'], { quiet_stderr: true });
-		return r.code == 0 && trim(r.stdout) == '1';
+		let v4 = trim(fs.readfile('/proc/sys/net/bridge/bridge-nf-call-iptables') || '');
+		let v6 = trim(fs.readfile('/proc/sys/net/bridge/bridge-nf-call-ip6tables') || '');
+		return v4 == '1' || v6 == '1';
 	}
 
 	function cmd_logs(body) {
@@ -970,7 +968,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let running = is_running();
 		let dns_ok = running ? (paths.MOCK_MODE ? true : tcp_probe_ms('127.0.0.1', 5353, 800).ok) : false;
 		let conn = running ? probe_proxy_http_ms() : { ok: false, latency_ms: 0, url: '' };
-		let offload_conflict = (cfg.proxy_mode == 'redirect_tproxy') && is_flow_offload_enabled();
+		let br_nf_conflict = (cfg.proxy_mode == 'redirect_tproxy') && is_br_netfilter_iptables_enabled();
 		let checks = [
 			{ name: 'sing_box_binary', ok: paths.MOCK_MODE || c.is_executable(paths.SINGBOX_BIN) },
 			{ name: 'nftables_rules', ok: running ? is_nft_table_loaded() : (paths.MOCK_MODE || c.find_bin('nft') != null) },
@@ -983,8 +981,8 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				latency_ms: conn.ok ? conn.latency_ms : 0,
 			},
 			{
-				name: 'flow_offload_compat',
-				ok: !offload_conflict,
+				name: 'br_netfilter_compat',
+				ok: !br_nf_conflict,
 			},
 		];
 		return { checks };

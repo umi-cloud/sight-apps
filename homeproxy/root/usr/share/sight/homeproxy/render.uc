@@ -361,9 +361,11 @@ function create_renderer(c, paths, storage, parser) {
 
 		let dns_rules = [
 			{ domain_suffix: ['lan', 'local', 'arpa'], server: 'dns-local' },
+			// 局域网无后缀短主机名（DHCP 设备名）交给本地 dnsmasq 解析，避免发往公网 DNS
+			{ domain_regex: ['^[^.]+$'], server: 'dns-local' },
 		];
 		if (has_adblock)
-			push(dns_rules, { rule_set: 'adblock', action: 'reject' });
+			push(dns_rules, { rule_set: 'adblock', action: 'predefined', rcode: 'NXDOMAIN' });
 		if (length(direct_list) > 0)
 			push(dns_rules, { domain_suffix: direct_list, server: 'dns-domestic' });
 		if (length(proxy_list) > 0)
@@ -478,13 +480,12 @@ function create_renderer(c, paths, storage, parser) {
 			route_block.rule_set = rule_sets;
 
 		let singbox_doc = {
-			log: { level: 'warn', timestamp: true, disable_color: true },
+			log: { level: 'warn', timestamp: true },
 			dns: {
 				servers: dns_servers,
 				rules: dns_rules,
 				final: dns_final,
 				strategy: 'ipv4_only',
-				independent_cache: true,
 			},
 			inbounds: [
 				main_inbound,

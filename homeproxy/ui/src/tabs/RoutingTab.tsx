@@ -122,7 +122,7 @@ export function RoutingTab({
 						<input
 							type="text"
 							class={`${INPUT_CLS} font-mono`}
-							placeholder="223.5.5.5"
+							placeholder="https://223.5.5.5/dns-query"
 							value={cfg.dns_domestic}
 							onInput={e =>
 								onChange({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })

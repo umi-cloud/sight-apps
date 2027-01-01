@@ -4,7 +4,7 @@
 # 2. 不修改持久化 /etc/config/dhcp，局域网 DNS 经纯内存 nftables (dstnat - 10) 重定向至 sing-box :5353，停止即无痕恢复；
 # 3. 设置 65535 文件描述符上限与清晰 syslog 报错，清理策略路由时循环清空全部残留规则。
 
-START=95
+START=99
 STOP=10
 USE_PROCD=1
 
@@ -126,6 +126,13 @@ start_service() {
 			return 1
 		fi
 		if grep -q 'tproxy ip to' "$NFT_FILE" 2>/dev/null && command -v ip >/dev/null 2>&1; then
+			# Docker 等组件会加载 br_netfilter 并将 bridge-nf-call-iptables 置 1，导致网桥帧在二层误触发 TProxy 后丢套接字回 RST
+			if [ -w /proc/sys/net/bridge/bridge-nf-call-iptables ] && [ "$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null)" = "1" ]; then
+				sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null 2>&1 || true
+			fi
+			if [ -w /proc/sys/net/bridge/bridge-nf-call-ip6tables ] && [ "$(cat /proc/sys/net/bridge/bridge-nf-call-ip6tables 2>/dev/null)" = "1" ]; then
+				sysctl -w net.bridge.bridge-nf-call-ip6tables=0 >/dev/null 2>&1 || true
+			fi
 			ip rule add fwmark "$TPROXY_MARK" table "$TPROXY_TABLE" 2>/dev/null || true
 			ip route replace local 0.0.0.0/0 dev lo table "$TPROXY_TABLE" 2>/dev/null || true
 		fi
@@ -144,7 +151,7 @@ start_service() {
 	fi
 
 	procd_open_instance singbox
-	procd_set_param command "$SINGBOX_BIN" run -c "$SINGBOX_CFG"
+	procd_set_param command "$SINGBOX_BIN" --disable-color run -c "$SINGBOX_CFG"
 	procd_set_param env NO_COLOR=1
 	procd_set_param file "$SINGBOX_CFG"
 	for rs in "$CONF_DIR/ruleset/geosite-cn.srs" "$CONF_DIR/ruleset/geosite-geolocation-!cn.srs" "$CONF_DIR/ruleset/geoip-cn.srs" "$CONF_DIR/ruleset/adblock.srs"; do

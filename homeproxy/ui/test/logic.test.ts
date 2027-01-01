@@ -237,9 +237,17 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const gfwWithRulesDoc = JSON.parse(fs.readFileSync(gfwWithRules.config_path, 'utf8'));
 			expect(gfwWithRulesDoc.route.final).toBe('direct');
 			expect(gfwWithRulesDoc.dns.final).toBe('dns-domestic');
-			expect(gfwWithRulesDoc.dns.independent_cache).toBe(true);
+			expect(gfwWithRulesDoc.dns.independent_cache).toBeUndefined();
+			expect(gfwWithRulesDoc.dns.servers.find((s: { tag: string }) => s.tag === 'dns-domestic')).toMatchObject({
+				type: 'https',
+				server: '223.5.5.5',
+				path: '/dns-query',
+			});
 			expect(gfwWithRulesDoc.dns.rules).toEqual(
-				expect.arrayContaining([{ rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' }]),
+				expect.arrayContaining([
+					{ domain_regex: ['^[^.]+$'], server: 'dns-local' },
+					{ rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' },
+				]),
 			);
 			expect(gfwWithRulesDoc.route.rules).toEqual(
 				expect.arrayContaining([
@@ -279,14 +287,17 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(applied.ok).toBe(true);
 
 			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
-			// 禁用 sing-box ANSI 颜色码，避免 OpenWrt logd 剥离 ESC 后残留裸色码
-			expect(sbCfg.log).toMatchObject({ level: 'warn', timestamp: true, disable_color: true });
+			// sing-box 1.14 通过 CLI --disable-color 禁用色码，log JSON 中不可包含无效字段 disable_color
+			expect(sbCfg.log).toEqual({ level: 'warn', timestamp: true });
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
-			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载
+			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载，DNS 层返回 NXDOMAIN 避免客户端重试风暴
 			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).toContain('adblock');
 			expect(sbCfg.dns.rules).toEqual(
-				expect.arrayContaining([{ rule_set: 'adblock', action: 'reject' }]),
+				expect.arrayContaining([
+					{ domain_regex: ['^[^.]+$'], server: 'dns-local' },
+					{ rule_set: 'adblock', action: 'predefined', rcode: 'NXDOMAIN' },
+				]),
 			);
 			// bypass_cn + block_quic=true 时在 ip_is_private 之后注入 QUIC reject
 			expect(sbCfg.route.rules).toEqual(
@@ -422,25 +433,34 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(afterDelCfg.enabled).toBe(false);
 			expect(JSON.parse(runExec('status', {}, env)).running).toBe(false);
 
-			// 诊断（7 项检查，含 TProxy + flow_offloading 冲突检测）与外网连通性探测 + NDJSON 规则更新流
+			// 诊断（7 项检查，含 TProxy + br_netfilter 冲突检测）与外网连通性探测 + NDJSON 规则更新流
 			const diag = JSON.parse(
 				runExec(
 					'diagnose',
 					{},
-					{ ...env, SIGHT_HOMEPROXY_FLOW_OFFLOAD: '1' },
+					{ ...env, SIGHT_HOMEPROXY_BR_NETFILTER: '1' },
 				),
 			);
 			expect(diag.checks).toHaveLength(7);
 			expect(diag.checks.find((c: { name: string }) => c.name === 'service_running')?.ok).toBe(false);
-			// TUN 模式下 flow_offload_compat 不冲突；切回 TProxy 应报冲突
-			expect(diag.checks.find((c: { name: string }) => c.name === 'flow_offload_compat')?.ok).toBe(true);
+			// TUN 模式下 br_netfilter 不冲突；切回 TProxy 应报冲突
+			expect(diag.checks.find((c: { name: string }) => c.name === 'br_netfilter_compat')?.ok).toBe(true);
 			runExec('save-config', { proxy_mode: 'redirect_tproxy' }, env);
 			const diagTproxy = JSON.parse(
-				runExec('diagnose', {}, { ...env, SIGHT_HOMEPROXY_FLOW_OFFLOAD: '1' }),
+				runExec('diagnose', {}, { ...env, SIGHT_HOMEPROXY_BR_NETFILTER: '1' }),
 			);
 			expect(
-				diagTproxy.checks.find((c: { name: string }) => c.name === 'flow_offload_compat')?.ok,
+				diagTproxy.checks.find((c: { name: string }) => c.name === 'br_netfilter_compat')?.ok,
 			).toBe(false);
+
+			// 校验 init.d 脚本使用 --disable-color 启动且在 TProxy 模式下自动清理 br_netfilter 冲突
+			const initScript = fs.readFileSync(
+				path.resolve(__dirname, '../../root/etc/init.d/homeproxy'),
+				'utf8',
+			);
+			expect(initScript).toContain('START=99');
+			expect(initScript).toContain('"$SINGBOX_BIN" --disable-color run -c "$SINGBOX_CFG"');
+			expect(initScript).toContain('net.bridge.bridge-nf-call-iptables=0');
 
 			const connStopped = JSON.parse(runExec('test-connectivity', {}, env));
 			expect(connStopped.ok).toBe(false);

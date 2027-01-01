@@ -28,7 +28,7 @@ function create_storage(c, paths) {
 			uuid: '',
 			ss_method: '2022-blake3-aes-128-gcm',
 			sni: '',
-			dns_domestic: '223.5.5.5',
+			dns_domestic: 'https://223.5.5.5/dns-query',
 			dns_remote: 'https://1.1.1.1/dns-query',
 			direct_domains: '',
 			proxy_domains: '',
