@@ -735,7 +735,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	}
 
 	function cmd_logs(body) {
-		let max_lines = int(body.lines || 80);
+		let max_lines = int(body.lines || 200);
 		if (max_lines < 10) max_lines = 10;
 		if (max_lines > 500) max_lines = 500;
 		let ansi_re = regexp(chr(27) + '\\[[0-9;]*[a-zA-Z]', 'g');

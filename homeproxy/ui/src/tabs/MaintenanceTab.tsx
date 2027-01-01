@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
@@ -55,6 +56,13 @@ export function MaintenanceTab({
 	const updating = streamStatus === 'running';
 	const hasPanel =
 		diagChecks.length > 0 || streamStatus !== 'idle' || streamLogs.length > 0 || logsOpen;
+	const logPreRef = useRef<HTMLPreElement | null>(null);
+
+	useEffect(() => {
+		if (logsOpen && logPreRef.current) {
+			logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+		}
+	}, [logsOpen, runtimeLogs]);
 
 	return (
 		<SectionCard
@@ -134,7 +142,10 @@ export function MaintenanceTab({
 								</button>
 							</div>
 						</div>
-						<pre class="sight-hp-log">
+						<pre
+							ref={logPreRef}
+							class={`sight-hp-log ${runtimeLogs.length === 0 ? 'sight-hp-log-empty' : ''}`}
+						>
 							{runtimeLogs.length > 0 ? runtimeLogs.join('\n') : tr('logs.empty')}
 						</pre>
 					</div>

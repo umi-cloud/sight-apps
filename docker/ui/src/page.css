@@ -6,16 +6,20 @@
 	line-height: 1.5;
 	border-radius: 0.5rem;
 	padding: 0.75rem 0.875rem;
-	height: 20rem;
+	height: max(20rem, calc(100dvh - 14rem));
 	margin: 0;
 	overflow: auto;
 	white-space: pre-wrap;
 	word-break: break-all;
 }
 
+.sight-docker-terminal-logs {
+	height: max(20rem, calc(100dvh - 10.5rem));
+}
+
 .sight-docker-terminal-compact {
 	height: auto;
-	max-height: 14rem;
+	max-height: 16rem;
 	border-radius: 0;
 }
 

@@ -46,7 +46,13 @@
 	line-height: 1.5;
 	padding: 0.75rem 0.875rem;
 	margin: 0;
-	max-height: 14rem;
+	height: max(20rem, calc(100dvh - 26.5rem));
 	overflow: auto;
 	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.sight-hp-log-empty {
+	height: auto;
+	min-height: 8rem;
 }
