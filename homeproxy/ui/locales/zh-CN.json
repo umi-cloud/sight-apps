@@ -92,6 +92,7 @@
   "section.routing": "分流与 DNS 规则",
   "section.subscriptions": "订阅管理",
   "status.active_node": "当前节点：{name}",
+  "status.add_node_first": "请先添加至少一个代理节点后再启动",
   "status.applied": "配置已生成并应用",
   "status.running": "运行中",
   "status.rules_count": "共 {count} 个规则集文件",

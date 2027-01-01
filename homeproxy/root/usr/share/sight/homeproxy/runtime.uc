@@ -287,6 +287,19 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		c.with_lock(paths.LOCK_FILE, () => {
 			let cfg = storage.load_config();
 			let nodes = storage.load_nodes();
+			if (want_enabled) {
+				let active_exists = false;
+				if (length(cfg.active_node) > 0) {
+					for (let n in nodes) {
+						if (n.id == cfg.active_node) {
+							active_exists = true;
+							break;
+						}
+					}
+				}
+				if (!active_exists && length(trim(cfg.server || '')) == 0 && length(nodes) > 0)
+					cfg.active_node = nodes[0].id;
+			}
 			cfg.enabled = want_enabled;
 			cfg = storage.save_config(cfg);
 			if (cfg.enabled) {
@@ -716,19 +729,25 @@ function create_runtime(c, paths, storage, parser, renderer) {
 					}
 					return true;
 				};
-				for (let base in item.bases) {
-					let url = base + '/' + item.name;
-					if (try_download(url, null)) {
-						ok = true;
-						break;
-					}
-					c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', base, last_err) });
-				}
-				if (!ok && is_running()) {
+				// 节点在运行时优先经当前代理节点直连 GitHub 官方源，未启动或节点异常时再按序回落国内镜像
+				if (is_running()) {
 					let upstream = item.bases[length(item.bases) - 1] + '/' + item.name;
-					c.emit_ndjson({ type: 'log', level: 'info', line: 'Retrying ' + item.name + ' via local proxy' });
-					if (try_download(upstream, LOCAL_FALLBACK_PROXY))
+					c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching ' + item.name + ' from upstream via active proxy node' });
+					if (try_download(upstream, LOCAL_FALLBACK_PROXY)) {
 						ok = true;
+					} else {
+						c.emit_ndjson({ type: 'log', level: 'warn', line: 'Proxy fetch failed, falling back to direct mirrors: ' + last_err });
+					}
+				}
+				if (!ok) {
+					for (let base in item.bases) {
+						let url = base + '/' + item.name;
+						if (try_download(url, null)) {
+							ok = true;
+							break;
+						}
+						c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', base, last_err) });
+					}
 				}
 				c.safe_unlink(tmp_dest);
 				if (!ok) {
@@ -751,7 +770,9 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			});
 			if (should_reload) {
 				c.emit_ndjson({ type: 'log', level: 'info', line: 'Reloading sing-box with updated rulesets' });
-				apply_service_state(true);
+				let init_script = paths.INIT_SCRIPT || '/etc/init.d/homeproxy';
+				if (c.is_executable(init_script))
+					c.exec_capture(['env', 'SIGHT_HOMEPROXY_SKIP_RENDER=1', init_script, 'reload'], { quiet_stderr: true });
 			}
 		}
 		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Ruleset update complete' });

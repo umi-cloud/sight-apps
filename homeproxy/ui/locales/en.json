@@ -92,6 +92,7 @@
   "section.routing": "Routing & DNS Rules",
   "section.subscriptions": "Subscriptions",
   "status.active_node": "Active node: {name}",
+  "status.add_node_first": "Add at least one proxy node before starting",
   "status.applied": "Configuration applied",
   "status.running": "Running",
   "status.rules_count": "{count} ruleset files",

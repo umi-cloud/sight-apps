@@ -448,6 +448,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const activeNodeLabel =
 		nodes.find(n => n.id === activeNodeId)?.label ??
 		(savedCfg?.server ? `${savedCfg.server}:${savedCfg.server_port}` : '');
+	const canStart = nodes.length > 0 || Boolean(savedCfg?.server?.trim());
 
 	return (
 		<div class="space-y-4">
@@ -485,9 +486,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						icon={<GlobeIcon />}
 						title={status.running ? tr('status.running') : tr('status.stopped')}
 						badge={status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')}
-						subtitle={`${
-							activeNodeLabel ? `${tr('status.active_node', { name: activeNodeLabel })} · ` : ''
-						}${tr('status.rules_count', { count: status.rules_count })}`}
+						subtitle={
+							!canStart && !status.running
+								? tr('status.add_node_first')
+								: `${
+										activeNodeLabel
+											? `${tr('status.active_node', { name: activeNodeLabel })} · `
+											: ''
+									}${tr('status.rules_count', { count: status.rules_count })}`
+						}
 						actions={
 							<div class="flex flex-wrap gap-1.5">
 								{status.running ? (
@@ -503,7 +510,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								) : (
 									<button
 										type="button"
-										disabled={busy.anyBusy}
+										disabled={busy.anyBusy || !canStart}
+										title={!canStart ? tr('status.add_node_first') : undefined}
 										class={BTN_PRIMARY_CLS}
 										onClick={() => void runService('start')}
 									>
@@ -513,7 +521,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								)}
 								<button
 									type="button"
-									disabled={busy.anyBusy}
+									disabled={busy.anyBusy || !canStart}
+									title={!canStart ? tr('status.add_node_first') : undefined}
 									class={BTN_DEFAULT_CLS}
 									onClick={() => void runService('restart')}
 								>
