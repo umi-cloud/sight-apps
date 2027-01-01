@@ -211,7 +211,17 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 	});
 
 	it('streams 50k domains quickly and filters dirty lines over real HTTP', async () => {
-		const server = http.createServer((_req, res) => {
+		const server = http.createServer((req, res) => {
+			if (req.url === '/html-blocked') {
+				res.writeHead(200, { 'Content-Type': 'text/html' });
+				res.end('<!DOCTYPE html><html><body>Cloudflare challenge</body></html>');
+				return;
+			}
+			if (req.url === '/missing') {
+				res.writeHead(404);
+				res.end('not found');
+				return;
+			}
 			res.writeHead(200, { 'Content-Type': 'text/plain' });
 			res.end(
 				[
@@ -296,6 +306,20 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 			expect(elapsed).toBeLessThan(3000);
 			const bulkStatus = JSON.parse(runUcodeScriptSync(SCRIPT, ['status'], {}, env));
 			expect(bulkStatus.blocked_domains).toBe(50000);
+
+			// 预设源多镜像回退：命中 HTML 挑战页或 404 时自动跳过并切到可用镜像
+			runUcodeScriptSync(SCRIPT, ['apply'], { sources: 'anti-ad' }, env);
+			const mirrorEnv = {
+				...env,
+				SIGHT_ADBLOCK_URL_ANTI_AD: `http://127.0.0.1:${port}/html-blocked,http://127.0.0.1:${port}/missing,${url}`,
+			};
+			const { stdout: mOut } = await runUcodeScriptAsync(SCRIPT, ['update-lists'], undefined, mirrorEnv);
+			const mFrames = mOut
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(mFrames[mFrames.length - 1].type).toBe('done');
+			expect(mFrames[mFrames.length - 1].data.blocked_domains).toBe(5);
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });

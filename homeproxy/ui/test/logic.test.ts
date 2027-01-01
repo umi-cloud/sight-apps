@@ -187,10 +187,13 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			});
 			expect(fs.existsSync(path.join(tmp, 'etc/nodes.json'))).toBe(true);
 
-			// 独立保存订阅定时任务不改变代理启用状态
+			// 独立保存订阅与规则集定时任务不改变代理启用状态
 			const schedRes = JSON.parse(runExec('save-sub-schedule', { sub_schedule: 'daily' }, env));
 			expect(schedRes).toEqual({ ok: true, sub_schedule: 'daily' });
 			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain('# sight-homeproxy-sub');
+			const rulesSchedRes = JSON.parse(runExec('save-rules-schedule', { rules_schedule: 'weekly' }, env));
+			expect(rulesSchedRes).toEqual({ ok: true, rules_schedule: 'weekly' });
+			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).toContain('# sight-homeproxy-rules');
 
 			// 无规则集文件时，gfwlist 与 bypass_cn 均回落 final=proxy 避免首次启用境外站点全直连超时
 			runExec(
@@ -335,9 +338,19 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				.map(l => JSON.parse(l));
 			expect(lines[lines.length - 1].type).toBe('done');
 
+			// status 应返回规则集目录与 4 项规则集状态明细
+			const stRules = JSON.parse(runExec('status', {}, env));
+			expect(stRules.ruleset_dir).toBe(path.join(tmp, 'etc/ruleset'));
+			expect(stRules.rulesets).toHaveLength(4);
+			expect(
+				stRules.rulesets.filter((r: { required: boolean; exists: boolean }) => r.required && r.exists),
+			).toHaveLength(3);
+
 			// 卸载清理移除 cron 与运行产物
 			runExec('cleanup-uninstall', {}, env);
-			expect(fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8')).not.toContain('sight-homeproxy-sub');
+			const cronAfter = fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8');
+			expect(cronAfter).not.toContain('sight-homeproxy-sub');
+			expect(cronAfter).not.toContain('sight-homeproxy-rules');
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}

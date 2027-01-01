@@ -7,7 +7,7 @@ import * as fs from 'fs';
 
 const MAX_RULESET_BYTES = 32 * 1024 * 1024;
 const MAX_SUB_BYTES = 4 * 1024 * 1024;
-const LOCAL_FALLBACK_PROXY = 'socks5h://127.0.0.1:7890';
+const LOCAL_FALLBACK_PROXY = 'http://127.0.0.1:7890';
 const DEFAULT_GEOSITE_BASES = [
 	'https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set',
 	'https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set',
@@ -29,6 +29,15 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		else if (sched == 'weekly')
 			line = '30 4 * * 0 /usr/libexec/sight/homeproxy sync-subscriptions >/dev/null 2>&1';
 		c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-sub', line, !paths.MOCK_MODE);
+	}
+
+	function sync_rules_cron(sched) {
+		let line = null;
+		if (sched == 'daily')
+			line = '15 4 * * * /usr/libexec/sight/homeproxy update-rules >/dev/null 2>&1';
+		else if (sched == 'weekly')
+			line = '15 4 * * 0 /usr/libexec/sight/homeproxy update-rules >/dev/null 2>&1';
+		c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-rules', line, !paths.MOCK_MODE);
 	}
 
 	function notify_adblock_sync() {
@@ -121,6 +130,48 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			return '';
 		let m = match(r.stdout, /sing-box version ([0-9.a-zA-Z_-]+)/);
 		return m ? m[1] : '';
+	}
+
+	function get_rulesets_info() {
+		let specs = [
+			{ id: 'geosite-cn', file: 'geosite-cn.srs', source: 'SagerNet/sing-geosite', required: true },
+			{ id: 'geosite-noncn', file: 'geosite-geolocation-!cn.srs', source: 'SagerNet/sing-geosite', required: true },
+			{ id: 'geoip-cn', file: 'geoip-cn.srs', source: 'SagerNet/sing-geoip', required: true },
+		];
+		let items = [];
+		for (let sp in specs) {
+			let st = fs.stat(paths.RULESET_DIR + '/' + sp.file);
+			let exists = !!(st && st.size > 0);
+			push(items, {
+				id: sp.id,
+				file: sp.file,
+				source: sp.source,
+				required: true,
+				exists,
+				size_bytes: exists ? st.size : 0,
+				updated_ts: exists ? int(st.mtime || 0) : 0,
+			});
+		}
+		let ab_file = 'adblock.srs';
+		let ab_st = fs.stat(paths.RULESET_DIR + '/adblock.srs');
+		if (!ab_st || ab_st.size <= 0) {
+			let json_st = fs.stat(paths.RULESET_DIR + '/adblock.json');
+			if (json_st && json_st.size > 0) {
+				ab_st = json_st;
+				ab_file = 'adblock.json';
+			}
+		}
+		let ab_exists = !!(ab_st && ab_st.size > 0);
+		push(items, {
+			id: 'adblock',
+			file: ab_file,
+			source: 'Adblock-Fast',
+			required: false,
+			exists: ab_exists,
+			size_bytes: ab_exists ? ab_st.size : 0,
+			updated_ts: ab_exists ? int(ab_st.mtime || 0) : 0,
+		});
+		return items;
 	}
 
 	function count_rulesets() {
@@ -229,6 +280,8 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			proxy_mode: cfg.proxy_mode,
 			singbox_version: get_singbox_version(),
 			rules_count: count_rulesets(),
+			ruleset_dir: paths.RULESET_DIR,
+			rulesets: get_rulesets_info(),
 		};
 	}
 
@@ -282,6 +335,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			}
 			let saved = storage.save_config(merged);
 			sync_sub_cron(saved.sub_schedule);
+			sync_rules_cron(saved.rules_schedule);
 			return { ok: true };
 		});
 	}
@@ -296,6 +350,19 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			storage.save_config(cfg);
 			sync_sub_cron(sched);
 			return { ok: true, sub_schedule: sched };
+		});
+	}
+
+	function cmd_save_rules_schedule(body) {
+		let sched = (type(body.rules_schedule) == 'string') ? body.rules_schedule : '';
+		if (sched != 'off' && sched != 'daily' && sched != 'weekly')
+			c.fail_json('invalid_input', 'rules_schedule must be off, daily, or weekly');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let cfg = storage.load_config();
+			cfg.rules_schedule = sched;
+			storage.save_config(cfg);
+			sync_rules_cron(sched);
+			return { ok: true, rules_schedule: sched };
 		});
 	}
 
@@ -794,10 +861,11 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		c.emit_ndjson({ type: 'log', level: 'info', line: 'Target directory: ' + paths.RULESET_DIR });
 
 		if (paths.MOCK_MODE) {
-			c.write_file_atomic(paths.RULESET_DIR + '/geosite-cn.srs', 'mock-ruleset\n');
-			c.write_file_atomic(paths.RULESET_DIR + '/geoip-cn.srs', 'mock-ruleset\n');
+			c.write_file_atomic(paths.RULESET_DIR + '/geosite-cn.srs', 'SRS-mock-cn\n');
+			c.write_file_atomic(paths.RULESET_DIR + '/geosite-geolocation-!cn.srs', 'SRS-mock-noncn\n');
+			c.write_file_atomic(paths.RULESET_DIR + '/geoip-cn.srs', 'SRS-mock-geoip\n');
 			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Verified mock rulesets' });
-			c.emit_ndjson({ type: 'log', level: 'info', line: 'Updated geosite-cn.srs and geoip-cn.srs' });
+			c.emit_ndjson({ type: 'log', level: 'info', line: 'Updated geosite-cn.srs, geosite-geolocation-!cn.srs and geoip-cn.srs' });
 		} else {
 			let resolve_bases = (raw, defaults) => {
 				if (type(raw) == 'string' && length(trim(raw)) > 0) {
@@ -910,6 +978,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	function cmd_cleanup_uninstall() {
 		return c.with_lock(paths.LOCK_FILE, () => {
 			c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-sub', null, !paths.MOCK_MODE);
+			c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-rules', null, !paths.MOCK_MODE);
 			c.safe_unlink(paths.SINGBOX_CFG);
 			c.safe_unlink(paths.NFT_FILE);
 			c.safe_unlink(paths.CN_IPV4_FILE);
@@ -922,6 +991,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		cmd_get_config,
 		cmd_save_config,
 		cmd_save_sub_schedule,
+		cmd_save_rules_schedule,
 		cmd_render,
 		cmd_apply,
 		cmd_service,

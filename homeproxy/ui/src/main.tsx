@@ -344,6 +344,27 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			}
 		});
 
+	const handleChangeRulesSchedule = (rules_schedule: SubSchedule) =>
+		busy.runBusy('rules-sched', async () => {
+			setError(null);
+			try {
+				await api.action('save_rules_schedule', { rules_schedule });
+				if (savedCfg) {
+					const nextSaved = { ...savedCfg, rules_schedule };
+					if (!routingDirty && !devicesDirty) {
+						markSaved(nextSaved);
+					} else {
+						syncFromServer(nextSaved, false);
+						setDraft(prev => ({ ...prev, rules_schedule }));
+					}
+				}
+				pushToast(tr('rules.schedule_saved'), 'success');
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+			}
+		});
+
 	const handleAddSub = async (name: string, url: string): Promise<boolean> => {
 		let ok = false;
 		await busy.runBusy('add-sub', async () => {
@@ -758,6 +779,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						<MaintenanceTab
 							tr={tr}
 							busy={busy.anyBusy}
+							proxyRunning={status.running}
+							rulesetDir={status.ruleset_dir ?? ''}
+							rulesets={status.rulesets ?? []}
+							rulesSchedule={savedCfg?.rules_schedule ?? cfg?.rules_schedule ?? 'off'}
 							diagChecks={diagChecks}
 							streamStatus={rulesStatus}
 							streamPercent={rulesPercent}
@@ -766,6 +791,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							runtimeLogs={runtimeLogs}
 							logsOpen={logsOpen}
 							logsLoading={busy.isBusy('logs')}
+							onChangeRulesSchedule={sched => void handleChangeRulesSchedule(sched)}
 							onUpdateRules={startUpdateRules}
 							onDiagnose={() => void runDiagnose()}
 							onLoadLogs={() => void loadRuntimeLogs()}

@@ -44,6 +44,7 @@ let rt = require('runtime').create_runtime(c, paths, storage, parser, renderer);
 const BODY_CMDS = {
 	'save-config': true,
 	'save-sub-schedule': true,
+	'save-rules-schedule': true,
 	'service': true,
 	'save-node': true,
 	'delete-node': true,
@@ -69,6 +70,9 @@ switch (cmd) {
 		break;
 	case 'save-sub-schedule':
 		c.emit_json(rt.cmd_save_sub_schedule(body));
+		break;
+	case 'save-rules-schedule':
+		c.emit_json(rt.cmd_save_rules_schedule(body));
 		break;
 	case 'render':
 		c.emit_json(rt.cmd_render());

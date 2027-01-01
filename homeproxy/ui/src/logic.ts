@@ -54,11 +54,22 @@ export interface HomeProxyConfig {
 	device_mode: DeviceMode;
 	device_ips: string;
 	sub_schedule?: SubSchedule;
+	rules_schedule?: SubSchedule;
 }
 
 export interface DiagnoseCheck {
 	name: string;
 	ok: boolean;
+}
+
+export interface RulesetItem {
+	id: string;
+	file: string;
+	source: string;
+	required: boolean;
+	exists: boolean;
+	size_bytes: number;
+	updated_ts: number;
 }
 
 export interface HomeProxyStatus {
@@ -75,6 +86,8 @@ export interface HomeProxyStatus {
 	proxy_mode: ProxyMode;
 	singbox_version: string;
 	rules_count: number;
+	ruleset_dir?: string;
+	rulesets?: RulesetItem[];
 }
 
 export function usesPasswordAuth(otype: OutboundType): boolean {

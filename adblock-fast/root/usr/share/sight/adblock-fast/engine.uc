@@ -8,6 +8,7 @@ import * as fs from 'fs';
 
 const DEFAULT_SOURCES = 'anti-ad,oisd-small';
 const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+const LOCAL_PROXY = 'http://127.0.0.1:7890';
 const ALLOWED_MODES = { auto: true, dnsmasq: true, singbox_ruleset: true };
 const ALLOWED_SCHEDULES = { off: true, daily: true, weekly: true };
 
@@ -27,10 +28,40 @@ function create_engine(c) {
 	const FORCE_DNS_NFT = getenv('SIGHT_ADBLOCK_NFT_FILE') || '/etc/nftables.d/sight-adblock-force-dns.nft';
 	const MOCK_MODE = (getenv('SIGHT_ADBLOCK_MOCK') || '0') == '1';
 
-	const PRESET_URLS = {
-		'anti-ad': getenv('SIGHT_ADBLOCK_URL_ANTI_AD') || 'https://anti-ad.net/domains.txt',
-		'oisd-small': getenv('SIGHT_ADBLOCK_URL_OISD_SMALL') || 'https://small.oisd.nl/domainswild2',
-		'adguard-dns': getenv('SIGHT_ADBLOCK_URL_ADGUARD') || 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
+	function resolve_preset_urls(env_val, defaults) {
+		if (env_val && length(trim(env_val)) > 0) {
+			let out = [];
+			for (let u in split(env_val, ',')) {
+				let s = trim(u);
+				if (c.is_safe_http_url(s))
+					push(out, s);
+			}
+			if (length(out) > 0)
+				return out;
+		}
+		return defaults;
+	}
+
+	const PRESET_URL_CANDIDATES = {
+		'anti-ad': resolve_preset_urls(getenv('SIGHT_ADBLOCK_URL_ANTI_AD'), [
+			'https://testingcf.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
+			'https://fastly.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
+			'https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
+			'https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt',
+			'https://anti-ad.net/domains.txt',
+		]),
+		'oisd-small': resolve_preset_urls(getenv('SIGHT_ADBLOCK_URL_OISD_SMALL'), [
+			'https://testingcf.jsdelivr.net/gh/sjhgvr/oisd@main/domainswild2_small.txt',
+			'https://fastly.jsdelivr.net/gh/sjhgvr/oisd@main/domainswild2_small.txt',
+			'https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt',
+			'https://small.oisd.nl/domainswild2',
+		]),
+		'adguard-dns': resolve_preset_urls(getenv('SIGHT_ADBLOCK_URL_ADGUARD'), [
+			'https://testingcf.jsdelivr.net/gh/AdguardTeam/AdguardSDNSFilter@gh-pages/Filters/filter.txt',
+			'https://fastly.jsdelivr.net/gh/AdguardTeam/AdguardSDNSFilter@gh-pages/Filters/filter.txt',
+			'https://cdn.jsdelivr.net/gh/AdguardTeam/AdguardSDNSFilter@gh-pages/Filters/filter.txt',
+			'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
+		]),
 	};
 
 	function resolve_dnsmasq_dir() {
@@ -562,19 +593,20 @@ function create_engine(c) {
 			let item = trim(token);
 			if (length(item) == 0)
 				continue;
+			let preset_urls = PRESET_URL_CANDIDATES[item] || null;
+			if (preset_urls) {
+				push(out, { label: item, urls: preset_urls });
+				continue;
+			}
 			let label = item;
-			let url = PRESET_URLS[item] || null;
-			if (!url) {
-				let bar = index(item, '|');
-				if (bar > 0) {
-					label = trim(substr(item, 0, bar));
-					url = trim(substr(item, bar + 1));
-				} else {
-					url = item;
-				}
+			let url = item;
+			let bar = index(item, '|');
+			if (bar > 0) {
+				label = trim(substr(item, 0, bar));
+				url = trim(substr(item, bar + 1));
 			}
 			if (c.is_safe_http_url(url))
-				push(out, { label, url });
+				push(out, { label, urls: [url] });
 		}
 		return out;
 	}
@@ -769,147 +801,225 @@ function create_engine(c) {
 		return { ok: true };
 	}
 
+	function is_html_file(file_path) {
+		let fp = fs.open(file_path, 'r');
+		if (!fp)
+			return true;
+		let head = lc(trim(fp.read(512) || ''));
+		fp.close();
+		return substr(head, 0, 9) == '<!doctype' || substr(head, 0, 5) == '<html' || substr(head, 0, 5) == '<?xml';
+	}
+
 	function cmd_update_lists() {
-		let done_res = c.with_lock(LOCK_FILE, () => {
-			c.mkdir_p(CONF_DIR);
-			let cfg = load_config();
-			let st = load_state();
-			let sources = parse_sources_list(cfg.sources);
+		c.mkdir_p(CONF_DIR);
+		let init_cfg = load_config();
+		let sources = parse_sources_list(init_cfg.sources);
+		c.emit_ndjson({ type: 'progress', percent: 10, message: 'Preparing blocklist sources' });
 
-			c.emit_ndjson({ type: 'progress', percent: 10, message: 'Preparing blocklist sources' });
+		// 网络下载、解析与去重在锁外执行，避免阻塞前台 status 轮询触发 Lock timeout
+		let prepared_file = null;
+		let prepared_empty = false;
+		let tmp_dir = null;
 
-			if (MOCK_MODE) {
-				c.emit_ndjson({ type: 'log', level: 'info', line: 'Mock updating sources: ' + cfg.sources });
-				let mock_domains = ['ads.example.com', 'tracker.example.net', 'telemetry.example.org'];
-				c.write_file_atomic(DOMAINS_FILE, join('\n', mock_domains) + '\n');
-				c.emit_ndjson({ type: 'progress', percent: 70, message: 'Processed mock rules' });
-			} else if (length(sources) == 0) {
-				c.emit_ndjson({ type: 'log', level: 'info', line: 'No remote sources configured; applying custom rules only' });
-				c.write_file_atomic(DOMAINS_FILE, '');
-				c.emit_ndjson({ type: 'progress', percent: 70, message: 'Cleared remote list cache' });
-			} else {
-				let tmp_dir = sprintf('/tmp/sight-adblock-upd-%d', c.now_sec());
-				c.mkdir_p(tmp_dir);
-				let tmp_raw = tmp_dir + '/raw.txt';
-				let tmp_parsed = tmp_dir + '/parsed.txt';
-				let tmp_sorted = tmp_dir + '/sorted.txt';
-				let parsed_fp = null;
+		if (MOCK_MODE) {
+			c.emit_ndjson({ type: 'log', level: 'info', line: 'Mock updating sources: ' + init_cfg.sources });
+			tmp_dir = sprintf('/tmp/sight-adblock-upd-%d', c.now_sec());
+			c.mkdir_p(tmp_dir);
+			prepared_file = tmp_dir + '/sorted.txt';
+			let mock_domains = ['ads.example.com', 'tracker.example.net', 'telemetry.example.org'];
+			c.write_file_atomic(prepared_file, join('\n', mock_domains) + '\n');
+			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Processed mock rules' });
+		} else if (length(sources) == 0) {
+			c.emit_ndjson({ type: 'log', level: 'info', line: 'No remote sources configured; applying custom rules only' });
+			prepared_empty = true;
+			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Cleared remote list cache' });
+		} else {
+			tmp_dir = sprintf('/tmp/sight-adblock-upd-%d', c.now_sec());
+			c.mkdir_p(tmp_dir);
+			let tmp_raw = tmp_dir + '/raw.txt';
+			let tmp_src_parsed = tmp_dir + '/src_parsed.txt';
+			let tmp_parsed = tmp_dir + '/parsed.txt';
+			let tmp_sorted = tmp_dir + '/sorted.txt';
+			let parsed_fp = null;
 
-				let cleanup_upd = () => {
-					if (parsed_fp) {
-						parsed_fp.close();
-						parsed_fp = null;
-					}
-					c.safe_unlink(tmp_raw);
-					c.safe_unlink(tmp_parsed);
-					c.safe_unlink(tmp_sorted);
-					fs.rmdir(tmp_dir);
-				};
-				let caught = null;
-				try {
-					parsed_fp = fs.open(tmp_parsed, 'w', 0o644);
-					if (!parsed_fp) {
-						cleanup_upd();
-						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to create temp buffer' });
-						exit(1);
-					}
-					let ok_count = 0;
-					let total = length(sources);
-					for (let i = 0; i < total; i++) {
-						let src = sources[i];
-						c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading source: ' + src.label });
-						let dl = c.download_file(src.url, tmp_raw, {
-							connect_timeout_sec: 10,
-							timeout_sec: 45,
-							max_bytes: MAX_DOWNLOAD_BYTES,
-						});
-						if (!dl.ok && !MOCK_MODE && is_homeproxy_active()) {
-							c.emit_ndjson({ type: 'log', level: 'info', line: 'Retrying ' + src.label + ' via local proxy' });
-							dl = c.download_file(src.url, tmp_raw, {
-								connect_timeout_sec: 10,
-								timeout_sec: 45,
-								max_bytes: MAX_DOWNLOAD_BYTES,
-								proxy: 'socks5h://127.0.0.1:7890',
-							});
-						}
-						if (dl.ok) {
-							let rf = fs.open(tmp_raw, 'r');
-							let added = 0;
-							if (rf) {
-								let line;
-								while ((line = rf.read('line')) != null) {
-									let dom = extract_domain_from_line(line);
-									if (dom) {
-										parsed_fp.write(dom + '\n');
-										added += 1;
-									}
-								}
-								rf.close();
-							}
-							c.safe_unlink(tmp_raw);
-							ok_count += 1;
-							let pct = 15 + int(((i + 1) * 55) / total);
-							c.emit_ndjson({ type: 'progress', percent: pct, message: sprintf('Parsed %d entries from %s', added, src.label) });
-						} else {
-							c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Failed to download %s: %s', src.label, dl.error) });
-						}
-					}
-					parsed_fp.flush();
+			let cleanup_upd = () => {
+				if (parsed_fp) {
 					parsed_fp.close();
 					parsed_fp = null;
-
-					if (ok_count == 0) {
-						cleanup_upd();
-						c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: 'Failed to download any configured blocklist source' });
-						exit(1);
-					}
-
-					c.emit_ndjson({ type: 'progress', percent: 78, message: 'Deduplicating blocklist domains' });
-					let sort_cmd = c.exec_capture(['env', 'LC_ALL=C', 'sort', '-u', '-o', tmp_sorted, tmp_parsed], { merge_stderr: true });
-					if (sort_cmd.code != 0) {
-						cleanup_upd();
-						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to sort domains: ' + trim(sort_cmd.stdout) });
-						exit(1);
-					}
-					// 从 tmpfs 原子搬运或安全写入 CONF_DIR（跨挂载点 fs.rename 可能 EXDEV，回退流式临时写 + rename）
-					if (!fs.rename(tmp_sorted, DOMAINS_FILE)) {
-						let dest_tmp = sprintf('%s/.domains.tmp.%d', CONF_DIR, c.now_sec());
-						let rf = fs.open(tmp_sorted, 'r');
-						let wf = fs.open(dest_tmp, 'w', 0o644);
-						if (!rf || !wf) {
-							if (rf) rf.close();
-							if (wf) wf.close();
-							c.safe_unlink(dest_tmp);
-							cleanup_upd();
-							c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to persist domains list' });
-							exit(1);
-						}
-						let chunk;
-						while ((chunk = rf.read(65536)) != null && length(chunk) > 0)
-							wf.write(chunk);
-						rf.close();
-						wf.flush();
-						wf.close();
-						if (!fs.rename(dest_tmp, DOMAINS_FILE)) {
-							c.safe_unlink(dest_tmp);
-							cleanup_upd();
-							c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to finalize domains list' });
-							exit(1);
-						}
-					}
-				} catch (e) {
-					caught = e;
 				}
-				cleanup_upd();
-				if (caught != null)
-					die(caught);
-			}
+				c.safe_unlink(tmp_raw);
+				c.safe_unlink(tmp_src_parsed);
+				c.safe_unlink(tmp_parsed);
+				c.safe_unlink(tmp_sorted);
+				if (tmp_dir)
+					fs.rmdir(tmp_dir);
+			};
 
+			let caught = null;
+			try {
+				parsed_fp = fs.open(tmp_parsed, 'w', 0o644);
+				if (!parsed_fp) {
+					cleanup_upd();
+					c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to create temp buffer' });
+					exit(1);
+				}
+
+				let try_fetch_source = (url, proxy) => {
+					let dl = c.download_file(url, tmp_raw, {
+						connect_timeout_sec: 10,
+						timeout_sec: 45,
+						max_bytes: MAX_DOWNLOAD_BYTES,
+						proxy,
+					});
+					if (!dl.ok)
+						return { ok: false, error: dl.error };
+					if (is_html_file(tmp_raw)) {
+						c.safe_unlink(tmp_raw);
+						return { ok: false, error: 'Downloaded file looks like HTML instead of a blocklist' };
+					}
+					let rf = fs.open(tmp_raw, 'r');
+					let sf = fs.open(tmp_src_parsed, 'w', 0o644);
+					if (!rf || !sf) {
+						if (rf) rf.close();
+						if (sf) sf.close();
+						c.safe_unlink(tmp_raw);
+						c.safe_unlink(tmp_src_parsed);
+						return { ok: false, error: 'Failed to parse downloaded blocklist' };
+					}
+					let added = 0;
+					let line;
+					while ((line = rf.read('line')) != null) {
+						let dom = extract_domain_from_line(line);
+						if (dom) {
+							sf.write(dom + '\n');
+							added += 1;
+						}
+					}
+					rf.close();
+					sf.flush();
+					sf.close();
+					c.safe_unlink(tmp_raw);
+					if (added == 0) {
+						c.safe_unlink(tmp_src_parsed);
+						return { ok: false, error: 'No valid domains parsed from source' };
+					}
+					let copy_rf = fs.open(tmp_src_parsed, 'r');
+					if (copy_rf) {
+						let chunk;
+						while ((chunk = copy_rf.read(65536)) != null && length(chunk) > 0)
+							parsed_fp.write(chunk);
+						copy_rf.close();
+					}
+					c.safe_unlink(tmp_src_parsed);
+					return { ok: true, added };
+				};
+
+				let ok_count = 0;
+				let total = length(sources);
+				let hp_active = is_homeproxy_active();
+				for (let i = 0; i < total; i++) {
+					let src = sources[i];
+					c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading source: ' + src.label });
+					let res = { ok: false, error: 'All mirrors failed' };
+
+					// HomeProxy 在运行时优先经本地代理拉取官方源，失败后再按序回落国内镜像与直连
+					if (hp_active) {
+						let upstream = src.urls[length(src.urls) - 1];
+						c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching ' + src.label + ' via local proxy' });
+						res = try_fetch_source(upstream, LOCAL_PROXY);
+						if (!res.ok)
+							c.emit_ndjson({ type: 'log', level: 'warn', line: 'Proxy fetch failed, falling back to direct mirrors: ' + res.error });
+					}
+					if (!res.ok) {
+						for (let u in src.urls) {
+							res = try_fetch_source(u, null);
+							if (res.ok)
+								break;
+							c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', u, res.error) });
+						}
+					}
+
+					if (res.ok) {
+						ok_count += 1;
+						let pct = 15 + int(((i + 1) * 55) / total);
+						c.emit_ndjson({ type: 'progress', percent: pct, message: sprintf('Parsed %d entries from %s', res.added, src.label) });
+					} else {
+						c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Failed to download %s: %s', src.label, res.error) });
+					}
+				}
+				parsed_fp.flush();
+				parsed_fp.close();
+				parsed_fp = null;
+
+				if (ok_count == 0) {
+					cleanup_upd();
+					c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: 'Failed to download any configured blocklist source' });
+					exit(1);
+				}
+
+				c.emit_ndjson({ type: 'progress', percent: 78, message: 'Deduplicating blocklist domains' });
+				let sort_cmd = c.exec_capture(['env', 'LC_ALL=C', 'sort', '-u', '-o', tmp_sorted, tmp_parsed], { merge_stderr: true });
+				c.safe_unlink(tmp_parsed);
+				if (sort_cmd.code != 0) {
+					cleanup_upd();
+					c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to sort domains: ' + trim(sort_cmd.stdout) });
+					exit(1);
+				}
+				prepared_file = tmp_sorted;
+			} catch (e) {
+				caught = e;
+			}
+			if (caught != null) {
+				cleanup_upd();
+				die(caught);
+			}
+		}
+
+		// 短锁原子落盘与物化规则
+		let done_res = c.with_lock(LOCK_FILE, () => {
+			if (prepared_empty) {
+				c.write_file_atomic(DOMAINS_FILE, '');
+			} else if (prepared_file) {
+				if (!fs.rename(prepared_file, DOMAINS_FILE)) {
+					let dest_tmp = sprintf('%s/.domains.tmp.%d', CONF_DIR, c.now_sec());
+					let rf = fs.open(prepared_file, 'r');
+					let wf = fs.open(dest_tmp, 'w', 0o644);
+					if (!rf || !wf) {
+						if (rf) rf.close();
+						if (wf) wf.close();
+						c.safe_unlink(dest_tmp);
+						c.safe_unlink(prepared_file);
+						if (tmp_dir) fs.rmdir(tmp_dir);
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to persist domains list' });
+						exit(1);
+					}
+					let chunk;
+					while ((chunk = rf.read(65536)) != null && length(chunk) > 0)
+						wf.write(chunk);
+					rf.close();
+					wf.flush();
+					wf.close();
+					c.safe_unlink(prepared_file);
+					if (!fs.rename(dest_tmp, DOMAINS_FILE)) {
+						c.safe_unlink(dest_tmp);
+						if (tmp_dir) fs.rmdir(tmp_dir);
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to finalize domains list' });
+						exit(1);
+					}
+				}
+			}
+			if (tmp_dir)
+				fs.rmdir(tmp_dir);
+
+			let cfg = load_config();
+			let st = load_state();
 			st.last_updated_ts = c.now_sec();
+			save_state(st);
 			c.emit_ndjson({ type: 'progress', percent: 90, message: 'Materializing filtering rules' });
 			let mat = materialize_rules(cfg, st);
 			return { mat, last_updated_ts: st.last_updated_ts };
 		});
+
 		if (done_res && done_res.mat && done_res.mat.need_homeproxy_reload)
 			notify_homeproxy_reload();
 		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Blocklist update complete' });

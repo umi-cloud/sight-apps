@@ -31,6 +31,7 @@
       "get_config": ["/usr/libexec/sight/homeproxy", "get-config"],
       "save_config": ["/usr/libexec/sight/homeproxy", "save-config"],
       "save_sub_schedule": ["/usr/libexec/sight/homeproxy", "save-sub-schedule"],
+      "save_rules_schedule": ["/usr/libexec/sight/homeproxy", "save-rules-schedule"],
       "apply": ["/usr/libexec/sight/homeproxy", "apply"],
       "service": ["/usr/libexec/sight/homeproxy", "service"],
       "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],

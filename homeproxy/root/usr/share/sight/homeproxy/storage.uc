@@ -33,6 +33,7 @@ function create_storage(c, paths) {
 			device_mode: 'all',
 			device_ips: '',
 			sub_schedule: 'off',
+			rules_schedule: 'off',
 		};
 	}
 
@@ -78,6 +79,8 @@ function create_storage(c, paths) {
 			d.device_ips = raw.device_ips;
 		if (type(raw.sub_schedule) == 'string' && ALLOWED_SCHED[raw.sub_schedule])
 			d.sub_schedule = raw.sub_schedule;
+		if (type(raw.rules_schedule) == 'string' && ALLOWED_SCHED[raw.rules_schedule])
+			d.rules_schedule = raw.rules_schedule;
 		return d;
 	}
 
