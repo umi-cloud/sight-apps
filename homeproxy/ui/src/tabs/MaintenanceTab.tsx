@@ -2,7 +2,7 @@ import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
-	INPUT_CLS,
+	CopyButton,
 	SectionCard,
 	SettingRow,
 	StreamTaskPanel,
@@ -11,6 +11,13 @@ import {
 } from '@sight/sdk';
 import { WrenchIcon } from '../icons';
 import type { DiagnoseCheck, HomeProxyConfig, ProxyMode } from '../logic';
+
+const DIAG_LABEL_KEYS: Record<string, string> = {
+	sing_box_binary: 'diag.sing_box_binary',
+	nftables_rules: 'diag.nftables_rules',
+	generated_config: 'diag.generated_config',
+	service_running: 'diag.service_running',
+};
 
 interface MaintenanceTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -23,6 +30,8 @@ interface MaintenanceTabProps {
 	streamLogs: readonly string[];
 	streamError: string | null;
 	runtimeLogs: readonly string[];
+	logsOpen: boolean;
+	logsLoading: boolean;
 	onChange: (next: HomeProxyConfig) => void;
 	onApply: () => void;
 	onUpdateRules: () => void;
@@ -43,6 +52,8 @@ export function MaintenanceTab({
 	streamLogs,
 	streamError,
 	runtimeLogs,
+	logsOpen,
+	logsLoading,
 	onChange,
 	onApply,
 	onUpdateRules,
@@ -100,35 +111,26 @@ export function MaintenanceTab({
 							]}
 						/>
 					</SettingRow>
-
-					<SettingRow label={tr('field.clash_api')} htmlFor="hp-clash-api">
-						<input
-							id="hp-clash-api"
-							type="text"
-							class={`${INPUT_CLS} max-w-xs font-mono`}
-							value={cfg.clash_api_addr}
-							onInput={e =>
-								onChange({ ...cfg, clash_api_addr: (e.target as HTMLInputElement).value })
-							}
-						/>
-					</SettingRow>
 				</div>
 
 				{diagChecks.length > 0 && (
 					<div class="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
-						{diagChecks.map(item => (
-							<div
-								key={item.name}
-								class={`sight-hp-diag ${item.ok ? 'sight-hp-diag-ok' : 'sight-hp-diag-fail'}`}
-							>
-								<div class="truncate font-mono text-[11px] text-muted">{item.name}</div>
-								<div class="mt-1.5">
-									<span class="sight-badge" data-tone={item.ok ? 'success' : 'danger'}>
-										{item.ok ? tr('diag.ok') : tr('diag.fail')}
-									</span>
+						{diagChecks.map(item => {
+							const key = DIAG_LABEL_KEYS[item.name];
+							return (
+								<div
+									key={item.name}
+									class={`sight-hp-diag ${item.ok ? 'sight-hp-diag-ok' : 'sight-hp-diag-fail'}`}
+								>
+									<div class="truncate text-xs text-muted">{key ? tr(key) : item.name}</div>
+									<div class="mt-1.5">
+										<span class="sight-badge" data-tone={item.ok ? 'success' : 'danger'}>
+											{item.ok ? tr('diag.ok') : tr('diag.fail')}
+										</span>
+									</div>
 								</div>
-							</div>
-						))}
+							);
+						})}
 					</div>
 				)}
 
@@ -144,15 +146,28 @@ export function MaintenanceTab({
 					onClose={onClearStream}
 				/>
 
-				{runtimeLogs.length > 0 && (
+				{logsOpen && (
 					<div class="sight-hp-log-wrap">
 						<div class="sight-hp-log-bar">
 							<span class="text-xs font-medium text-heading">{tr('action.load_logs')}</span>
-							<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={onClearRuntimeLogs}>
-								{tr('action.clear')}
-							</button>
+							<div class="flex items-center gap-1.5">
+								{runtimeLogs.length > 0 && <CopyButton text={runtimeLogs.join('\n')} />}
+								<button
+									type="button"
+									disabled={logsLoading}
+									class={BTN_DEFAULT_SM_CLS}
+									onClick={onLoadLogs}
+								>
+									{tr('action.refresh')}
+								</button>
+								<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={onClearRuntimeLogs}>
+									{tr('action.clear')}
+								</button>
+							</div>
 						</div>
-						<pre class="sight-hp-log">{runtimeLogs.join('\n')}</pre>
+						<pre class="sight-hp-log">
+							{runtimeLogs.length > 0 ? runtimeLogs.join('\n') : tr('logs.empty')}
+						</pre>
 					</div>
 				)}
 			</div>

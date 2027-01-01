@@ -392,11 +392,6 @@ function create_renderer(c, paths, storage, parser) {
 
 		let singbox_doc = {
 			log: { level: 'warn', timestamp: true },
-			experimental: {
-				clash_api: {
-					external_controller: cfg.clash_api_addr,
-				},
-			},
 			dns: {
 				servers: dns_servers,
 				rules: dns_rules,

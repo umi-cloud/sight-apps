@@ -8,29 +8,30 @@ export function GlobeIcon() {
 	);
 }
 
-export function LinkIcon() {
+export function FileListIcon() {
 	return (
 		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-			<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+			<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+			<polyline points="14 2 14 8 20 8" />
+			<line x1="8" y1="13" x2="16" y2="13" />
+			<line x1="8" y1="17" x2="13" y2="17" />
 		</svg>
 	);
 }
 
-export function ArrowDownIcon() {
+export function CpuIcon() {
 	return (
 		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M12 5v14" />
-			<path d="m19 12-7 7-7-7" />
-		</svg>
-	);
-}
-
-export function ArrowUpIcon() {
-	return (
-		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-			<path d="M12 19V5" />
-			<path d="m5 12 7-7 7 7" />
+			<rect x="4" y="4" width="16" height="16" rx="2" />
+			<rect x="9" y="9" width="6" height="6" />
+			<line x1="9" y1="1" x2="9" y2="4" />
+			<line x1="15" y1="1" x2="15" y2="4" />
+			<line x1="9" y1="20" x2="9" y2="23" />
+			<line x1="15" y1="20" x2="15" y2="23" />
+			<line x1="20" y1="9" x2="23" y2="9" />
+			<line x1="20" y1="14" x2="23" y2="14" />
+			<line x1="1" y1="9" x2="4" y2="9" />
+			<line x1="1" y1="14" x2="4" y2="14" />
 		</svg>
 	);
 }

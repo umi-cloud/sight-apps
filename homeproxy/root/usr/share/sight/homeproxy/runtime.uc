@@ -1,6 +1,6 @@
 // Sight HomeProxy 运行时编排层：
-// - 原生 ucode socket + clock(true) 毫秒测速（彻底消除 BusyBox date/nc 缺陷）
-// - Clash API 状态查询、订阅拉取（异常保留旧节点不清空）、规则集流式下载、服务启停回滚防黑洞
+// - 原生 ucode socket + clock(true) 毫秒测速（避免 BusyBox date/nc 差异）
+// - 纯 sing-box 编排、订阅拉取（异常保留旧节点不清空）、规则集流式下载、服务启停回滚防黑洞
 'use strict';
 
 import * as fs from 'fs';
@@ -58,11 +58,57 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		}
 	}
 
-	function is_running() {
+	function get_singbox_pid() {
 		if (paths.MOCK_MODE)
-			return fs.stat(paths.RUN_DIR + '/mock.running') != null;
+			return fs.stat(paths.RUN_DIR + '/mock.running') != null ? 1234 : 0;
 		let r = c.exec_capture(['pidof', 'sing-box'], { quiet_stderr: true });
-		return r.code == 0 && length(trim(r.stdout)) > 0;
+		if (r.code != 0)
+			return 0;
+		let first = split(trim(r.stdout), /[[:space:]]+/)[0];
+		return (first && match(first, /^[0-9]+$/)) ? int(first) : 0;
+	}
+
+	function is_running() {
+		return get_singbox_pid() > 0;
+	}
+
+	function get_proc_metrics(pid) {
+		if (pid <= 0)
+			return { rss_bytes: 0, uptime_secs: 0 };
+		if (paths.MOCK_MODE)
+			return { rss_bytes: 18874368, uptime_secs: 3720 };
+		let rss_bytes = 0;
+		let st = fs.readfile('/proc/' + pid + '/status');
+		if (st) {
+			let m = match(st, /VmRSS:[[:space:]]*([0-9]+)[[:space:]]*kB/);
+			if (m)
+				rss_bytes = int(m[1]) * 1024;
+		}
+		let uptime_secs = 0;
+		let up_raw = fs.readfile('/proc/uptime');
+		let pstat = fs.readfile('/proc/' + pid + '/stat');
+		if (up_raw && pstat) {
+			let sys_up = int(split(trim(up_raw), ' ')[0] || 0);
+			let rp = rindex(pstat, ')');
+			if (rp > 0) {
+				let fields = split(trim(substr(pstat, rp + 1)), /[[:space:]]+/);
+				if (length(fields) > 19) {
+					let start_sec = int(int(fields[19]) / 100);
+					if (sys_up >= start_sec)
+						uptime_secs = sys_up - start_sec;
+				}
+			}
+		}
+		return { rss_bytes, uptime_secs };
+	}
+
+	function is_nft_table_loaded() {
+		if (paths.MOCK_MODE)
+			return is_running();
+		if (!c.find_bin('nft'))
+			return false;
+		let r = c.exec_capture(['nft', 'list', 'table', 'inet', 'sight_homeproxy'], { quiet_stderr: true });
+		return r.code == 0;
 	}
 
 	function get_singbox_version() {
@@ -83,43 +129,6 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		if (fs.stat(paths.RULESET_DIR + '/adblock.json') && !fs.stat(paths.RULESET_DIR + '/adblock.srs'))
 			n += 1;
 		return n;
-	}
-
-	function query_clash_api(addr) {
-		if (paths.MOCK_MODE) {
-			return {
-				reachable: is_running(),
-				connections: is_running() ? 3 : 0,
-				upload_bps: is_running() ? 12800 : 0,
-				download_bps: is_running() ? 65536 : 0,
-			};
-		}
-		let safe_addr = storage.sanitize_clash_addr(addr);
-		let curl = c.find_bin('curl');
-		if (!curl)
-			return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
-		let r = c.exec_capture([
-			curl, '-fsS',
-			'--proto', '=http',
-			'--connect-timeout', '1',
-			'--max-time', '2',
-			'--', 'http://' + safe_addr + '/connections'
-		], { quiet_stderr: true });
-		if (r.code != 0 || length(trim(r.stdout)) == 0)
-			return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
-		try {
-			let d = json(r.stdout);
-			if (type(d) == 'object') {
-				let conns = (type(d.connections) == 'array') ? length(d.connections) : 0;
-				return {
-					reachable: true,
-					connections: conns,
-					upload_bps: int(d.uploadTotal || 0),
-					download_bps: int(d.downloadTotal || 0),
-				};
-			}
-		} catch (e) {}
-		return { reachable: false, connections: 0, upload_bps: 0, download_bps: 0 };
 	}
 
 	function apply_service_state(want_enabled) {
@@ -203,15 +212,23 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	function cmd_status() {
 		let cfg = storage.load_config();
 		let nodes = storage.load_nodes();
+		let subs = storage.load_subs();
+		let pid = get_singbox_pid();
+		let metrics = get_proc_metrics(pid);
 		return {
-			running: is_running(),
+			running: pid > 0,
 			enabled: cfg.enabled,
+			pid,
+			uptime_secs: metrics.uptime_secs,
+			rss_bytes: metrics.rss_bytes,
+			nft_active: pid > 0 ? is_nft_table_loaded() : false,
 			active_node: cfg.active_node,
 			nodes_count: length(nodes),
+			subs_count: length(subs),
 			routing_mode: cfg.routing_mode,
+			proxy_mode: cfg.proxy_mode,
 			singbox_version: get_singbox_version(),
 			rules_count: count_rulesets(),
-			clash_api: query_clash_api(cfg.clash_api_addr),
 		};
 	}
 
@@ -626,6 +643,18 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let max_lines = int(body.lines || 80);
 		if (max_lines < 10) max_lines = 10;
 		if (max_lines > 500) max_lines = 500;
+		let ansi_re = regexp(chr(27) + '\\[[0-9;]*[a-zA-Z]', 'g');
+		let filter_lines = (raw) => {
+			let matched = [];
+			if (!raw || length(raw) == 0)
+				return matched;
+			for (let line in split(trim(raw, '\n'), '\n')) {
+				if (match(line, /sing-box|homeproxy/i))
+					push(matched, replace(line, ansi_re, ''));
+			}
+			let start = length(matched) > max_lines ? (length(matched) - max_lines) : 0;
+			return slice(matched, start);
+		};
 		let lines = [];
 
 		if (paths.MOCK_MODE) {
@@ -633,29 +662,33 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let raw = fs.readfile(mock_log);
 			if (raw) {
 				let all = split(trim(raw, '\n'), '\n');
-				let start = length(all) > max_lines ? (length(all) - max_lines) : 0;
-				lines = slice(all, start);
+				let clean = [];
+				for (let l in all)
+					push(clean, replace(l, ansi_re, ''));
+				let start = length(clean) > max_lines ? (length(clean) - max_lines) : 0;
+				lines = slice(clean, start);
 			}
 		} else {
+			// OpenWrt ubox logread 的 -e 仅支持 POSIX BRE（不支持 | 分支）且 -l 先于过滤截断，
+			// 因此完整读取环形缓冲后在 ucode 侧用 ERE 过滤并清理 ANSI 颜色转义码
 			let logread = c.find_bin('logread');
 			if (logread) {
-				let r = c.exec_capture([logread, '-e', 'sing-box|homeproxy', '-l', '' + max_lines], { quiet_stderr: true });
-				if (r.code == 0 && length(trim(r.stdout)) > 0)
-					lines = split(trim(r.stdout, '\n'), '\n');
+				let r = c.exec_capture([logread], { quiet_stderr: true });
+				if (r.code == 0 && length(r.stdout) > 0)
+					lines = filter_lines(r.stdout);
 			}
 		}
 		return { lines };
 	}
 
 	function cmd_diagnose() {
-		let cfg = storage.load_config();
-		let clash = query_clash_api(cfg.clash_api_addr);
+		let running = is_running();
 		return {
 			checks: [
 				{ name: 'sing_box_binary', ok: paths.MOCK_MODE || c.is_executable(paths.SINGBOX_BIN) },
-				{ name: 'nftables_cli', ok: paths.MOCK_MODE || c.find_bin('nft') != null },
+				{ name: 'nftables_rules', ok: running ? is_nft_table_loaded() : (paths.MOCK_MODE || c.find_bin('nft') != null) },
 				{ name: 'generated_config', ok: fs.stat(paths.SINGBOX_CFG) != null },
-				{ name: 'clash_api', ok: clash.reachable },
+				{ name: 'service_running', ok: running },
 			],
 		};
 	}

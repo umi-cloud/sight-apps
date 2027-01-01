@@ -15,8 +15,8 @@ import {
 	createAppApi,
 	createTranslator,
 	errorText,
+	formatBytes,
 	formatNumber,
-	formatRateBps,
 	pushToast,
 	useBusySet,
 	useDraftConfig,
@@ -28,16 +28,17 @@ import {
 } from '@sight/sdk';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
-	ArrowDownIcon,
-	ArrowUpIcon,
+	CpuIcon,
+	FileListIcon,
 	GlobeIcon,
 	LayersIcon,
-	LinkIcon,
 	PlayIcon,
 	RefreshIcon,
+	RouteIcon,
 	SquareIcon,
 } from './icons';
 import {
+	formatDurationShort,
 	splitValueUnit,
 	validateHomeProxyConfig,
 	type DiagnoseCheck,
@@ -46,6 +47,8 @@ import {
 	type HomeProxyStatus,
 	type HomeProxySubscription,
 	type HomeProxyTab,
+	type ProxyMode,
+	type RoutingMode,
 	type SubSchedule,
 } from './logic';
 import { DevicesTab } from './tabs/DevicesTab';
@@ -62,6 +65,18 @@ const HP_TABS: readonly HomeProxyTab[] = [
 	'devices',
 	'maintenance',
 ];
+
+const PROXY_MODE_KEYS: Record<ProxyMode, string> = {
+	redirect_tproxy: 'proxy.redirect_tproxy',
+	tun: 'proxy.tun',
+};
+
+const ROUTING_MODE_KEYS: Record<RoutingMode, string> = {
+	gfwlist: 'mode.gfwlist',
+	bypass_cn: 'mode.bypass_cn',
+	global: 'mode.global',
+	direct: 'mode.direct',
+};
 
 export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const tr = createTranslator(dict);
@@ -103,6 +118,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [latencies, setLatencies] = useState<Record<string, { ok: boolean; ms: number }>>({});
 	const [testingAll, setTestingAll] = useState(false);
 	const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
+	const [logsOpen, setLogsOpen] = useState(false);
 
 	const rulesCloseRef = useRef<(() => void) | null>(null);
 	const rulesTerminalRef = useRef(false);
@@ -380,8 +396,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			try {
 				const res = await api.action<{ lines: string[] }>('logs');
 				setRuntimeLogs(res.lines ?? []);
+				setLogsOpen(true);
 			} catch (err) {
 				setError(err);
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -485,15 +503,22 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						tone={status.running ? 'success' : 'neutral'}
 						icon={<GlobeIcon />}
 						title={status.running ? tr('status.running') : tr('status.stopped')}
-						badge={status.clash_api.reachable ? tr('clash.online') : tr('clash.offline')}
+						badge={tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy'])}
 						subtitle={
 							!canStart && !status.running
 								? tr('status.add_node_first')
-								: `${
-										activeNodeLabel
-											? `${tr('status.active_node', { name: activeNodeLabel })} · `
-											: ''
-									}${tr('status.rules_count', { count: status.rules_count })}`
+								: [
+										activeNodeLabel ? tr('status.active_node', { name: activeNodeLabel }) : '',
+										status.running && status.uptime_secs > 0
+											? tr('status.uptime', { duration: formatDurationShort(status.uptime_secs) })
+											: '',
+										status.running && status.pid > 0 ? `PID ${status.pid}` : '',
+										!status.running
+											? tr('status.rules_count', { count: status.rules_count })
+											: '',
+									]
+										.filter(Boolean)
+										.join(' · ')
 						}
 						actions={
 							<div class="flex flex-wrap gap-1.5">
@@ -559,31 +584,32 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						)}
 
 					{(() => {
-						const dl = splitValueUnit(formatRateBps(status.clash_api.download_bps));
-						const ul = splitValueUnit(formatRateBps(status.clash_api.upload_bps));
+						const mem =
+							status.running && status.rss_bytes > 0
+								? splitValueUnit(formatBytes(status.rss_bytes))
+								: { value: '—' };
 						return (
 							<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
 								<StatCard
-									label={tr('clash.connections')}
-									value={formatNumber(status.clash_api.connections)}
-									icon={<LinkIcon />}
+									label={tr('field.routing_mode')}
+									value={tr(ROUTING_MODE_KEYS[status.routing_mode])}
+									icon={<RouteIcon />}
 								/>
 								<StatCard
-									label={tr('clash.download')}
-									value={dl.value}
-									unit={dl.unit}
-									icon={<ArrowDownIcon />}
-								/>
-								<StatCard
-									label={tr('clash.upload')}
-									value={ul.value}
-									unit={ul.unit}
-									icon={<ArrowUpIcon />}
+									label={tr('summary.memory')}
+									value={mem.value}
+									unit={mem.unit}
+									icon={<CpuIcon />}
 								/>
 								<StatCard
 									label={tr('section.nodes')}
 									value={formatNumber(nodes.length)}
 									icon={<LayersIcon />}
+								/>
+								<StatCard
+									label={tr('summary.rules')}
+									value={formatNumber(status.rules_count)}
+									icon={<FileListIcon />}
 								/>
 							</div>
 						);
@@ -685,6 +711,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							streamLogs={rulesLogs}
 							streamError={rulesError}
 							runtimeLogs={runtimeLogs}
+							logsOpen={logsOpen}
+							logsLoading={busy.isBusy('logs')}
 							onChange={setDraft}
 							onApply={() => void saveAndApply()}
 							onUpdateRules={startUpdateRules}
@@ -695,7 +723,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								setRulesError(null);
 								setRulesLogs([]);
 							}}
-							onClearRuntimeLogs={() => setRuntimeLogs([])}
+							onClearRuntimeLogs={() => {
+								setRuntimeLogs([]);
+								setLogsOpen(false);
+							}}
 						/>
 					)}
 				</>

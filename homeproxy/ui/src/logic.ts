@@ -48,7 +48,6 @@ export interface HomeProxyConfig {
 	sni: string;
 	dns_domestic: string;
 	dns_remote: string;
-	clash_api_addr: string;
 	adblock_ruleset: boolean;
 	direct_domains: string;
 	proxy_domains: string;
@@ -65,17 +64,17 @@ export interface DiagnoseCheck {
 export interface HomeProxyStatus {
 	running: boolean;
 	enabled: boolean;
+	pid: number;
+	uptime_secs: number;
+	rss_bytes: number;
+	nft_active: boolean;
 	active_node: string;
 	nodes_count: number;
+	subs_count: number;
 	routing_mode: RoutingMode;
+	proxy_mode: ProxyMode;
 	singbox_version: string;
 	rules_count: number;
-	clash_api: {
-		reachable: boolean;
-		connections: number;
-		upload_bps: number;
-		download_bps: number;
-	};
 }
 
 export function usesPasswordAuth(otype: OutboundType): boolean {
@@ -109,13 +108,27 @@ export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
 	return null;
 }
 
-/** 将形如 "51.81 Mbps" 的带单位指标拆分为数值与单位，供 StatCard 分别渲染主数字与小号单位。 */
+/** 将形如 "18.4 MiB" 的带单位文本拆分为数值与单位，供 StatCard 分别渲染主数字与小号单位。 */
 export function splitValueUnit(formatted: string): { value: string; unit?: string } {
 	const trimmed = formatted.trim();
 	const idx = trimmed.indexOf(' ');
 	if (idx <= 0) return { value: trimmed };
 	const unit = trimmed.slice(idx + 1).trim();
 	return unit ? { value: trimmed.slice(0, idx), unit } : { value: trimmed };
+}
+
+/** 将秒数格式化为紧凑运行时长（如 45s、12m、2h 15m、3d 4h）。 */
+export function formatDurationShort(secs: number): string {
+	if (!Number.isFinite(secs) || secs <= 0) return '—';
+	const total = Math.floor(secs);
+	const d = Math.floor(total / 86400);
+	const h = Math.floor((total % 86400) / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+	if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+	if (m > 0) return `${m}m`;
+	return `${s}s`;
 }
 
 function decodeBase64Utf8(raw: string): string | null {

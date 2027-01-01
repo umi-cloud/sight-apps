@@ -27,7 +27,6 @@ function create_storage(c, paths) {
 			sni: '',
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
-			clash_api_addr: '127.0.0.1:9090',
 			adblock_ruleset: true,
 			direct_domains: '',
 			proxy_domains: '',
@@ -35,15 +34,6 @@ function create_storage(c, paths) {
 			device_ips: '',
 			sub_schedule: 'off',
 		};
-	}
-
-	function sanitize_clash_addr(raw) {
-		if (type(raw) != 'string')
-			return '127.0.0.1:9090';
-		let s = trim(raw);
-		if (match(s, /^[a-zA-Z0-9._-]+:[0-9]{1,5}$/) || match(s, /^\[[0-9a-fA-F:]+\]:[0-9]{1,5}$/))
-			return s;
-		return '127.0.0.1:9090';
 	}
 
 	function normalize_config(raw) {
@@ -76,8 +66,6 @@ function create_storage(c, paths) {
 			d.dns_domestic = trim(raw.dns_domestic);
 		if (type(raw.dns_remote) == 'string' && length(trim(raw.dns_remote)) > 0)
 			d.dns_remote = trim(raw.dns_remote);
-		if (type(raw.clash_api_addr) == 'string')
-			d.clash_api_addr = sanitize_clash_addr(raw.clash_api_addr);
 		if (type(raw.adblock_ruleset) == 'bool')
 			d.adblock_ruleset = raw.adblock_ruleset;
 		if (type(raw.direct_domains) == 'string')
@@ -264,7 +252,6 @@ function create_storage(c, paths) {
 		normalize_config,
 		normalize_node,
 		strip_undefined,
-		sanitize_clash_addr,
 		load_config,
 		save_config,
 		load_nodes,

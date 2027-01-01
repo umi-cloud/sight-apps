@@ -12,6 +12,7 @@ import {
 } from '../../../shared/test/ucode';
 import {
 	filterNodes,
+	formatDurationShort,
 	parseShareLink,
 	splitValueUnit,
 	validateHomeProxyConfig,
@@ -45,7 +46,6 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			sni: 'example.com',
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
-			clash_api_addr: '127.0.0.1:9090',
 			adblock_ruleset: true,
 			direct_domains: '',
 			proxy_domains: '',
@@ -81,9 +81,11 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			'error.invalid_port',
 		);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
-		expect(splitValueUnit('51.81 Mbps')).toEqual({ value: '51.81', unit: 'Mbps' });
-		expect(splitValueUnit('0 bps')).toEqual({ value: '0', unit: 'bps' });
-		expect(splitValueUnit('42')).toEqual({ value: '42' });
+		expect(splitValueUnit('18.4 MiB')).toEqual({ value: '18.4', unit: 'MiB' });
+		expect(formatDurationShort(0)).toBe('—');
+		expect(formatDurationShort(45)).toBe('45s');
+		expect(formatDurationShort(3725)).toBe('1h 2m');
+		expect(formatDurationShort(90061)).toBe('1d 1h');
 
 		// IPv6 字面量应去掉外层方括号
 		const vlessIpv6 = parseShareLink('vless://uuid-123@[2001:db8::1]:8443?sni=cdn.example.com#IPv6-HK');
@@ -202,7 +204,6 @@ describe('sight-homeproxy logic & ucode engine', () => {
 					proxy_mode: 'redirect_tproxy',
 					dns_domestic: 'https://dns.alidns.com/dns-query',
 					dns_remote: 'https://[2606:4700:4700::1111]/dns-query',
-					clash_api_addr: '127.0.0.1:9090',
 					adblock_ruleset: false,
 					direct_domains: 'cn1.test\ncn2.test',
 					proxy_domains: 'openai.com\nclaude.ai',
@@ -217,6 +218,8 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(applied.ok).toBe(true);
 
 			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
+			// 专注纯 sing-box，不生成 experimental.clash_api
+			expect(sbCfg.experimental).toBeUndefined();
 			// adblock_ruleset=false 时不挂载 adblock 规则集
 			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).not.toContain('adblock');
 			// 域名型国内 DoH 自动注入 IP 引导解析器避免循环依赖
@@ -525,6 +528,26 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				'op=restart skip=1',
 				'op=restart skip=1',
 				'op=restart skip=1',
+			]);
+
+			// 验证 logs 动作不依赖 OpenWrt logread -e（POSIX BRE 不支持 |），能正确过滤 sing-box/homeproxy 并剥离 ANSI 颜色码
+			const fakeLogread = path.join(binDir, 'logread');
+			fs.writeFileSync(
+				fakeLogread,
+				[
+					'#!/bin/sh',
+					'printf "Fri Jan 1 20:00:10 2027 daemon.info dnsmasq[1]: ignored\\n"',
+					'printf "Fri Jan 1 20:00:11 2027 daemon.err sing-box[4486]: \\033[31mERROR\\033[0m dial failed\\n"',
+					'printf "Fri Jan 1 20:00:12 2027 daemon.err sight-homeproxy: started ok\\n"',
+				].join('\n') + '\n',
+				{ mode: 0o755 },
+			);
+			const logsRes = JSON.parse(
+				(await runUcodeScriptAsync(SCRIPT, ['logs'], { lines: 20 }, env)).stdout,
+			);
+			expect(logsRes.lines).toEqual([
+				'Fri Jan 1 20:00:11 2027 daemon.err sing-box[4486]: ERROR dial failed',
+				'Fri Jan 1 20:00:12 2027 daemon.err sight-homeproxy: started ok',
 			]);
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
