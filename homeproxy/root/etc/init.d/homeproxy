@@ -101,10 +101,12 @@ start_service() {
 	[ -x "$SINGBOX_BIN" ] || return 0
 	is_config_enabled || return 0
 
-	# 每次启动先由编排脚本渲染最新配置与 nft 规则（render 不递归调用 init.d）
-	if ! /usr/libexec/sight/homeproxy render </dev/null >/dev/null 2>&1; then
-		log_err "failed to render sing-box config and nftables rules"
-		return 1
+	# 由系统开机或手工启动时先渲染最新配置与 nft 规则；已由编排脚本完成渲染并校验时通过 SIGHT_HOMEPROXY_SKIP_RENDER=1 跳过重复回调
+	if [ "${SIGHT_HOMEPROXY_SKIP_RENDER:-0}" != "1" ]; then
+		if ! /usr/libexec/sight/homeproxy render </dev/null >/dev/null 2>&1; then
+			log_err "failed to render sing-box config and nftables rules"
+			return 1
+		fi
 	fi
 	if ! has_valid_outbound_server; then
 		log_err "no valid proxy outbound server configured; skipping start"

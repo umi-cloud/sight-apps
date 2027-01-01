@@ -339,10 +339,8 @@ function create_engine(c) {
 			c.safe_unlink(SINGBOX_RULESET_BIN);
 			if (had_dm)
 				restart_dnsmasq();
-			if (had_sb)
-				notify_homeproxy_reload();
 			sync_force_dns(cfg, eff, paused);
-			return { effective_mode: eff, blocked_count: 0 };
+			return { effective_mode: eff, blocked_count: 0, need_homeproxy_reload: had_sb };
 		}
 
 		let allowed_list = parse_domain_csv(cfg.allowed_custom);
@@ -356,6 +354,7 @@ function create_engine(c) {
 			custom_seen[b] = true;
 
 		let count = 0;
+		let need_hp_reload = false;
 
 		if (eff == 'singbox_ruleset') {
 			c.safe_unlink(dm_conf);
@@ -443,12 +442,12 @@ function create_engine(c) {
 			if (caught != null)
 				die(caught);
 
-			notify_homeproxy_reload();
+			need_hp_reload = true;
 		} else {
 			c.safe_unlink(SINGBOX_RULESET_JSON);
 			c.safe_unlink(SINGBOX_RULESET_BIN);
 			if (had_sb)
-				notify_homeproxy_reload();
+				need_hp_reload = true;
 
 			let dm_dir = resolve_dnsmasq_dir();
 			c.mkdir_p(dm_dir);
@@ -500,7 +499,7 @@ function create_engine(c) {
 		sync_force_dns(cfg, eff, paused);
 		state.blocked_domains = count;
 		save_state(state);
-		return { effective_mode: eff, blocked_count: count };
+		return { effective_mode: eff, blocked_count: count, need_homeproxy_reload: need_hp_reload };
 	}
 
 	function reconcile_pause_locked() {
@@ -510,10 +509,10 @@ function create_engine(c) {
 			st.paused_until = 0;
 			save_state(st);
 			sync_resume_cron(0);
-			materialize_rules(cfg, st);
-			return true;
+			let mat = materialize_rules(cfg, st);
+			return { resumed: true, need_homeproxy_reload: mat.need_homeproxy_reload };
 		}
-		return false;
+		return { resumed: false, need_homeproxy_reload: false };
 	}
 
 	function check_domain_locked(raw_domain) {
@@ -581,8 +580,8 @@ function create_engine(c) {
 	}
 
 	function cmd_status() {
-		return c.with_lock(LOCK_FILE, () => {
-			reconcile_pause_locked();
+		let out = c.with_lock(LOCK_FILE, () => {
+			let rec = reconcile_pause_locked();
 			let cfg = load_config();
 			let st = load_state();
 			let now = c.now_sec();
@@ -590,16 +589,22 @@ function create_engine(c) {
 			let hp_active = is_homeproxy_active();
 			let eff = resolve_effective_mode(cfg.mode);
 			return {
-				enabled: cfg.enabled,
-				paused: rem > 0,
-				pause_remaining_secs: rem,
-				configured_mode: cfg.mode,
-				effective_mode: eff,
-				homeproxy_active: hp_active,
-				blocked_domains: (cfg.enabled && rem == 0) ? st.blocked_domains : 0,
-				last_updated_ts: st.last_updated_ts,
+				need_reload: rec.need_homeproxy_reload,
+				payload: {
+					enabled: cfg.enabled,
+					paused: rem > 0,
+					pause_remaining_secs: rem,
+					configured_mode: cfg.mode,
+					effective_mode: eff,
+					homeproxy_active: hp_active,
+					blocked_domains: (cfg.enabled && rem == 0) ? st.blocked_domains : 0,
+					last_updated_ts: st.last_updated_ts,
+				},
 			};
 		});
+		if (out.need_reload)
+			notify_homeproxy_reload();
+		return out.payload;
 	}
 
 	function cmd_config() {
@@ -607,7 +612,7 @@ function create_engine(c) {
 	}
 
 	function cmd_apply(body) {
-		return c.with_lock(LOCK_FILE, () => {
+		let out = c.with_lock(LOCK_FILE, () => {
 			let prev = load_config();
 			let next = {
 				enabled: (type(body.enabled) == 'bool') ? body.enabled : prev.enabled,
@@ -632,12 +637,18 @@ function create_engine(c) {
 			}
 			sync_cron(next);
 			let mat = materialize_rules(next, st);
-			return { ok: true, enabled: next.enabled, effective_mode: mat.effective_mode };
+			return {
+				need_reload: mat.need_homeproxy_reload,
+				payload: { ok: true, enabled: next.enabled, effective_mode: mat.effective_mode },
+			};
 		});
+		if (out.need_reload)
+			notify_homeproxy_reload();
+		return out.payload;
 	}
 
 	function cmd_toggle(body) {
-		return c.with_lock(LOCK_FILE, () => {
+		let out = c.with_lock(LOCK_FILE, () => {
 			let cfg = load_config();
 			cfg.enabled = (type(body.enabled) == 'bool') ? body.enabled : !cfg.enabled;
 			cfg = save_config(cfg);
@@ -649,8 +660,14 @@ function create_engine(c) {
 			}
 			sync_cron(cfg);
 			let mat = materialize_rules(cfg, st);
-			return { ok: true, enabled: cfg.enabled, effective_mode: mat.effective_mode };
+			return {
+				need_reload: mat.need_homeproxy_reload,
+				payload: { ok: true, enabled: cfg.enabled, effective_mode: mat.effective_mode },
+			};
 		});
+		if (out.need_reload)
+			notify_homeproxy_reload();
+		return out.payload;
 	}
 
 	function cmd_pause(body) {
@@ -659,7 +676,7 @@ function create_engine(c) {
 		let minutes = int(body.minutes);
 		if (minutes < 0 || minutes > 10080)
 			c.fail_json('invalid_input', 'minutes must be between 0 and 10080');
-		return c.with_lock(LOCK_FILE, () => {
+		let out = c.with_lock(LOCK_FILE, () => {
 			let cfg = load_config();
 			let st = load_state();
 			if (minutes == 0) {
@@ -669,14 +686,20 @@ function create_engine(c) {
 			}
 			save_state(st);
 			sync_resume_cron(st.paused_until);
-			materialize_rules(cfg, st);
+			let mat = materialize_rules(cfg, st);
 			let rem = st.paused_until > c.now_sec() ? (st.paused_until - c.now_sec()) : 0;
-			return { ok: true, paused: rem > 0, pause_remaining_secs: rem };
+			return {
+				need_reload: mat.need_homeproxy_reload,
+				payload: { ok: true, paused: rem > 0, pause_remaining_secs: rem },
+			};
 		});
+		if (out.need_reload)
+			notify_homeproxy_reload();
+		return out.payload;
 	}
 
 	function cmd_sync() {
-		return c.with_lock(LOCK_FILE, () => {
+		let out = c.with_lock(LOCK_FILE, () => {
 			let cfg = load_config();
 			let st = load_state();
 			if (st.paused_until > 0 && st.paused_until <= c.now_sec()) {
@@ -685,15 +708,21 @@ function create_engine(c) {
 				sync_resume_cron(0);
 			}
 			let mat = materialize_rules(cfg, st);
-			return { ok: true, effective_mode: mat.effective_mode };
+			return {
+				need_reload: mat.need_homeproxy_reload,
+				payload: { ok: true, effective_mode: mat.effective_mode },
+			};
 		});
+		if (out.need_reload)
+			notify_homeproxy_reload();
+		return out.payload;
 	}
 
 	function cmd_reconcile_pause() {
-		return c.with_lock(LOCK_FILE, () => {
-			let resumed = reconcile_pause_locked();
-			return { ok: true, resumed };
-		});
+		let rec = c.with_lock(LOCK_FILE, () => reconcile_pause_locked());
+		if (rec.need_homeproxy_reload)
+			notify_homeproxy_reload();
+		return { ok: true, resumed: rec.resumed };
 	}
 
 	function cmd_cleanup_runtime() {
@@ -715,12 +744,12 @@ function create_engine(c) {
 	}
 
 	function cmd_cleanup_uninstall() {
-		return c.with_lock(LOCK_FILE, () => {
+		let had_sb = c.with_lock(LOCK_FILE, () => {
 			c.sync_cron_entry(CRON_FILE, 'sight-adblock-fast', null, !MOCK_MODE);
 			c.sync_cron_entry(CRON_FILE, 'sight-adblock-resume', null, !MOCK_MODE);
 			let dm_conf = dnsmasq_conf_path();
 			let had_dm = fs.stat(dm_conf) != null;
-			let had_sb = (fs.stat(SINGBOX_RULESET_JSON) != null) || (fs.stat(SINGBOX_RULESET_BIN) != null);
+			let sb_existed = (fs.stat(SINGBOX_RULESET_JSON) != null) || (fs.stat(SINGBOX_RULESET_BIN) != null);
 			c.safe_unlink(dm_conf);
 			c.safe_unlink(SINGBOX_RULESET_JSON);
 			c.safe_unlink(SINGBOX_RULESET_BIN);
@@ -733,14 +762,15 @@ function create_engine(c) {
 			}
 			if (had_dm)
 				restart_dnsmasq();
-			if (had_sb)
-				notify_homeproxy_reload();
-			return { ok: true };
+			return sb_existed;
 		});
+		if (had_sb)
+			notify_homeproxy_reload();
+		return { ok: true };
 	}
 
 	function cmd_update_lists() {
-		c.with_lock(LOCK_FILE, () => {
+		let done_res = c.with_lock(LOCK_FILE, () => {
 			c.mkdir_p(CONF_DIR);
 			let cfg = load_config();
 			let st = load_state();
@@ -868,16 +898,19 @@ function create_engine(c) {
 			st.last_updated_ts = c.now_sec();
 			c.emit_ndjson({ type: 'progress', percent: 90, message: 'Materializing filtering rules' });
 			let mat = materialize_rules(cfg, st);
-			c.emit_ndjson({ type: 'progress', percent: 100, message: 'Blocklist update complete' });
-			c.emit_ndjson({
-				type: 'done',
-				data: {
-					updated: true,
-					effective_mode: mat.effective_mode,
-					blocked_domains: mat.blocked_count,
-					last_updated_ts: st.last_updated_ts,
-				},
-			});
+			return { mat, last_updated_ts: st.last_updated_ts };
+		});
+		if (done_res && done_res.mat && done_res.mat.need_homeproxy_reload)
+			notify_homeproxy_reload();
+		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Blocklist update complete' });
+		c.emit_ndjson({
+			type: 'done',
+			data: {
+				updated: true,
+				effective_mode: done_res.mat.effective_mode,
+				blocked_domains: done_res.mat.blocked_count,
+				last_updated_ts: done_res.last_updated_ts,
+			},
 		});
 	}
 

@@ -32,13 +32,16 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let has_srs = fs.stat(paths.RULESET_DIR + '/adblock.srs') != null
 			|| fs.stat(paths.RULESET_DIR + '/adblock.json') != null;
 		if (!had_srs && has_srs && is_running()) {
-			let cfg = storage.load_config();
-			let nodes = storage.load_nodes();
-			if (cfg.enabled && cfg.adblock_ruleset) {
+			let should_reload = c.with_lock(paths.LOCK_FILE, () => {
+				let cfg = storage.load_config();
+				let nodes = storage.load_nodes();
+				if (!cfg.enabled || !cfg.adblock_ruleset)
+					return false;
 				let r = renderer.render_and_write(cfg, nodes, false);
-				if (r.ok)
-					apply_service_state(true);
-			}
+				return !!r.ok;
+			});
+			if (should_reload)
+				apply_service_state(true);
 		}
 	}
 
@@ -114,15 +117,16 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				c.safe_unlink(paths.RUN_DIR + '/mock.running');
 			return { ok: true };
 		}
-		if (!c.is_executable('/etc/init.d/homeproxy'))
+		let init_script = paths.INIT_SCRIPT || '/etc/init.d/homeproxy';
+		if (!c.is_executable(init_script))
 			return { ok: true };
 		if (!want_enabled) {
-			c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+			c.exec_capture([init_script, 'stop'], { quiet_stderr: true });
 			return { ok: true };
 		}
-		let res = c.exec_capture(['/etc/init.d/homeproxy', 'restart'], { merge_stderr: true });
+		let res = c.exec_capture(['env', 'SIGHT_HOMEPROXY_SKIP_RENDER=1', init_script, 'restart'], { merge_stderr: true });
 		if (res.code != 0) {
-			c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+			c.exec_capture([init_script, 'stop'], { quiet_stderr: true });
 			return { ok: false, message: trim(res.stdout) || 'Failed to start homeproxy service' };
 		}
 		// 轮询确认 sing-box 已实际存活（最长 1.5s），若闪退立即停服删表，杜绝 LAN 黑洞
@@ -131,7 +135,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				return { ok: true };
 			sleep(250);
 		}
-		c.exec_capture(['/etc/init.d/homeproxy', 'stop'], { quiet_stderr: true });
+		c.exec_capture([init_script, 'stop'], { quiet_stderr: true });
 		return { ok: false, message: 'sing-box failed to stay running after start; nftables rolled back' };
 	}
 
@@ -241,33 +245,36 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	}
 
 	function cmd_apply() {
-		return c.with_lock(paths.LOCK_FILE, () => {
+		let prepared = c.with_lock(paths.LOCK_FILE, () => {
 			let cfg = storage.load_config();
 			let nodes = storage.load_nodes();
 			let r = renderer.render_and_write(cfg, nodes, true);
 			if (!r.ok)
 				c.fail_json(r.code || 'invalid_input', r.message);
-			let svc = apply_service_state(cfg.enabled);
-			if (!svc.ok)
-				c.fail_json('bad_gateway', svc.message);
-			notify_adblock_sync();
-			return {
-				ok: true,
-				enabled: cfg.enabled,
-				singbox_config: paths.SINGBOX_CFG,
-				nft_rules: paths.NFT_FILE,
-			};
+			return { enabled: cfg.enabled };
 		});
+		// 释放配置锁后再操作外部服务与联动脚本，避免 init.d 回调 render 或跨插件联动产生自死锁
+		let svc = apply_service_state(prepared.enabled);
+		if (!svc.ok)
+			c.fail_json('bad_gateway', svc.message);
+		notify_adblock_sync();
+		return {
+			ok: true,
+			enabled: prepared.enabled,
+			singbox_config: paths.SINGBOX_CFG,
+			nft_rules: paths.NFT_FILE,
+		};
 	}
 
 	function cmd_service(body) {
 		let op = (type(body.op) == 'string') ? body.op : '';
 		if (op != 'start' && op != 'stop' && op != 'restart')
 			c.fail_json('invalid_input', 'op must be start, stop, or restart');
-		return c.with_lock(paths.LOCK_FILE, () => {
+		let want_enabled = (op != 'stop');
+		c.with_lock(paths.LOCK_FILE, () => {
 			let cfg = storage.load_config();
 			let nodes = storage.load_nodes();
-			cfg.enabled = (op != 'stop');
+			cfg.enabled = want_enabled;
 			cfg = storage.save_config(cfg);
 			if (cfg.enabled) {
 				let r = renderer.render_and_write(cfg, nodes, true);
@@ -277,15 +284,18 @@ function create_runtime(c, paths, storage, parser, renderer) {
 					c.fail_json(r.code || 'invalid_input', r.message);
 				}
 			}
-			let svc = apply_service_state(cfg.enabled);
-			if (!svc.ok) {
+		});
+		let svc = apply_service_state(want_enabled);
+		if (!svc.ok) {
+			c.with_lock(paths.LOCK_FILE, () => {
+				let cfg = storage.load_config();
 				cfg.enabled = false;
 				storage.save_config(cfg);
-				c.fail_json('bad_gateway', svc.message);
-			}
-			notify_adblock_sync();
-			return { ok: true, op };
-		});
+			});
+			c.fail_json('bad_gateway', svc.message);
+		}
+		notify_adblock_sync();
+		return { ok: true, op };
 	}
 
 	function cmd_nodes() {
@@ -345,7 +355,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let id = (type(body.id) == 'string') ? trim(body.id) : '';
 		if (length(id) == 0)
 			c.fail_json('invalid_input', 'id is required');
-		return c.with_lock(paths.LOCK_FILE, () => {
+		c.with_lock(paths.LOCK_FILE, () => {
 			let nodes = storage.load_nodes();
 			let found = false;
 			for (let n in nodes) {
@@ -363,12 +373,12 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let r = renderer.render_and_write(cfg, nodes, true);
 			if (!r.ok)
 				c.fail_json(r.code || 'invalid_input', r.message);
-			let svc = apply_service_state(true);
-			if (!svc.ok)
-				c.fail_json('bad_gateway', svc.message);
-			notify_adblock_sync();
-			return { ok: true, active_node: id, enabled: true };
 		});
+		let svc = apply_service_state(true);
+		if (!svc.ok)
+			c.fail_json('bad_gateway', svc.message);
+		notify_adblock_sync();
+		return { ok: true, active_node: id, enabled: true };
 	}
 
 	function cmd_subscriptions() {

@@ -16,12 +16,12 @@ import {
 	pushToast,
 	usePageRefresh,
 	useQueryTab,
-	useRequestSeq,
 	type AppMountProps,
 } from '@sight/sdk';
 import { StreamTaskPanel, type StreamTaskStatus } from '../../../shared/ui/StreamTaskPanel';
 import { useBusySet } from '../../../shared/ui/useBusySet';
 import { useDraftConfig } from '../../../shared/ui/useDraftConfig';
+import { useStableRequestSeq } from '../../../shared/ui/useStableRequestSeq';
 import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
 import {
 	mutateDomainLists,
@@ -53,7 +53,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<unknown>(null);
 	const busy = useBusySet();
-	const reqSeq = useRequestSeq();
+	const reqSeq = useStableRequestSeq();
 
 	const [streamStatus, setStreamStatus] = useState<StreamTaskStatus>('idle');
 	const [streamError, setStreamError] = useState<string | null>(null);

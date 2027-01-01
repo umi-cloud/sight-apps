@@ -17,12 +17,12 @@ import {
 	pushToast,
 	usePageRefresh,
 	useQueryTab,
-	useRequestSeq,
 	type AppMountProps,
 } from '@sight/sdk';
 import type { StreamTaskStatus } from '../../../shared/ui/StreamTaskPanel';
 import { useBusySet } from '../../../shared/ui/useBusySet';
 import { useDraftConfig } from '../../../shared/ui/useDraftConfig';
+import { useStableRequestSeq } from '../../../shared/ui/useStableRequestSeq';
 import { ContainerDetailDrawer } from './components/ContainerDetailDrawer';
 import { CreateContainerDrawer, EMPTY_CREATE_DRAFT } from './components/CreateContainerDrawer';
 import { ExecDrawer } from './components/ExecDrawer';
@@ -96,7 +96,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<unknown>(null);
 	const busy = useBusySet();
-	const reqSeq = useRequestSeq();
+	const reqSeq = useStableRequestSeq();
 
 	const [confirmRemove, setConfirmRemove] = useState<
 		| { kind: 'container'; id: string; label: string }

@@ -28,6 +28,7 @@ let paths = {
 	RULESET_DIR,
 	CN_IPV4_FILE: RULESET_DIR + '/cn_ipv4.txt',
 	SINGBOX_BIN: getenv('SIGHT_SINGBOX_BIN') || '/usr/bin/sing-box',
+	INIT_SCRIPT: getenv('SIGHT_HOMEPROXY_INIT_SCRIPT') || '/etc/init.d/homeproxy',
 	CRON_FILE: getenv('SIGHT_HOMEPROXY_CRON_FILE') || '/etc/crontabs/root',
 	ADBLOCK_BIN: getenv('SIGHT_ADBLOCK_BIN') || '/usr/libexec/sight/adblock-fast',
 	MOCK_MODE: (getenv('SIGHT_HOMEPROXY_MOCK') || '0') == '1',

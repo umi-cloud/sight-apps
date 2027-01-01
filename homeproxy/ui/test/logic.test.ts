@@ -4,7 +4,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runUcodeScriptAsync, runUcodeScriptSync } from '../../../shared/test/ucode';
+import {
+	SHARED_UCODE_DIR,
+	resolveUcodeBin,
+	runUcodeScriptAsync,
+	runUcodeScriptSync,
+} from '../../../shared/test/ucode';
 import {
 	filterNodes,
 	parseShareLink,
@@ -400,6 +405,92 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		} finally {
 			httpSrv.close();
 			tcpSrv.close();
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it('does not deadlock when init.d invokes homeproxy render during apply/service/select-node', async () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-hp-lock-'));
+		try {
+			const binDir = path.join(tmp, 'bin');
+			fs.mkdirSync(binDir, { recursive: true });
+			const initLog = path.join(tmp, 'init.log');
+
+			// 构造模拟 sing-box、nft、pidof 与 init.d/homeproxy（在 restart 期间刻意反向回调 homeproxy render 验证无锁重入死锁）
+			const fakeSingbox = path.join(binDir, 'sing-box');
+			fs.writeFileSync(fakeSingbox, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+			const fakeNft = path.join(binDir, 'nft');
+			fs.writeFileSync(fakeNft, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+			const fakePidof = path.join(binDir, 'pidof');
+			fs.writeFileSync(fakePidof, '#!/bin/sh\necho 4242\nexit 0\n', { mode: 0o755 });
+
+			const ucodeBin = resolveUcodeBin();
+			const fakeInit = path.join(binDir, 'init-homeproxy');
+			fs.writeFileSync(
+				fakeInit,
+				[
+					'#!/bin/sh',
+					`echo "op=$1 skip=${'${SIGHT_HOMEPROXY_SKIP_RENDER:-0}'}" >> "${initLog}"`,
+					'if [ "$1" = "restart" ]; then',
+					`  "${ucodeBin}" -L "${SHARED_UCODE_DIR}/*.uc" "${SCRIPT}" render </dev/null >/dev/null || exit 1`,
+					'fi',
+					'exit 0',
+				].join('\n') + '\n',
+				{ mode: 0o755 },
+			);
+
+			const env: Record<string, string> = {
+				PATH: `${binDir}:${process.env.PATH || ''}`,
+				SIGHT_HOMEPROXY_MOCK: '0',
+				SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
+				SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
+				SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+				SIGHT_SINGBOX_BIN: fakeSingbox,
+				SIGHT_HOMEPROXY_INIT_SCRIPT: fakeInit,
+				SIGHT_HOMEPROXY_LAN_DEVS: 'br-lan',
+				SIGHT_SKIP_ADBLOCK_NOTIFY: '1',
+			};
+
+			const savedNode = JSON.parse(
+				(
+					await runUcodeScriptAsync(
+						SCRIPT,
+						['save-node'],
+						{
+							label: 'Deadlock-Check',
+							type: 'vless',
+							server: '1.2.3.4',
+							server_port: 443,
+							secret: 'uuid-lock',
+						},
+						env,
+					)
+				).stdout,
+			);
+			expect(savedNode.ok).toBe(true);
+
+			const selected = JSON.parse(
+				(await runUcodeScriptAsync(SCRIPT, ['select-node'], { id: savedNode.id }, env)).stdout,
+			);
+			expect(selected.ok).toBe(true);
+
+			const applied = JSON.parse(
+				(await runUcodeScriptAsync(SCRIPT, ['apply'], undefined, env)).stdout,
+			);
+			expect(applied.ok).toBe(true);
+
+			const restarted = JSON.parse(
+				(await runUcodeScriptAsync(SCRIPT, ['service'], { op: 'restart' }, env)).stdout,
+			);
+			expect(restarted.ok).toBe(true);
+
+			const logLines = fs.readFileSync(initLog, 'utf8').trim().split('\n');
+			expect(logLines).toEqual([
+				'op=restart skip=1',
+				'op=restart skip=1',
+				'op=restart skip=1',
+			]);
+		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
 	});
