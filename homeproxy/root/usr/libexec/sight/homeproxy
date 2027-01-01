@@ -1,6 +1,7 @@
 #!/bin/sh
 # Sight v1.0.0 HomeProxy 形态 1 轻量编排入口（零常驻内存）。
-# 支持多节点管理、订阅管理、分流规则、设备代理控制、直出 sing-box JSON 与 nftables 规则及 NDJSON 更新流。
+# 支持多节点管理（VLESS Reality/TLS/WS/gRPC、VMess、Trojan、Hysteria2、SS）、订阅自动同步、
+# 完整分流规则集（GFWList / 绕过大陆 / 全局 / 直连）、Adblock-Fast 规则集协同与 TProxy/TUN 编排。
 set -eu
 
 CONF_DIR="${SIGHT_HOMEPROXY_DIR:-/etc/sight-homeproxy}"
@@ -13,6 +14,7 @@ NFT_FILE="$RUN_DIR/homeproxy.nft"
 RULESET_DIR="$CONF_DIR/ruleset"
 SINGBOX_BIN="${SIGHT_SINGBOX_BIN:-/usr/bin/sing-box}"
 CRON_FILE="${SIGHT_HOMEPROXY_CRON_FILE:-/etc/crontabs/root}"
+ADBLOCK_BIN="${SIGHT_ADBLOCK_BIN:-/usr/libexec/sight/adblock-fast}"
 MOCK_MODE="${SIGHT_HOMEPROXY_MOCK:-0}"
 GEOSITE_BASE="${SIGHT_HOMEPROXY_GEOSITE_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set}"
 GEOIP_BASE="${SIGHT_HOMEPROXY_GEOIP_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set}"
@@ -47,6 +49,11 @@ url_decode() {
 	}'
 }
 
+query_param() {
+	raw_val="$(printf '%s' "$1" | tr '&' '\n' | sed -n "s/^$2=//p" | head -n 1)"
+	url_decode "$raw_val"
+}
+
 sync_sub_cron() {
 	sub_sched="$1"
 	if [ "$sub_sched" = "off" ] && [ ! -f "$CRON_FILE" ]; then
@@ -68,6 +75,15 @@ sync_sub_cron() {
 	mv "$tmp" "$CRON_FILE"
 	if [ "$MOCK_MODE" != "1" ] && [ -x /etc/init.d/cron ]; then
 		/etc/init.d/cron reload >/dev/null 2>&1 || true
+	fi
+}
+
+notify_adblock_sync() {
+	if [ "${SIGHT_SKIP_ADBLOCK_NOTIFY:-0}" = "1" ]; then
+		return 0
+	fi
+	if [ "$MOCK_MODE" != "1" ] && [ -x "$ADBLOCK_BIN" ]; then
+		SIGHT_SKIP_HOMEPROXY_NOTIFY=1 "$ADBLOCK_BIN" sync </dev/null >/dev/null 2>&1 || true
 	fi
 }
 
@@ -252,13 +268,102 @@ write_config_file() {
 EOF
 }
 
+update_config_enabled_and_node() {
+	new_enabled="$1"
+	new_node="$2"
+	cfg="$(load_config)"
+	cur_node="$(json_str "$cfg" active_node)"
+	[ -n "$new_node" ] && cur_node="$new_node"
+	routing_mode="$(json_str "$cfg" routing_mode)"; [ -n "$routing_mode" ] || routing_mode="gfwlist"
+	proxy_mode="$(json_str "$cfg" proxy_mode)"; [ -n "$proxy_mode" ] || proxy_mode="redirect_tproxy"
+	outbound_type="$(json_str "$cfg" outbound_type)"; [ -n "$outbound_type" ] || outbound_type="vless"
+	server="$(json_str "$cfg" server)"
+	server_port="$(json_num "$cfg" server_port)"; [ -n "$server_port" ] || server_port="443"
+	uuid="$(json_str "$cfg" uuid)"
+	ss_method="$(json_str "$cfg" ss_method)"; [ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
+	sni="$(json_str "$cfg" sni)"
+	dns_domestic="$(json_str "$cfg" dns_domestic)"; [ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
+	dns_remote="$(json_str "$cfg" dns_remote)"; [ -n "$dns_remote" ] || dns_remote="https://1.1.1.1/dns-query"
+	clash_api_addr="$(json_str "$cfg" clash_api_addr)"; [ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
+	adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
+	direct_domains="$(json_str "$cfg" direct_domains)"
+	proxy_domains="$(json_str "$cfg" proxy_domains)"
+	device_mode="$(json_str "$cfg" device_mode)"; [ -n "$device_mode" ] || device_mode="all"
+	device_ips="$(json_str "$cfg" device_ips)"
+	sub_schedule="$(json_str "$cfg" sub_schedule)"; [ -n "$sub_schedule" ] || sub_schedule="off"
+	write_config_file "$new_enabled" "$cur_node" "$routing_mode" "$proxy_mode" "$outbound_type" "$server" "$server_port" \
+		"$uuid" "$ss_method" "$sni" "$dns_domestic" "$dns_remote" "$clash_api_addr" "$adblock_ruleset" \
+		"$direct_domains" "$proxy_domains" "$device_mode" "$device_ips" "$sub_schedule"
+}
+
+build_tls_fragment() {
+	sec="$1"
+	sni_val="$(json_escape "$2")"
+	pbk_val="$(json_escape "$3")"
+	sid_val="$(json_escape "$4")"
+	fp_val="$(json_escape "$5")"
+	insec_val="$6"
+
+	if [ "$sec" = "none" ]; then
+		return 0
+	fi
+	printf ',\n      "tls": { "enabled": true'
+	[ -n "$sni_val" ] && printf ', "server_name": "%s"' "$sni_val"
+	[ "$insec_val" = "true" ] && printf ', "insecure": true'
+	if [ "$sec" = "reality" ] && [ -n "$pbk_val" ]; then
+		[ -n "$fp_val" ] || fp_val="chrome"
+		printf ', "utls": { "enabled": true, "fingerprint": "%s" }' "$fp_val"
+		printf ', "reality": { "enabled": true, "public_key": "%s"' "$pbk_val"
+		[ -n "$sid_val" ] && printf ', "short_id": "%s"' "$sid_val"
+		printf ' }'
+	elif [ -n "$fp_val" ]; then
+		printf ', "utls": { "enabled": true, "fingerprint": "%s" }' "$fp_val"
+	fi
+	printf ' }'
+}
+
+build_transport_fragment() {
+	tr_type="$1"
+	tr_path="$(json_escape "$2")"
+	tr_host="$(json_escape "$3")"
+
+	case "$tr_type" in
+		ws)
+			printf ',\n      "transport": { "type": "ws"'
+			[ -n "$tr_path" ] && printf ', "path": "%s"' "$tr_path"
+			[ -n "$tr_host" ] && printf ', "headers": { "Host": "%s" }' "$tr_host"
+			printf ' }'
+			;;
+		grpc)
+			printf ',\n      "transport": { "type": "grpc"'
+			[ -n "$tr_path" ] && printf ', "service_name": "%s"' "$tr_path"
+			printf ' }'
+			;;
+		httpupgrade)
+			printf ',\n      "transport": { "type": "httpupgrade"'
+			[ -n "$tr_path" ] && printf ', "path": "%s"' "$tr_path"
+			[ -n "$tr_host" ] && printf ', "host": "%s"' "$tr_host"
+			printf ' }'
+			;;
+	esac
+}
+
 build_outbound_json() {
 	otype="$1"
 	srv="$(json_escape "$2")"
 	port="$3"
 	secret="$(json_escape "$4")"
 	method="$(json_escape "$5")"
-	sni_val="$(json_escape "$6")"
+	sni_val="$6"
+	sec="${7:-}"
+	flow_val="$(json_escape "${8:-}")"
+	pbk_val="${9:-}"
+	sid_val="${10:-}"
+	fp_val="${11:-}"
+	tr_type="${12:-tcp}"
+	tr_path="${13:-}"
+	tr_host="${14:-}"
+	insec_val="${15:-false}"
 
 	case "$otype" in
 		shadowsocks)
@@ -273,29 +378,38 @@ build_outbound_json() {
     }
 EOF
 			;;
-		trojan|hysteria2)
-			cat <<EOF
-    {
-      "type": "$otype",
-      "tag": "proxy",
-      "server": "$srv",
-      "server_port": $port,
-      "password": "$secret",
-      "tls": { "enabled": true, "server_name": "$sni_val" }
-    }
-EOF
+		trojan)
+			[ -n "$sec" ] || sec="tls"
+			printf '    {\n      "type": "trojan",\n      "tag": "proxy",\n      "server": "%s",\n      "server_port": %s,\n      "password": "%s"' \
+				"$srv" "$port" "$secret"
+			build_tls_fragment "$sec" "$sni_val" "" "" "$fp_val" "$insec_val"
+			build_transport_fragment "$tr_type" "$tr_path" "$tr_host"
+			printf '\n    }\n'
+			;;
+		hysteria2)
+			printf '    {\n      "type": "hysteria2",\n      "tag": "proxy",\n      "server": "%s",\n      "server_port": %s,\n      "password": "%s"' \
+				"$srv" "$port" "$secret"
+			build_tls_fragment "tls" "$sni_val" "" "" "" "$insec_val"
+			printf '\n    }\n'
+			;;
+		vmess)
+			[ -n "$sec" ] || sec="none"
+			printf '    {\n      "type": "vmess",\n      "tag": "proxy",\n      "server": "%s",\n      "server_port": %s,\n      "uuid": "%s",\n      "security": "auto"' \
+				"$srv" "$port" "$secret"
+			build_tls_fragment "$sec" "$sni_val" "" "" "$fp_val" "$insec_val"
+			build_transport_fragment "$tr_type" "$tr_path" "$tr_host"
+			printf '\n    }\n'
 			;;
 		*)
-			cat <<EOF
-    {
-      "type": "$(json_escape "$otype")",
-      "tag": "proxy",
-      "server": "$srv",
-      "server_port": $port,
-      "uuid": "$secret",
-      "tls": { "enabled": true, "server_name": "$sni_val" }
-    }
-EOF
+			if [ -z "$sec" ]; then
+				[ -n "$pbk_val" ] && sec="reality" || sec="tls"
+			fi
+			printf '    {\n      "type": "vless",\n      "tag": "proxy",\n      "server": "%s",\n      "server_port": %s,\n      "uuid": "%s"' \
+				"$srv" "$port" "$secret"
+			[ -n "$flow_val" ] && printf ',\n      "flow": "%s"' "$flow_val"
+			build_tls_fragment "$sec" "$sni_val" "$pbk_val" "$sid_val" "$fp_val" "$insec_val"
+			build_transport_fragment "$tr_type" "$tr_path" "$tr_host"
+			printf '\n    }\n'
 			;;
 	esac
 }
@@ -330,8 +444,17 @@ generate_artifacts() {
 	ss_method="$(json_str "$cfg" ss_method)"
 	[ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
 	sni="$(json_str "$cfg" sni)"
+	node_sec=""
+	node_flow=""
+	node_pbk=""
+	node_sid=""
+	node_fp=""
+	node_transport="tcp"
+	node_path=""
+	node_host=""
+	node_insecure="false"
 
-	# 若选中了多节点列表中的节点，优先使用该节点参数
+	# 若选中了多节点列表中的节点，优先使用该节点完整参数（含 Reality / 传输层）
 	if [ -n "$active_node" ] && [ -f "$NODES_FILE" ]; then
 		node_line="$(awk -F '\t' -v id="$active_node" '$1 == id { print; exit }' "$NODES_FILE" || true)"
 		if [ -n "$node_line" ]; then
@@ -341,6 +464,17 @@ generate_artifacts() {
 			uuid="$(printf '%s' "$node_line" | cut -f6)"
 			ss_method="$(printf '%s' "$node_line" | cut -f7)"
 			sni="$(printf '%s' "$node_line" | cut -f8)"
+			node_sec="$(printf '%s' "$node_line" | cut -f9)"
+			node_flow="$(printf '%s' "$node_line" | cut -f10)"
+			node_pbk="$(printf '%s' "$node_line" | cut -f11)"
+			node_sid="$(printf '%s' "$node_line" | cut -f12)"
+			node_fp="$(printf '%s' "$node_line" | cut -f13)"
+			node_transport="$(printf '%s' "$node_line" | cut -f14)"
+			node_path="$(printf '%s' "$node_line" | cut -f15)"
+			node_host="$(printf '%s' "$node_line" | cut -f16)"
+			node_insecure="$(printf '%s' "$node_line" | cut -f17)"
+			[ -n "$node_transport" ] || node_transport="tcp"
+			[ -n "$node_insecure" ] || node_insecure="false"
 		fi
 	fi
 
@@ -357,23 +491,118 @@ generate_artifacts() {
 	[ -n "$device_mode" ] || device_mode="all"
 	device_ips="$(json_str "$cfg" device_ips)"
 
+	# 动态扫描已落盘的规则集并声明到 route.rule_set（避免引用未声明规则集导致 sing-box check 失败）
+	rule_sets=""
+	add_ruleset() {
+		entry="$1"
+		if [ -n "$rule_sets" ]; then
+			rule_sets="$rule_sets,
+      $entry"
+		else
+			rule_sets="      $entry"
+		fi
+	}
+
+	has_adblock="0"
+	if [ -s "$RULESET_DIR/adblock.srs" ] && { [ "$adblock_ruleset" = "true" ] || [ -f "$RULESET_DIR/adblock.srs" ]; }; then
+		add_ruleset "{ \"tag\": \"adblock\", \"type\": \"local\", \"format\": \"binary\", \"path\": \"$(json_escape "$RULESET_DIR/adblock.srs")\" }"
+		has_adblock="1"
+	elif [ -s "$RULESET_DIR/adblock.json" ]; then
+		add_ruleset "{ \"tag\": \"adblock\", \"type\": \"local\", \"format\": \"source\", \"path\": \"$(json_escape "$RULESET_DIR/adblock.json")\" }"
+		has_adblock="1"
+	fi
+
+	has_geosite_cn="0"
+	if [ -s "$RULESET_DIR/geosite-cn.srs" ]; then
+		add_ruleset "{ \"tag\": \"geosite-cn\", \"type\": \"local\", \"format\": \"binary\", \"path\": \"$(json_escape "$RULESET_DIR/geosite-cn.srs")\" }"
+		has_geosite_cn="1"
+	fi
+
+	has_geoip_cn="0"
+	if [ -s "$RULESET_DIR/geoip-cn.srs" ]; then
+		add_ruleset "{ \"tag\": \"geoip-cn\", \"type\": \"local\", \"format\": \"binary\", \"path\": \"$(json_escape "$RULESET_DIR/geoip-cn.srs")\" }"
+		has_geoip_cn="1"
+	fi
+
+	has_geosite_noncn="0"
+	if [ -s "$RULESET_DIR/geosite-geolocation-!cn.srs" ]; then
+		add_ruleset "{ \"tag\": \"geosite-geolocation-!cn\", \"type\": \"local\", \"format\": \"binary\", \"path\": \"$(json_escape "$RULESET_DIR/geosite-geolocation-!cn.srs")\" }"
+		has_geosite_noncn="1"
+	fi
+
+	# 组装 DNS 分流规则（广告拦截优先、国内域名直连国内 DNS，避免国内站点解析绕远）
+	dns_rules=""
+	add_dns_rule() {
+		if [ -n "$dns_rules" ]; then
+			dns_rules="$dns_rules,
+      $1"
+		else
+			dns_rules="      $1"
+		fi
+	}
+	if [ "$has_adblock" = "1" ]; then
+		add_dns_rule '{ "rule_set": "adblock", "action": "reject" }'
+	fi
+	if [ -n "$direct_domains" ]; then
+		arr="$(csv_to_json_array "$direct_domains")"
+		[ "$arr" != "[]" ] && add_dns_rule "{ \"domain_suffix\": $arr, \"server\": \"dns-domestic\" }"
+	fi
+	if [ "$routing_mode" != "global" ] && [ "$has_geosite_cn" = "1" ]; then
+		add_dns_rule '{ "rule_set": "geosite-cn", "server": "dns-domestic" }'
+	fi
+
+	dns_final="dns-remote"
+	[ "$routing_mode" = "direct" ] && dns_final="dns-domestic"
+
+	# 组装路由规则（协议嗅探 → DNS 劫持 → 广告拦截 → 自定义域名 → 内网直连 → 分流模式）
 	extra_rules=""
-	if [ "$adblock_ruleset" = "true" ] && { [ -f "$RULESET_DIR/adblock.srs" ] || [ -f "$RULESET_DIR/adblock.json" ]; }; then
-		extra_rules="$extra_rules      { \"rule_set\": \"adblock\", \"action\": \"reject\" },
+	if [ "$has_adblock" = "1" ]; then
+		extra_rules="${extra_rules}      { \"rule_set\": \"adblock\", \"action\": \"reject\" },
 "
 	fi
 	if [ -n "$direct_domains" ]; then
 		arr="$(csv_to_json_array "$direct_domains")"
-		[ "$arr" != "[]" ] && extra_rules="$extra_rules      { \"domain_suffix\": $arr, \"outbound\": \"direct\" },
+		[ "$arr" != "[]" ] && extra_rules="${extra_rules}      { \"domain_suffix\": $arr, \"outbound\": \"direct\" },
 "
 	fi
 	if [ -n "$proxy_domains" ]; then
 		arr="$(csv_to_json_array "$proxy_domains")"
-		[ "$arr" != "[]" ] && extra_rules="$extra_rules      { \"domain_suffix\": $arr, \"outbound\": \"proxy\" },
+		[ "$arr" != "[]" ] && extra_rules="${extra_rules}      { \"domain_suffix\": $arr, \"outbound\": \"proxy\" },
 "
 	fi
 
-	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni")"
+	route_mode_rules=""
+	route_final="proxy"
+	case "$routing_mode" in
+		direct)
+			route_final="direct"
+			;;
+		global)
+			route_final="proxy"
+			;;
+		gfwlist)
+			if [ "$has_geosite_noncn" = "1" ]; then
+				route_mode_rules='      { "rule_set": "geosite-geolocation-!cn", "outbound": "proxy" },'
+				route_final="direct"
+			elif [ "$has_geosite_cn" = "1" ] && [ "$has_geoip_cn" = "1" ]; then
+				route_mode_rules='      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" },'
+				route_final="proxy"
+			fi
+			;;
+		bypass_cn)
+			if [ "$has_geosite_cn" = "1" ] && [ "$has_geoip_cn" = "1" ]; then
+				route_mode_rules='      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" },'
+			elif [ "$has_geosite_cn" = "1" ]; then
+				route_mode_rules='      { "rule_set": "geosite-cn", "outbound": "direct" },'
+			elif [ "$has_geoip_cn" = "1" ]; then
+				route_mode_rules='      { "rule_set": "geoip-cn", "outbound": "direct" },'
+			fi
+			route_final="proxy"
+			;;
+	esac
+
+	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni" \
+		"$node_sec" "$node_flow" "$node_pbk" "$node_sid" "$node_fp" "$node_transport" "$node_path" "$node_host" "$node_insecure")"
 	dns_remote_block="$(build_dns_server_json "dns-remote" "$dns_remote" "proxy")"
 	dns_domestic_block="$(build_dns_server_json "dns-domestic" "$dns_domestic" "")"
 	proxy_mode="$(json_str "$cfg" proxy_mode)"
@@ -383,6 +612,20 @@ generate_artifacts() {
 		main_inbound='    { "type": "tun", "tag": "tun-in", "interface_name": "singtun0", "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true }'
 	else
 		main_inbound='    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893 }'
+	fi
+
+	ruleset_json_block=""
+	if [ -n "$rule_sets" ]; then
+		ruleset_json_block="    \"rule_set\": [
+$rule_sets
+    ],"
+	fi
+
+	dns_rules_block=""
+	if [ -n "$dns_rules" ]; then
+		dns_rules_block="    \"rules\": [
+$dns_rules
+    ],"
 	fi
 
 	cat > "$SINGBOX_CFG" <<EOF
@@ -398,7 +641,9 @@ generate_artifacts() {
 $dns_remote_block,
 $dns_domestic_block
     ],
-    "final": "dns-remote"
+$dns_rules_block
+    "final": "$dns_final",
+    "strategy": "ipv4_only"
   },
   "inbounds": [
 $main_inbound,
@@ -409,12 +654,14 @@ $outbound_block,
     { "type": "direct", "tag": "direct" }
   ],
   "route": {
+$ruleset_json_block
     "rules": [
       { "action": "sniff" },
       { "protocol": "dns", "action": "hijack-dns" },
-${extra_rules}      { "ip_is_private": true, "outbound": "direct" }
+${extra_rules}${route_mode_rules}
+      { "ip_is_private": true, "outbound": "direct" }
     ],
-    "final": "$( [ "$routing_mode" = "direct" ] && printf 'direct' || printf 'proxy' )",
+    "final": "$route_final",
     "auto_detect_interface": true,
     "default_mark": 256,
     "default_domain_resolver": "dns-domestic"
@@ -423,7 +670,17 @@ ${extra_rules}      { "ip_is_private": true, "outbound": "direct" }
 EOF
 
 	if [ "$proxy_mode" = "tun" ]; then
-		rm -f "$NFT_FILE"
+		# TUN 模式：放行 singtun0 转发，避免 OpenWrt fw4 默认 forward drop 丢包
+		cat > "$NFT_FILE" <<'EOF'
+#!/usr/sbin/nft -f
+table inet sight_homeproxy {
+  chain forward {
+    type filter hook forward priority filter - 5; policy accept;
+    iifname "singtun0" accept
+    oifname "singtun0" accept
+  }
+}
+EOF
 	else
 		nft_device_rule=""
 		clean_ips="$(printf '%s' "$device_ips" | tr ',' ' ' | sed 's/[^0-9. ]//g' | awk '{for(i=1;i<=NF;i++) printf "%s%s",(i>1?", ":""),$i}')"
@@ -446,7 +703,8 @@ table inet sight_homeproxy {
   chain prerouting {
     type filter hook prerouting priority mangle; policy accept;
     meta mark 0x100 return
-    iifname "lo" return
+    iifname != "br-lan" return
+    fib daddr type { local, broadcast, multicast } return
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
 $nft_server_bypass
 $nft_device_rule
@@ -463,17 +721,39 @@ emit_nodes_json() {
 	ensure_dirs
 	printf '{"nodes":['
 	first=1
-	while IFS="$(printf '\t')" read -r nid label otype srv port secret method sni; do
+	while IFS= read -r line || [ -n "$line" ]; do
+		nid="$(printf '%s' "$line" | cut -f1)"
 		[ -n "$nid" ] || continue
+		label="$(printf '%s' "$line" | cut -f2)"
+		otype="$(printf '%s' "$line" | cut -f3)"
+		srv="$(printf '%s' "$line" | cut -f4)"
+		port="$(printf '%s' "$line" | cut -f5)"
+		secret="$(printf '%s' "$line" | cut -f6)"
+		method="$(printf '%s' "$line" | cut -f7)"
+		sni="$(printf '%s' "$line" | cut -f8)"
+		sec="$(printf '%s' "$line" | cut -f9)"
+		flow="$(printf '%s' "$line" | cut -f10)"
+		pbk="$(printf '%s' "$line" | cut -f11)"
+		sid="$(printf '%s' "$line" | cut -f12)"
+		fp="$(printf '%s' "$line" | cut -f13)"
+		tr_type="$(printf '%s' "$line" | cut -f14)"
+		tr_path="$(printf '%s' "$line" | cut -f15)"
+		tr_host="$(printf '%s' "$line" | cut -f16)"
+		insec="$(printf '%s' "$line" | cut -f17)"
 		if [ "$first" -eq 1 ]; then
 			first=0
 		else
 			printf ','
 		fi
-		printf '{"id":"%s","label":"%s","type":"%s","server":"%s","server_port":%s,"secret":"%s","ss_method":"%s","sni":"%s"}' \
+		[ -n "$tr_type" ] || tr_type="tcp"
+		[ "$insec" = "true" ] || insec="false"
+		printf '{"id":"%s","label":"%s","type":"%s","server":"%s","server_port":%s,"secret":"%s","ss_method":"%s","sni":"%s","security":"%s","flow":"%s","pbk":"%s","sid":"%s","fp":"%s","transport":"%s","path":"%s","host":"%s","insecure":%s}' \
 			"$(json_escape "$nid")" "$(json_escape "$label")" "$(json_escape "$otype")" \
 			"$(json_escape "$srv")" "${port:-443}" "$(json_escape "$secret")" \
-			"$(json_escape "$method")" "$(json_escape "$sni")"
+			"$(json_escape "$method")" "$(json_escape "$sni")" \
+			"$(json_escape "$sec")" "$(json_escape "$flow")" "$(json_escape "$pbk")" \
+			"$(json_escape "$sid")" "$(json_escape "$fp")" "$(json_escape "$tr_type")" \
+			"$(json_escape "$tr_path")" "$(json_escape "$tr_host")" "$insec"
 	done < "$NODES_FILE"
 	printf ']}\n'
 }
@@ -614,10 +894,25 @@ case "$cmd" in
 		method="$(tsv_clean "$(json_str "$body" ss_method)")"
 		[ -n "$method" ] || method="2022-blake3-aes-128-gcm"
 		sni="$(tsv_clean "$(json_str "$body" sni)")"
+		sec="$(tsv_clean "$(json_str "$body" security)")"
+		flow="$(tsv_clean "$(json_str "$body" flow)")"
+		pbk="$(tsv_clean "$(json_str "$body" pbk)")"
+		sid="$(tsv_clean "$(json_str "$body" sid)")"
+		fp="$(tsv_clean "$(json_str "$body" fp)")"
+		tr_type="$(tsv_clean "$(json_str "$body" transport)")"
+		case "$tr_type" in
+			tcp|ws|grpc|httpupgrade) ;;
+			*) tr_type="tcp" ;;
+		esac
+		tr_path="$(tsv_clean "$(json_str "$body" path)")"
+		tr_host="$(tsv_clean "$(json_str "$body" host)")"
+		insec="$(json_bool "$body" insecure)"
 
 		tmp="${NODES_FILE}.tmp.$$"
 		awk -F '\t' -v id="$nid" '$1 != id' "$NODES_FILE" > "$tmp" || true
-		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$nid" "$label" "$otype" "$srv" "$port" "$secret" "$method" "$sni" >> "$tmp"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+			"$nid" "$label" "$otype" "$srv" "$port" "$secret" "$method" "$sni" \
+			"$sec" "$flow" "$pbk" "$sid" "$fp" "$tr_type" "$tr_path" "$tr_host" "$insec" >> "$tmp"
 		mv "$tmp" "$NODES_FILE"
 		printf '{"ok":true,"id":"%s"}\n' "$(json_escape "$nid")"
 		;;
@@ -638,27 +933,7 @@ case "$cmd" in
 			printf '{"code":"not_found","message":"Node not found"}\n'
 			exit 1
 		fi
-		cfg="$(load_config)"
-		routing_mode="$(json_str "$cfg" routing_mode)"; [ -n "$routing_mode" ] || routing_mode="gfwlist"
-		proxy_mode="$(json_str "$cfg" proxy_mode)"; [ -n "$proxy_mode" ] || proxy_mode="redirect_tproxy"
-		outbound_type="$(json_str "$cfg" outbound_type)"; [ -n "$outbound_type" ] || outbound_type="vless"
-		server="$(json_str "$cfg" server)"
-		server_port="$(json_num "$cfg" server_port)"; [ -n "$server_port" ] || server_port="443"
-		uuid="$(json_str "$cfg" uuid)"
-		ss_method="$(json_str "$cfg" ss_method)"; [ -n "$ss_method" ] || ss_method="2022-blake3-aes-128-gcm"
-		sni="$(json_str "$cfg" sni)"
-		dns_domestic="$(json_str "$cfg" dns_domestic)"; [ -n "$dns_domestic" ] || dns_domestic="223.5.5.5"
-		dns_remote="$(json_str "$cfg" dns_remote)"; [ -n "$dns_remote" ] || dns_remote="https://1.1.1.1/dns-query"
-		clash_api_addr="$(json_str "$cfg" clash_api_addr)"; [ -n "$clash_api_addr" ] || clash_api_addr="127.0.0.1:9090"
-		adblock_ruleset="$(json_bool "$cfg" adblock_ruleset)"
-		direct_domains="$(json_str "$cfg" direct_domains)"
-		proxy_domains="$(json_str "$cfg" proxy_domains)"
-		device_mode="$(json_str "$cfg" device_mode)"; [ -n "$device_mode" ] || device_mode="all"
-		device_ips="$(json_str "$cfg" device_ips)"
-		sub_schedule="$(json_str "$cfg" sub_schedule)"; [ -n "$sub_schedule" ] || sub_schedule="off"
-		write_config_file "true" "$nid" "$routing_mode" "$proxy_mode" "$outbound_type" "$server" "$server_port" \
-			"$uuid" "$ss_method" "$sni" "$dns_domestic" "$dns_remote" "$clash_api_addr" "$adblock_ruleset" \
-			"$direct_domains" "$proxy_domains" "$device_mode" "$device_ips" "$sub_schedule"
+		update_config_enabled_and_node "true" "$nid"
 		printf '{"ok":true,"active_node":"%s","enabled":true}\n' "$(json_escape "$nid")"
 		;;
 
@@ -714,7 +989,6 @@ case "$cmd" in
 				else
 					tr -d '\r\n ' < "$raw_file" | base64 -d > "$decoded_file" 2>/dev/null || cp "$raw_file" "$decoded_file"
 				fi
-				# 先移除该订阅之前导入的旧节点，再写入最新解析结果
 				tmp_nodes="${NODES_FILE}.sync.$$"
 				awk -F '\t' -v pfx="sub-${sid}-" 'index($1, pfx) != 1' "$NODES_FILE" > "$tmp_nodes" || true
 				idx=0
@@ -734,12 +1008,19 @@ case "$cmd" in
 							label="$(json_str "$vm_json" ps)"
 							[ -n "$label" ] || label="${name}-${srv}:${port}"
 							sni="$(json_str "$vm_json" sni)"
-							[ -n "$sni" ] || sni="$(json_str "$vm_json" host)"
+							host="$(json_str "$vm_json" host)"
+							[ -n "$sni" ] || sni="$host"
 							[ -n "$sni" ] || sni="$srv"
+							vm_tls="$(json_str "$vm_json" tls)"
+							sec="none"; [ "$vm_tls" = "tls" ] && sec="tls"
+							tr_type="$(json_str "$vm_json" net)"
+							case "$tr_type" in ws|grpc|httpupgrade) ;; *) tr_type="tcp" ;; esac
+							tr_path="$(json_str "$vm_json" path)"
 							idx=$((idx + 1))
-							printf 'sub-%s-%s\t%s\tvmess\t%s\t%s\t%s\t2022-blake3-aes-128-gcm\t%s\n' \
+							printf 'sub-%s-%s\t%s\tvmess\t%s\t%s\t%s\t2022-blake3-aes-128-gcm\t%s\t%s\t\t\t\t\t%s\t%s\t%s\tfalse\n' \
 								"$sid" "$idx" "$(tsv_clean "$label")" "$(tsv_clean "$srv")" "$port" \
-								"$(tsv_clean "$secret")" "$(tsv_clean "$sni")" >> "$tmp_nodes"
+								"$(tsv_clean "$secret")" "$(tsv_clean "$sni")" "$sec" "$tr_type" \
+								"$(tsv_clean "$tr_path")" "$(tsv_clean "$host")" >> "$tmp_nodes"
 							imported=$((imported + 1))
 							continue
 							;;
@@ -761,7 +1042,7 @@ case "$cmd" in
 					secret=""
 					hostport="$rest"
 					case "$rest" in
-						*@*) secret="${rest%%@*}"; hostport="${rest#*@}" ;;
+						*@*) secret="$(url_decode "${rest%%@*}")"; hostport="${rest#*@}" ;;
 					esac
 					hostport="${hostport%%/*}"
 					srv="${hostport%%:*}"
@@ -778,13 +1059,31 @@ case "$cmd" in
 							*:*) method="${ss_dec%%:*}"; secret="${ss_dec#*:}" ;;
 						esac
 					fi
-					sni="$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^sni=//p' | head -n 1)"
+					sni="$(query_param "$query" sni)"
+					[ -n "$sni" ] || sni="$(query_param "$query" peer)"
 					[ -n "$sni" ] || sni="$srv"
+					sec="$(query_param "$query" security)"
+					flow="$(query_param "$query" flow)"
+					pbk="$(query_param "$query" pbk)"
+					nsid="$(query_param "$query" sid)"
+					fp="$(query_param "$query" fp)"
+					tr_type="$(query_param "$query" type)"
+					case "$tr_type" in ws|grpc|httpupgrade) ;; *) tr_type="tcp" ;; esac
+					tr_path="$(query_param "$query" path)"
+					[ -n "$tr_path" ] || tr_path="$(query_param "$query" serviceName)"
+					tr_host="$(query_param "$query" host)"
+					insec="false"
+					raw_insec="$(query_param "$query" insecure)"
+					[ -n "$raw_insec" ] || raw_insec="$(query_param "$query" allowInsecure)"
+					[ "$raw_insec" = "1" ] || [ "$raw_insec" = "true" ] && insec="true"
 					[ -n "$label" ] || label="${name}-${srv}:${port}"
 					idx=$((idx + 1))
-					printf 'sub-%s-%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+					printf 'sub-%s-%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 						"$sid" "$idx" "$(tsv_clean "$label")" "$otype" "$(tsv_clean "$srv")" "$port" \
-						"$(tsv_clean "$secret")" "$(tsv_clean "$method")" "$(tsv_clean "$sni")" >> "$tmp_nodes"
+						"$(tsv_clean "$secret")" "$(tsv_clean "$method")" "$(tsv_clean "$sni")" \
+						"$(tsv_clean "$sec")" "$(tsv_clean "$flow")" "$(tsv_clean "$pbk")" \
+						"$(tsv_clean "$nsid")" "$(tsv_clean "$fp")" "$tr_type" \
+						"$(tsv_clean "$tr_path")" "$(tsv_clean "$tr_host")" "$insec" >> "$tmp_nodes"
 					imported=$((imported + 1))
 				done < "$decoded_file"
 				mv "$tmp_nodes" "$NODES_FILE"
@@ -834,7 +1133,7 @@ case "$cmd" in
 		if [ -n "${SIGHT_HOMEPROXY_LOG_FILE:-}" ] && [ -f "${SIGHT_HOMEPROXY_LOG_FILE}" ]; then
 			tail -n 80 "$SIGHT_HOMEPROXY_LOG_FILE" > "$tmp_log"
 		elif command -v logread >/dev/null 2>&1; then
-			logread -e sing-box 2>/dev/null | tail -n 80 > "$tmp_log" || true
+			logread -e 'sing-box|homeproxy' 2>/dev/null | tail -n 80 > "$tmp_log" || true
 		fi
 		while IFS= read -r line; do
 			if [ "$first" -eq 1 ]; then
@@ -850,6 +1149,7 @@ case "$cmd" in
 
 	apply)
 		cfg="$(load_config)"
+		notify_adblock_sync
 		enabled="$(generate_artifacts "$cfg")"
 		if [ "$MOCK_MODE" != "1" ] && [ -x "$SINGBOX_BIN" ]; then
 			if ! check_err="$("$SINGBOX_BIN" check -c "$SINGBOX_CFG" 2>&1)"; then
@@ -884,6 +1184,15 @@ case "$cmd" in
 				;;
 		esac
 		ensure_dirs
+		if [ "$op" = "stop" ]; then
+			update_config_enabled_and_node "false" ""
+			notify_adblock_sync
+		else
+			update_config_enabled_and_node "true" ""
+			notify_adblock_sync
+			cfg="$(load_config)"
+			generate_artifacts "$cfg" >/dev/null
+		fi
 		if [ "$MOCK_MODE" = "1" ]; then
 			if [ "$op" = "stop" ]; then
 				rm -f "$RUN_DIR/mock.running"

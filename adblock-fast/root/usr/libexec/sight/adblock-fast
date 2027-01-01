@@ -4,13 +4,12 @@
 set -eu
 
 CONF_DIR="${SIGHT_ADBLOCK_DIR:-/etc/sight-adblock}"
-DNSMASQ_DIR="${SIGHT_ADBLOCK_DNSMASQ_DIR:-/tmp/dnsmasq.d}"
 HOMEPROXY_CONF="${SIGHT_HOMEPROXY_CONF:-/etc/sight-homeproxy/config.json}"
 HOMEPROXY_RULESET_DIR="${SIGHT_HOMEPROXY_RULESET_DIR:-/etc/sight-homeproxy/ruleset}"
+HOMEPROXY_BIN="${SIGHT_HOMEPROXY_BIN:-/usr/libexec/sight/homeproxy}"
 CONF_FILE="$CONF_DIR/config.json"
 DOMAINS_FILE="$CONF_DIR/blocked_domains.txt"
 PAUSE_FILE="$CONF_DIR/.paused_until"
-DNSMASQ_CONF="$DNSMASQ_DIR/sight-adblock.conf"
 SINGBOX_RULESET="$HOMEPROXY_RULESET_DIR/adblock.json"
 CRON_FILE="${SIGHT_ADBLOCK_CRON_FILE:-/etc/crontabs/root}"
 FORCE_DNS_NFT="${SIGHT_ADBLOCK_NFT_FILE:-/etc/nftables.d/sight-adblock-force-dns.nft}"
@@ -18,6 +17,41 @@ MOCK_MODE="${SIGHT_ADBLOCK_MOCK:-0}"
 SOURCE_ANTI_AD="${SIGHT_ADBLOCK_URL_ANTI_AD:-https://anti-ad.net/domains.txt}"
 SOURCE_OISD_SMALL="${SIGHT_ADBLOCK_URL_OISD_SMALL:-https://small.oisd.nl/domainswild2}"
 SOURCE_ADGUARD="${SIGHT_ADBLOCK_URL_ADGUARD:-https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt}"
+
+# 自动探测 OpenWrt 25.12 活跃 dnsmasq 的 conf-dir（如 /tmp/dnsmasq.cfg01411c.d），兼容 ujail 沙箱
+resolve_dnsmasq_dir() {
+	if [ -n "${SIGHT_ADBLOCK_DNSMASQ_DIR:-}" ]; then
+		printf '%s' "$SIGHT_ADBLOCK_DNSMASQ_DIR"
+		return 0
+	fi
+	for conf in /var/etc/dnsmasq.conf.*; do
+		[ -f "$conf" ] || continue
+		dir="$(sed -n 's/^conf-dir=//p' "$conf" | head -n 1)"
+		if [ -n "$dir" ] && [ -d "$dir" ]; then
+			printf '%s' "$dir"
+			return 0
+		fi
+	done
+	for dir in /tmp/dnsmasq.*.d; do
+		if [ -d "$dir" ]; then
+			printf '%s' "$dir"
+			return 0
+		fi
+	done
+	printf '/tmp/dnsmasq.d'
+}
+
+DNSMASQ_DIR="$(resolve_dnsmasq_dir)"
+DNSMASQ_CONF="$DNSMASQ_DIR/sight-adblock.conf"
+
+notify_homeproxy_reload() {
+	if [ "${SIGHT_SKIP_HOMEPROXY_NOTIFY:-0}" = "1" ]; then
+		return 0
+	fi
+	if [ "$MOCK_MODE" != "1" ] && [ -x "$HOMEPROXY_BIN" ] && is_homeproxy_active; then
+		SIGHT_SKIP_ADBLOCK_NOTIFY=1 "$HOMEPROXY_BIN" apply </dev/null >/dev/null 2>&1 || true
+	fi
+}
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
@@ -176,10 +210,15 @@ materialize_rules() {
 	fi
 
 	rem="$(pause_remaining_secs)"
+	had_singbox_ruleset="0"
+	[ -f "$SINGBOX_RULESET" ] && had_singbox_ruleset="1"
 	if [ "$enabled" != "true" ] || [ "$rem" -gt 0 ]; then
 		rm -f "$DNSMASQ_CONF" "$SINGBOX_RULESET"
 		if [ "$MOCK_MODE" != "1" ] && [ -x /etc/init.d/dnsmasq ]; then
 			/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+		fi
+		if [ "$had_singbox_ruleset" = "1" ]; then
+			notify_homeproxy_reload
 		fi
 		return 0
 	fi
@@ -188,9 +227,12 @@ materialize_rules() {
 
 	if [ "$eff_mode" = "singbox_ruleset" ]; then
 		rm -f "$DNSMASQ_CONF"
+		if [ "$MOCK_MODE" != "1" ] && [ -x /etc/init.d/dnsmasq ]; then
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+		fi
 		mkdir -p "$HOMEPROXY_RULESET_DIR"
 		{
-			printf '{\n  "version": 1,\n  "rules": [\n    {\n      "domain_suffix": [\n'
+			printf '{\n  "version": 2,\n  "rules": [\n    {\n      "domain_suffix": [\n'
 			first=1
 			for d in $domains; do
 				if [ "$first" -eq 1 ]; then
@@ -202,6 +244,7 @@ materialize_rules() {
 			done
 			printf '\n      ]\n    }\n  ]\n}\n'
 		} > "$SINGBOX_RULESET"
+		notify_homeproxy_reload
 	else
 		rm -f "$SINGBOX_RULESET"
 		{
@@ -212,6 +255,9 @@ materialize_rules() {
 		} > "$DNSMASQ_CONF"
 		if [ "$MOCK_MODE" != "1" ] && [ -x /etc/init.d/dnsmasq ]; then
 			/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+		fi
+		if [ "$had_singbox_ruleset" = "1" ]; then
+			notify_homeproxy_reload
 		fi
 	fi
 }
@@ -436,6 +482,18 @@ EOF
 			result="blocked"
 		fi
 		printf '{"domain":"%s","result":"%s","effective_mode":"%s"}\n' "$domain" "$result" "$eff_mode"
+		;;
+
+	sync)
+		cfg="$(load_config)"
+		enabled="$(json_bool "$cfg" enabled)"
+		mode="$(json_str "$cfg" mode)"
+		[ -n "$mode" ] || mode="auto"
+		blocked_custom="$(json_str "$cfg" blocked_custom)"
+		allowed_custom="$(json_str "$cfg" allowed_custom)"
+		eff_mode="$(resolve_effective_mode "$mode")"
+		materialize_rules "$enabled" "$eff_mode" "$blocked_custom" "$allowed_custom"
+		printf '{"ok":true,"enabled":%s,"effective_mode":"%s"}\n' "$enabled" "$eff_mode"
 		;;
 
 	update-lists)

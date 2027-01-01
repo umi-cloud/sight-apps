@@ -290,9 +290,23 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			server_port: 8443,
 			secret: 'vm-uuid',
 		});
+		const realityLink =
+			'vless://u1@173.242.120.232:2053?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com&fp=chrome&pbk=TEST_PBK_KEY&sid=1a2b&type=tcp#%E9%A6%99%E6%B8%AF-01';
+		expect(parseShareLink(realityLink)).toMatchObject({
+			label: '香港-01',
+			type: 'vless',
+			server: '173.242.120.232',
+			server_port: 2053,
+			security: 'reality',
+			flow: 'xtls-rprx-vision',
+			pbk: 'TEST_PBK_KEY',
+			sid: '1a2b',
+			fp: 'chrome',
+			sni: 'www.apple.com',
+		});
 		const rawLinks = [
-			'vless://u1@jp.example.com:443?sni=jp.example.com#%E9%A6%99%E6%B8%AF-01',
-			'trojan://pw2@us.example.com:443?sni=us.example.com#US-02',
+			realityLink,
+			'trojan://pw2@us.example.com:443?sni=us.example.com&type=ws&path=%2Fws&host=cdn.example.com#US-02',
 			`vmess://${vmessPayload}`,
 		].join('\n');
 		const b64 = Buffer.from(rawLinks, 'utf8').toString('base64');
@@ -331,8 +345,21 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 
 			const nodes = JSON.parse(runExec('nodes', {}, env)).nodes;
 			expect(nodes).toHaveLength(3);
-			expect(nodes[0].label).toBe('香港-01');
-			expect(nodes[0].server).toBe('jp.example.com');
+			expect(nodes[0]).toMatchObject({
+				label: '香港-01',
+				server: '173.242.120.232',
+				security: 'reality',
+				flow: 'xtls-rprx-vision',
+				pbk: 'TEST_PBK_KEY',
+				sid: '1a2b',
+				fp: 'chrome',
+			});
+			expect(nodes[1]).toMatchObject({
+				type: 'trojan',
+				transport: 'ws',
+				path: '/ws',
+				host: 'cdn.example.com',
+			});
 			expect(nodes[2]).toMatchObject({
 				label: '新加坡-03',
 				type: 'vmess',
@@ -367,9 +394,48 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			expect(sel.active_node).toBe(nodes[0].id);
 			expect(sel.enabled).toBe(true);
 
+			// 模拟已下载分流规则集与 Adblock-Fast 规则集，验证 rule_set、dns.rules、route.rules 与 Reality 出站完整生成
+			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'srs');
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-geolocation-!cn.srs'), 'srs');
+			fs.writeFileSync(
+				path.join(tmp, 'etc/ruleset/adblock.json'),
+				JSON.stringify({ version: 2, rules: [{ domain_suffix: ['ads.test'] }] }),
+			);
+
 			const applied = JSON.parse(runExec('apply', {}, env));
 			expect(applied.enabled).toBe(true);
 			const sbCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
+			expect(sbCfg.outbounds[0]).toMatchObject({
+				type: 'vless',
+				flow: 'xtls-rprx-vision',
+				tls: {
+					enabled: true,
+					server_name: 'www.apple.com',
+					utls: { enabled: true, fingerprint: 'chrome' },
+					reality: { enabled: true, public_key: 'TEST_PBK_KEY', short_id: '1a2b' },
+				},
+			});
+			expect(sbCfg.dns.strategy).toBe('ipv4_only');
+			expect(sbCfg.dns.rules).toEqual(
+				expect.arrayContaining([
+					{ rule_set: 'adblock', action: 'reject' },
+					{ rule_set: 'geosite-cn', server: 'dns-domestic' },
+				]),
+			);
+			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).toEqual(
+				expect.arrayContaining(['adblock', 'geosite-cn', 'geoip-cn', 'geosite-geolocation-!cn']),
+			);
+			expect(sbCfg.route.final).toBe('direct');
+			expect(sbCfg.route.rules).toEqual(
+				expect.arrayContaining([
+					{ action: 'sniff' },
+					{ protocol: 'dns', action: 'hijack-dns' },
+					{ rule_set: 'adblock', action: 'reject' },
+					{ rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' },
+				]),
+			);
 			expect(sbCfg.dns.servers[0]).toMatchObject({
 				type: 'https',
 				tag: 'dns-remote',
@@ -384,11 +450,11 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			});
 			expect(sbCfg.inbounds[0].sniff).toBeUndefined();
 			expect(sbCfg.inbounds[1]).toMatchObject({ type: 'direct', tag: 'dns-in', listen_port: 5353 });
-			expect(sbCfg.route.rules[0]).toEqual({ action: 'sniff' });
-			expect(sbCfg.route.rules[1]).toEqual({ protocol: 'dns', action: 'hijack-dns' });
 			expect(sbCfg.route.default_mark).toBe(256);
 			expect(sbCfg.outbounds.some((o: { type: string }) => o.type === 'block')).toBe(false);
 			const nftText = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
+			expect(nftText).toContain('iifname != "br-lan" return');
+			expect(nftText).toContain('ip daddr 173.242.120.232 return');
 			expect(nftText).toContain('tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 		} finally {
 			server.close();

@@ -52,6 +52,8 @@ import {
 	type HomeProxyStatus,
 	type HomeProxySubscription,
 	type HomeProxyTab,
+	type NodeSecurity,
+	type NodeTransport,
 	type NodeTypeFilter,
 	type OutboundType,
 	type ProxyMode,
@@ -76,6 +78,15 @@ const EMPTY_DRAFT: Omit<HomeProxyNode, 'id'> = {
 	secret: '',
 	ss_method: '2022-blake3-aes-128-gcm',
 	sni: '',
+	security: 'tls',
+	flow: '',
+	pbk: '',
+	sid: '',
+	fp: '',
+	transport: 'tcp',
+	path: '',
+	host: '',
+	insecure: false,
 };
 
 function GlobeIcon() {
@@ -343,6 +354,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			secret: node.secret,
 			ss_method: node.ss_method,
 			sni: node.sni,
+			security: node.security ?? (node.type === 'shadowsocks' ? 'none' : 'tls'),
+			flow: node.flow ?? '',
+			pbk: node.pbk ?? '',
+			sid: node.sid ?? '',
+			fp: node.fp ?? '',
+			transport: node.transport ?? 'tcp',
+			path: node.path ?? '',
+			host: node.host ?? '',
+			insecure: Boolean(node.insecure),
 		});
 		setShareLink('');
 		setShowAddNode(true);
@@ -815,7 +835,17 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 													</div>
 												</td>
 												<td>
-													<span class="sight-badge font-mono uppercase">{n.type}</span>
+													<div class="flex flex-wrap items-center gap-1">
+														<span class="sight-badge font-mono uppercase">{n.type}</span>
+														{n.security === 'reality' && (
+															<span class="sight-badge" data-tone="info">
+																Reality
+															</span>
+														)}
+														{n.transport && n.transport !== 'tcp' && (
+															<span class="sight-badge font-mono uppercase">{n.transport}</span>
+														)}
+													</div>
 												</td>
 												<td class="font-mono text-text tabular-nums">
 													{n.server}:{n.server_port}
@@ -1402,16 +1432,149 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 									</select>
 								</FormField>
 							) : (
-								<FormField label={tr('field.sni')}>
-									<input
-										type="text"
-										class={INPUT_CLS}
-										value={nodeDraft.sni}
-										onInput={e =>
-											setNodeDraft({ ...nodeDraft, sni: (e.target as HTMLInputElement).value })
-										}
-									/>
-								</FormField>
+								<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+									<FormField label={tr('field.sni')}>
+										<input
+											type="text"
+											class={INPUT_CLS}
+											value={nodeDraft.sni}
+											onInput={e =>
+												setNodeDraft({ ...nodeDraft, sni: (e.target as HTMLInputElement).value })
+											}
+										/>
+									</FormField>
+									<FormField label={tr('field.security')}>
+										<select
+											class={INPUT_CLS}
+											value={nodeDraft.security || 'tls'}
+											onChange={e =>
+												setNodeDraft({
+													...nodeDraft,
+													security: (e.target as HTMLSelectElement).value as NodeSecurity,
+												})
+											}
+										>
+											<option value="tls">TLS</option>
+											{nodeDraft.type === 'vless' && <option value="reality">Reality</option>}
+											<option value="none">{tr('field.security_none')}</option>
+										</select>
+									</FormField>
+
+									{nodeDraft.type !== 'hysteria2' && (
+										<FormField label={tr('field.transport')}>
+											<select
+												class={INPUT_CLS}
+												value={nodeDraft.transport || 'tcp'}
+												onChange={e =>
+													setNodeDraft({
+														...nodeDraft,
+														transport: (e.target as HTMLSelectElement).value as NodeTransport,
+													})
+												}
+											>
+												<option value="tcp">TCP</option>
+												<option value="ws">WebSocket</option>
+												<option value="grpc">gRPC</option>
+												<option value="httpupgrade">HTTPUpgrade</option>
+											</select>
+										</FormField>
+									)}
+
+									{nodeDraft.type === 'vless' && (
+										<FormField label={tr('field.flow')}>
+											<input
+												type="text"
+												class={INPUT_CLS}
+												value={nodeDraft.flow ?? ''}
+												placeholder="xtls-rprx-vision"
+												onInput={e =>
+													setNodeDraft({ ...nodeDraft, flow: (e.target as HTMLInputElement).value })
+												}
+											/>
+										</FormField>
+									)}
+
+									{nodeDraft.type === 'vless' && nodeDraft.security === 'reality' && (
+										<>
+											<div class="sm:col-span-2">
+												<FormField label={tr('field.pbk')}>
+													<input
+														type="text"
+														class={`${INPUT_CLS} font-mono`}
+														value={nodeDraft.pbk ?? ''}
+														onInput={e =>
+															setNodeDraft({
+																...nodeDraft,
+																pbk: (e.target as HTMLInputElement).value,
+															})
+														}
+													/>
+												</FormField>
+											</div>
+											<FormField label={tr('field.sid')}>
+												<input
+													type="text"
+													class={`${INPUT_CLS} font-mono`}
+													value={nodeDraft.sid ?? ''}
+													onInput={e =>
+														setNodeDraft({ ...nodeDraft, sid: (e.target as HTMLInputElement).value })
+													}
+												/>
+											</FormField>
+											<FormField label={tr('field.fp')}>
+												<input
+													type="text"
+													class={INPUT_CLS}
+													value={nodeDraft.fp ?? ''}
+													placeholder="chrome"
+													onInput={e =>
+														setNodeDraft({ ...nodeDraft, fp: (e.target as HTMLInputElement).value })
+													}
+												/>
+											</FormField>
+										</>
+									)}
+
+									{nodeDraft.transport && nodeDraft.transport !== 'tcp' && (
+										<>
+											<FormField label={tr('field.transport_path')}>
+												<input
+													type="text"
+													class={`${INPUT_CLS} font-mono`}
+													value={nodeDraft.path ?? ''}
+													onInput={e =>
+														setNodeDraft({ ...nodeDraft, path: (e.target as HTMLInputElement).value })
+													}
+												/>
+											</FormField>
+											{nodeDraft.transport !== 'grpc' && (
+												<FormField label={tr('field.transport_host')}>
+													<input
+														type="text"
+														class={INPUT_CLS}
+														value={nodeDraft.host ?? ''}
+														onInput={e =>
+															setNodeDraft({
+																...nodeDraft,
+																host: (e.target as HTMLInputElement).value,
+															})
+														}
+													/>
+												</FormField>
+											)}
+										</>
+									)}
+
+									{nodeDraft.security !== 'none' && nodeDraft.security !== 'reality' && (
+										<div class="sm:col-span-2">
+											<Switch
+												checked={Boolean(nodeDraft.insecure)}
+												onChange={insecure => setNodeDraft({ ...nodeDraft, insecure })}
+												label={tr('field.insecure')}
+											/>
+										</div>
+									)}
+								</div>
 							)}
 						</div>
 					</div>

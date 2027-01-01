@@ -134,7 +134,19 @@ describe('sight-adblock-fast logic & mode-1 exec fixture', () => {
 			expect(res2.effective_mode).toBe('singbox_ruleset');
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
 			const ruleset = JSON.parse(fs.readFileSync(path.join(hpRules, 'adblock.json'), 'utf8'));
+			expect(ruleset.version).toBe(2);
 			expect(ruleset.rules[0].domain_suffix).toContain('ad.test.local');
+
+			// 停用 HomeProxy 后调用 sync：auto 自动切回独立 dnsmasq 并删除 adblock.json
+			fs.writeFileSync(hpConf, JSON.stringify({ enabled: false }));
+			const syncedBack = JSON.parse(runExec('sync', {}, env));
+			expect(syncedBack.effective_mode).toBe('dnsmasq');
+			expect(fs.existsSync(path.join(hpRules, 'adblock.json'))).toBe(false);
+			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(true);
+
+			// 再次启用 HomeProxy 以便验证 update-lists 的 singbox_ruleset 输出
+			fs.writeFileSync(hpConf, JSON.stringify({ enabled: true }));
+			runExec('sync', {}, env);
 
 			// 3. 验证 update-lists NDJSON 实时流输出
 			const frames = runExec('update-lists', {}, env)

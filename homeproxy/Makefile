@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-homeproxy
-PKG_VERSION:=2.2.1
+PKG_VERSION:=2.3.0
 PKG_RELEASE:=1
 
 SIGHT_APP_ID:=homeproxy
@@ -20,8 +20,7 @@ define Package/sight-homeproxy/description
 endef
 
 define Package/sight-homeproxy/conffiles
-/etc/sight-homeproxy/config.json
-/etc/sight-homeproxy/ruleset/
+/etc/sight-homeproxy/
 endef
 
 include ../sight-app.mk

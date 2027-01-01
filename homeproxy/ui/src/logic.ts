@@ -1,6 +1,8 @@
 export type RoutingMode = 'gfwlist' | 'global' | 'bypass_cn' | 'direct';
 export type ProxyMode = 'redirect_tproxy' | 'tun';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
+export type NodeSecurity = '' | 'tls' | 'reality' | 'none';
+export type NodeTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade';
 export type NodeTypeFilter = 'all' | OutboundType;
 export type DeviceMode = 'all' | 'whitelist' | 'blacklist';
 export type SubSchedule = 'off' | 'daily' | 'weekly';
@@ -15,6 +17,15 @@ export interface HomeProxyNode {
 	secret: string;
 	ss_method: string;
 	sni: string;
+	security?: NodeSecurity;
+	flow?: string;
+	pbk?: string;
+	sid?: string;
+	fp?: string;
+	transport?: NodeTransport;
+	path?: string;
+	host?: string;
+	insecure?: boolean;
 }
 
 export interface HomeProxySubscription {
@@ -98,7 +109,7 @@ export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
 	return null;
 }
 
-/// 解析常见代理分享链接（vless / trojan / hysteria2 / ss）为标准节点结构。
+/// 解析常见代理分享链接（vless / vmess / trojan / hysteria2 / ss）为标准节点结构（含 Reality 与 WS/gRPC 传输参数）。
 export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 	const line = raw.trim();
 	if (!line) return null;
@@ -112,10 +123,12 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 			if (!srv) return null;
 			const port = Number(obj.port) || 443;
 			const ps = typeof obj.ps === 'string' && obj.ps.trim() ? obj.ps.trim() : `${srv}:${port}`;
-			const sni =
-				(typeof obj.sni === 'string' && obj.sni.trim()) ||
-				(typeof obj.host === 'string' && obj.host.trim()) ||
-				srv;
+			const host = typeof obj.host === 'string' ? obj.host.trim() : '';
+			const sni = (typeof obj.sni === 'string' && obj.sni.trim()) || host || srv;
+			const netRaw = typeof obj.net === 'string' ? obj.net.trim() : 'tcp';
+			const transport: NodeTransport =
+				netRaw === 'ws' || netRaw === 'grpc' || netRaw === 'httpupgrade' ? netRaw : 'tcp';
+			const security: NodeSecurity = obj.tls === 'tls' ? 'tls' : 'none';
 			return {
 				label: ps,
 				type: 'vmess',
@@ -124,6 +137,15 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				secret: typeof obj.id === 'string' ? obj.id.trim() : '',
 				ss_method: '2022-blake3-aes-128-gcm',
 				sni,
+				security,
+				flow: '',
+				pbk: '',
+				sid: '',
+				fp: '',
+				transport,
+				path: typeof obj.path === 'string' ? obj.path.trim() : '',
+				host,
+				insecure: false,
 			};
 		}
 		if (line.startsWith('vless://') || line.startsWith('trojan://') || line.startsWith('hysteria2://') || line.startsWith('hy2://')) {
@@ -132,6 +154,18 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 			const proto = u.protocol.replace(':', '') as OutboundType;
 			const port = Number(u.port) || 443;
 			if (!u.hostname) return null;
+			const pbk = u.searchParams.get('pbk') ?? '';
+			const rawSec = (u.searchParams.get('security') ?? '').toLowerCase();
+			const security: NodeSecurity =
+				rawSec === 'reality' || rawSec === 'tls' || rawSec === 'none'
+					? rawSec
+					: pbk
+						? 'reality'
+						: 'tls';
+			const rawType = (u.searchParams.get('type') ?? '').toLowerCase();
+			const transport: NodeTransport =
+				rawType === 'ws' || rawType === 'grpc' || rawType === 'httpupgrade' ? rawType : 'tcp';
+			const rawInsec = u.searchParams.get('insecure') ?? u.searchParams.get('allowInsecure') ?? '';
 			return {
 				label: decodeURIComponent(u.hash.replace(/^#/, '')) || `${u.hostname}:${port}`,
 				type: proto,
@@ -139,7 +173,16 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				server_port: port,
 				secret: decodeURIComponent(u.username),
 				ss_method: '2022-blake3-aes-128-gcm',
-				sni: u.searchParams.get('sni') ?? u.hostname,
+				sni: u.searchParams.get('sni') ?? u.searchParams.get('peer') ?? u.hostname,
+				security,
+				flow: u.searchParams.get('flow') ?? '',
+				pbk,
+				sid: u.searchParams.get('sid') ?? '',
+				fp: u.searchParams.get('fp') ?? '',
+				transport,
+				path: u.searchParams.get('path') ?? u.searchParams.get('serviceName') ?? '',
+				host: u.searchParams.get('host') ?? '',
+				insecure: rawInsec === '1' || rawInsec.toLowerCase() === 'true',
 			};
 		}
 		if (line.startsWith('ss://')) {
@@ -166,6 +209,15 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				secret: password,
 				ss_method: method,
 				sni: '',
+				security: 'none',
+				flow: '',
+				pbk: '',
+				sid: '',
+				fp: '',
+				transport: 'tcp',
+				path: '',
+				host: '',
+				insecure: false,
 			};
 		}
 	} catch {
