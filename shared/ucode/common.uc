@@ -239,7 +239,11 @@ function download_file(url, dest_path, opts) {
 	if (!is_safe_http_url(url))
 		return { ok: false, error: 'Invalid URL' };
 	let timeout_sec = (opts && opts.timeout_sec) ? int(opts.timeout_sec) : 60;
+	let connect_timeout_sec = (opts && opts.connect_timeout_sec) ? int(opts.connect_timeout_sec) : 15;
 	let max_bytes = (opts && opts.max_bytes) ? int(opts.max_bytes) : (64 * 1024 * 1024);
+	let proxy_url = (opts && type(opts.proxy) == 'string' && match(opts.proxy, /^(socks5h?|http):\/\/127\.0\.0\.1:[0-9]{1,5}$/))
+		? opts.proxy
+		: null;
 	let dir = fs.dirname(dest_path);
 	mkdir_p(dir);
 	let tmp = sprintf('%s/.dl.%s', dir, unique_suffix());
@@ -253,19 +257,22 @@ function download_file(url, dest_path, opts) {
 			'--proto', '=http,https',
 			'--proto-redir', '=http,https',
 			'--max-redirs', '5',
-			'--connect-timeout', '15',
+			'--connect-timeout', '' + connect_timeout_sec,
 			'--max-time', '' + timeout_sec,
 			'--max-filesize', '' + max_bytes,
-			'-o', tmp,
-			'--', url
 		];
+		if (proxy_url) {
+			push(argv, '--proxy');
+			push(argv, proxy_url);
+		}
+		push(argv, '-o', tmp, '--', url);
 		let r = exec_capture(argv, { merge_stderr: true });
 		rc = r.code;
 		if (rc != 0) {
 			safe_unlink(tmp);
 			return { ok: false, error: trim(r.stdout) || ('curl exited with code ' + rc) };
 		}
-	} else if (uclient) {
+	} else if (uclient && !proxy_url) {
 		let argv = [uclient, '-q', '-T', '' + timeout_sec, '-O', tmp, '--', url];
 		let r = exec_capture(argv, { merge_stderr: true });
 		rc = r.code;

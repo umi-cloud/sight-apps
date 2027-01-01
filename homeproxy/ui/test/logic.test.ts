@@ -319,6 +319,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				}
 				res.writeHead(200, { 'Content-Type': 'text/plain' });
 				res.end(subB64);
+			} else if (req.url && req.url.startsWith('/bad-html/')) {
+				res.writeHead(200, { 'Content-Type': 'text/html' });
+				res.end('<html>blocked</html>');
+			} else if (req.url && req.url.startsWith('/missing/')) {
+				res.writeHead(404);
+				res.end('not found');
+			} else if (req.url && req.url.startsWith('/good/') && req.url.endsWith('.srs')) {
+				res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+				res.end(`SRS:${req.url.slice('/good'.length)}`);
 			} else if (req.url && req.url.endsWith('.srs')) {
 				res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
 				res.end(`SRS:${req.url}`);
@@ -411,15 +420,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			);
 			expect(probeClosed.ok).toBe(false);
 
-			// 真实 HTTP 规则集下载（非 mock 模式）
+			// 真实 HTTP 规则集下载（验证坏镜像/HTML 被拒后自动切到备用镜像）
 			const base = `http://127.0.0.1:${httpPort}`;
 			const { stdout: rsOut } = await runUcodeScriptAsync(SCRIPT, ['update-rules'], undefined, {
 				SIGHT_HOMEPROXY_MOCK: '0',
 				SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
 				SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
 				SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
-				SIGHT_HOMEPROXY_GEOSITE_BASE: base,
-				SIGHT_HOMEPROXY_GEOIP_BASE: base,
+				SIGHT_HOMEPROXY_GEOSITE_BASE: `${base}/bad-html,${base}/missing,${base}/good`,
+				SIGHT_HOMEPROXY_GEOIP_BASE: `${base}/bad-html,${base}/good`,
 			});
 			const rsFrames = rsOut
 				.trim()

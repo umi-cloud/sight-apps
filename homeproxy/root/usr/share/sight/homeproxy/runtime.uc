@@ -7,6 +7,19 @@ import * as fs from 'fs';
 
 const MAX_RULESET_BYTES = 32 * 1024 * 1024;
 const MAX_SUB_BYTES = 4 * 1024 * 1024;
+const LOCAL_FALLBACK_PROXY = 'socks5h://127.0.0.1:7890';
+const DEFAULT_GEOSITE_BASES = [
+	'https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set',
+	'https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set',
+	'https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set',
+	'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set',
+];
+const DEFAULT_GEOIP_BASES = [
+	'https://testingcf.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set',
+	'https://fastly.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set',
+	'https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set',
+	'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set',
+];
 
 function create_runtime(c, paths, storage, parser, renderer) {
 	function sync_sub_cron(sched) {
@@ -466,7 +479,17 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				if (stream_mode)
 					c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching subscription: ' + sub.name });
 				let tmp_file = sprintf('%s/%d.txt', tmp_dir, i);
-				let dl = c.download_file(sub.url, tmp_file, { timeout_sec: 25, max_bytes: MAX_SUB_BYTES });
+				let dl = c.download_file(sub.url, tmp_file, { connect_timeout_sec: 10, timeout_sec: 25, max_bytes: MAX_SUB_BYTES });
+				if (!dl.ok && !paths.MOCK_MODE && is_running()) {
+					if (stream_mode)
+						c.emit_ndjson({ type: 'log', level: 'info', line: 'Direct fetch failed; retrying via local proxy' });
+					dl = c.download_file(sub.url, tmp_file, {
+						connect_timeout_sec: 10,
+						timeout_sec: 30,
+						max_bytes: MAX_SUB_BYTES,
+						proxy: LOCAL_FALLBACK_PROXY,
+					});
+				}
 				if (!dl.ok) {
 					let msg = sprintf('%s: %s', sub.name, dl.error);
 					push(errors, msg);
@@ -635,20 +658,81 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Verified mock rulesets' });
 			c.emit_ndjson({ type: 'log', level: 'info', line: 'Updated geosite-cn.srs and geoip-cn.srs' });
 		} else {
+			let resolve_bases = (raw, defaults) => {
+				if (type(raw) == 'string' && length(trim(raw)) > 0) {
+					let out = [];
+					for (let b in split(raw, ',')) {
+						let s = replace(trim(b), /\/+$/, '');
+						if (length(s) > 0)
+							push(out, s);
+					}
+					if (length(out) > 0)
+						return out;
+				}
+				return defaults;
+			};
+			let is_valid_srs = (file_path) => {
+				let fp = fs.open(file_path, 'r');
+				if (!fp)
+					return false;
+				let head = fp.read(3) || '';
+				fp.close();
+				return head == 'SRS';
+			};
+			let geosite_bases = resolve_bases(paths.GEOSITE_BASE, DEFAULT_GEOSITE_BASES);
+			let geoip_bases = resolve_bases(paths.GEOIP_BASE, DEFAULT_GEOIP_BASES);
 			let items = [
-				{ name: 'geosite-cn.srs', url: paths.GEOSITE_BASE + '/geosite-cn.srs', pct: 40 },
-				{ name: 'geosite-geolocation-!cn.srs', url: paths.GEOSITE_BASE + '/geosite-geolocation-!cn.srs', pct: 65 },
-				{ name: 'geoip-cn.srs', url: paths.GEOIP_BASE + '/geoip-cn.srs', pct: 90 },
+				{ name: 'geosite-cn.srs', bases: geosite_bases, pct: 40 },
+				{ name: 'geosite-geolocation-!cn.srs', bases: geosite_bases, pct: 65 },
+				{ name: 'geoip-cn.srs', bases: geoip_bases, pct: 90 },
 			];
 			let updated = 0;
 			for (let item in items) {
+				let dest = paths.RULESET_DIR + '/' + item.name;
+				let tmp_dest = sprintf('%s/.%s.%d.tmp', paths.RULESET_DIR, item.name, c.now_sec());
 				c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading ' + item.name });
-				let dl = c.download_file(item.url, paths.RULESET_DIR + '/' + item.name, {
-					timeout_sec: 90,
-					max_bytes: MAX_RULESET_BYTES,
-				});
-				if (!dl.ok) {
-					c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: sprintf('Failed to download %s: %s', item.name, dl.error) });
+				let ok = false;
+				let last_err = 'All mirrors failed';
+				let try_download = (url, proxy) => {
+					let dl = c.download_file(url, tmp_dest, {
+						connect_timeout_sec: 10,
+						timeout_sec: 45,
+						max_bytes: MAX_RULESET_BYTES,
+						proxy,
+					});
+					if (!dl.ok) {
+						last_err = dl.error;
+						return false;
+					}
+					if (!is_valid_srs(tmp_dest)) {
+						c.safe_unlink(tmp_dest);
+						last_err = 'Downloaded file is not a valid SRS ruleset';
+						return false;
+					}
+					if (!fs.rename(tmp_dest, dest)) {
+						c.safe_unlink(tmp_dest);
+						last_err = 'Failed to replace ' + item.name;
+						return false;
+					}
+					return true;
+				};
+				for (let base in item.bases) {
+					let url = base + '/' + item.name;
+					if (try_download(url, null)) {
+						ok = true;
+						break;
+					}
+					c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', base, last_err) });
+				}
+				if (!ok && is_running()) {
+					let upstream = item.bases[length(item.bases) - 1] + '/' + item.name;
+					c.emit_ndjson({ type: 'log', level: 'info', line: 'Retrying ' + item.name + ' via local proxy' });
+					if (try_download(upstream, LOCAL_FALLBACK_PROXY))
+						ok = true;
+				}
+				c.safe_unlink(tmp_dest);
+				if (!ok) {
+					c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: sprintf('Failed to download %s: %s', item.name, last_err) });
 					exit(1);
 				}
 				updated += 1;

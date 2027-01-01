@@ -333,6 +333,8 @@ function create_renderer(c, paths, storage, parser) {
 		let route_rules = [
 			{ action: 'sniff' },
 			{ protocol: 'dns', action: 'hijack-dns' },
+			// 本机回环代理入站仅供路由器自身回退拉取被阻断的规则集与订阅源，直走 proxy 节点
+			{ inbound: 'mixed-in', outbound: 'proxy' },
 		];
 		// TUN 模式下于路由层显式落实设备白/黑名单（含 CIDR）
 		if (cfg.proxy_mode == 'tun' && length(device_ips) > 0) {
@@ -404,6 +406,7 @@ function create_renderer(c, paths, storage, parser) {
 			inbounds: [
 				main_inbound,
 				{ type: 'direct', tag: 'dns-in', listen: '::', listen_port: 5353 },
+				{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 },
 			],
 			outbounds: [
 				outbound,

@@ -819,9 +819,19 @@ function create_engine(c) {
 						let src = sources[i];
 						c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading source: ' + src.label });
 						let dl = c.download_file(src.url, tmp_raw, {
+							connect_timeout_sec: 10,
 							timeout_sec: 45,
 							max_bytes: MAX_DOWNLOAD_BYTES,
 						});
+						if (!dl.ok && !MOCK_MODE && is_homeproxy_active()) {
+							c.emit_ndjson({ type: 'log', level: 'info', line: 'Retrying ' + src.label + ' via local proxy' });
+							dl = c.download_file(src.url, tmp_raw, {
+								connect_timeout_sec: 10,
+								timeout_sec: 45,
+								max_bytes: MAX_DOWNLOAD_BYTES,
+								proxy: 'socks5h://127.0.0.1:7890',
+							});
+						}
 						if (dl.ok) {
 							let rf = fs.open(tmp_raw, 'r');
 							let added = 0;

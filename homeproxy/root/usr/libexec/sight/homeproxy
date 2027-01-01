@@ -32,8 +32,8 @@ let paths = {
 	CRON_FILE: getenv('SIGHT_HOMEPROXY_CRON_FILE') || '/etc/crontabs/root',
 	ADBLOCK_BIN: getenv('SIGHT_ADBLOCK_BIN') || '/usr/libexec/sight/adblock-fast',
 	MOCK_MODE: (getenv('SIGHT_HOMEPROXY_MOCK') || '0') == '1',
-	GEOSITE_BASE: getenv('SIGHT_HOMEPROXY_GEOSITE_BASE') || 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set',
-	GEOIP_BASE: getenv('SIGHT_HOMEPROXY_GEOIP_BASE') || 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set',
+	GEOSITE_BASE: getenv('SIGHT_HOMEPROXY_GEOSITE_BASE') || '',
+	GEOIP_BASE: getenv('SIGHT_HOMEPROXY_GEOIP_BASE') || '',
 };
 
 let storage = require('storage').create_storage(c, paths);
