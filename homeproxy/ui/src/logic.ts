@@ -2,6 +2,7 @@ import { isValidIpOrCidr } from '@sight/sdk/lib';
 
 export type RoutingMode = 'gfwlist' | 'global' | 'bypass_cn' | 'direct';
 export type ProxyMode = 'redirect_tproxy' | 'tun';
+export type OutboundMode = 'manual' | 'urltest';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
 export type NodeSecurity = '' | 'tls' | 'reality' | 'none';
 export type NodeTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade';
@@ -27,6 +28,9 @@ export interface HomeProxyNode {
 	transport?: NodeTransport;
 	path?: string;
 	host?: string;
+	alpn?: string;
+	obfs?: string;
+	obfs_password?: string;
 	insecure?: boolean;
 }
 
@@ -40,8 +44,10 @@ export interface HomeProxySubscription {
 export interface HomeProxyConfig {
 	enabled: boolean;
 	active_node: string;
+	outbound_mode: OutboundMode;
 	routing_mode: RoutingMode;
 	proxy_mode: ProxyMode;
+	block_quic: boolean;
 	outbound_type: OutboundType;
 	server: string;
 	server_port: number;
@@ -50,7 +56,6 @@ export interface HomeProxyConfig {
 	sni: string;
 	dns_domestic: string;
 	dns_remote: string;
-	adblock_ruleset: boolean;
 	direct_domains: string;
 	proxy_domains: string;
 	device_mode: DeviceMode;
@@ -62,6 +67,7 @@ export interface HomeProxyConfig {
 export interface DiagnoseCheck {
 	name: string;
 	ok: boolean;
+	latency_ms?: number;
 }
 
 export interface RulesetItem {
@@ -82,6 +88,7 @@ export interface HomeProxyStatus {
 	rss_bytes: number;
 	nft_active: boolean;
 	active_node: string;
+	outbound_mode?: OutboundMode;
 	nodes_count: number;
 	subs_count: number;
 	routing_mode: RoutingMode;
@@ -153,9 +160,10 @@ export function validateSubUrl(raw: string): boolean {
 export function isRoutingDirty(saved: HomeProxyConfig | null, draft: HomeProxyConfig | null): boolean {
 	if (!saved || !draft) return false;
 	return (
+		saved.outbound_mode !== draft.outbound_mode ||
 		saved.routing_mode !== draft.routing_mode ||
 		saved.proxy_mode !== draft.proxy_mode ||
-		saved.adblock_ruleset !== draft.adblock_ruleset ||
+		saved.block_quic !== draft.block_quic ||
 		saved.dns_domestic !== draft.dns_domestic ||
 		saved.dns_remote !== draft.dns_remote ||
 		saved.direct_domains !== draft.direct_domains ||
@@ -215,6 +223,12 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 			const transport: NodeTransport =
 				netRaw === 'ws' || netRaw === 'grpc' || netRaw === 'httpupgrade' ? netRaw : 'tcp';
 			const security: NodeSecurity = obj.tls === 'tls' ? 'tls' : 'none';
+			const alpn =
+				typeof obj.alpn === 'string'
+					? obj.alpn.trim()
+					: Array.isArray(obj.alpn)
+						? obj.alpn.map(x => String(x)).join(',')
+						: '';
 			return {
 				label: ps,
 				type: 'vmess',
@@ -227,10 +241,13 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				flow: '',
 				pbk: '',
 				sid: '',
-				fp: '',
+				fp: typeof obj.fp === 'string' ? obj.fp.trim() : '',
 				transport,
 				path: typeof obj.path === 'string' ? obj.path.trim() : '',
 				host,
+				alpn,
+				obfs: '',
+				obfs_password: '',
 				insecure: false,
 			};
 		}
@@ -278,6 +295,12 @@ export function parseShareLink(raw: string): Omit<HomeProxyNode, 'id'> | null {
 				transport,
 				path: u.searchParams.get('path') ?? u.searchParams.get('serviceName') ?? '',
 				host: u.searchParams.get('host') ?? '',
+				alpn: u.searchParams.get('alpn') ?? '',
+				obfs: proto === 'hysteria2' ? (u.searchParams.get('obfs') ?? '').toLowerCase() : '',
+				obfs_password:
+					proto === 'hysteria2'
+						? (u.searchParams.get('obfs-password') ?? u.searchParams.get('obfs_password') ?? '')
+						: '',
 				insecure: rawInsec === '1' || rawInsec.toLowerCase() === 'true',
 			};
 		}

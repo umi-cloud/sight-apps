@@ -39,8 +39,10 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		const base: HomeProxyConfig = {
 			enabled: true,
 			active_node: '',
+			outbound_mode: 'manual',
 			routing_mode: 'gfwlist',
 			proxy_mode: 'redirect_tproxy',
+			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
 			server_port: 443,
@@ -49,7 +51,6 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			sni: 'example.com',
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
-			adblock_ruleset: true,
 			direct_domains: '',
 			proxy_domains: '',
 			device_mode: 'all',
@@ -162,6 +163,21 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			ss_method: 'chacha20-ietf-poly1305',
 			secret: 'my:secret',
 		});
+
+		// Hysteria2 含 obfs=salamander、obfs-password 与 alpn
+		const hy2 = parseShareLink(
+			'hy2://hy-pass@hy.example.com:8443?sni=hy.example.com&obfs=salamander&obfs-password=s-key&alpn=h3#HY2-JP',
+		);
+		expect(hy2).toMatchObject({
+			label: 'HY2-JP',
+			type: 'hysteria2',
+			server: 'hy.example.com',
+			server_port: 8443,
+			secret: 'hy-pass',
+			obfs: 'salamander',
+			obfs_password: 's-key',
+			alpn: 'h3',
+		});
 	});
 
 	it('migrates legacy TSV, handles CIDR/multiline rules, DoH bootstrap, adblock toggle, and TUN device filtering', () => {
@@ -214,14 +230,22 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const gfwNoRulesDoc = JSON.parse(fs.readFileSync(gfwNoRules.config_path, 'utf8'));
 			expect(gfwNoRulesDoc.route.final).toBe('proxy');
 
-			// 准备规则集与多行域名/CIDR/域名型国内 DoH/adblock_ruleset=false
+			// 准备规则集并验证 gfwlist 下 DNS 与路由对称（geolocation-!cn 走 dns-remote，其余走 dns-domestic）
 			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-geolocation-!cn.srs'), 'srs');
 			const gfwWithRules = JSON.parse(runExec('render', {}, env));
 			const gfwWithRulesDoc = JSON.parse(fs.readFileSync(gfwWithRules.config_path, 'utf8'));
 			expect(gfwWithRulesDoc.route.final).toBe('direct');
+			expect(gfwWithRulesDoc.dns.final).toBe('dns-domestic');
+			expect(gfwWithRulesDoc.dns.independent_cache).toBe(true);
+			expect(gfwWithRulesDoc.dns.rules).toEqual(
+				expect.arrayContaining([{ rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' }]),
+			);
 			expect(gfwWithRulesDoc.route.rules).toEqual(
-				expect.arrayContaining([{ rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' }]),
+				expect.arrayContaining([
+					{ rule_set: 'geosite-geolocation-!cn', protocol: 'quic', action: 'reject' },
+					{ rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' },
+				]),
 			);
 
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
@@ -239,9 +263,9 @@ describe('sight-homeproxy logic & ucode engine', () => {
 					active_node: 'legacy-1',
 					routing_mode: 'bypass_cn',
 					proxy_mode: 'redirect_tproxy',
+					block_quic: true,
 					dns_domestic: 'https://dns.alidns.com/dns-query',
 					dns_remote: 'https://[2606:4700:4700::1111]/dns-query',
-					adblock_ruleset: false,
 					direct_domains: 'cn1.test\ncn2.test',
 					proxy_domains: 'openai.com\nclaude.ai',
 					device_mode: 'whitelist',
@@ -257,8 +281,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
-			// adblock_ruleset=false 时不挂载 adblock 规则集
-			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).not.toContain('adblock');
+			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载
+			expect(sbCfg.route.rule_set.map((r: { tag: string }) => r.tag)).toContain('adblock');
+			expect(sbCfg.dns.rules).toEqual(
+				expect.arrayContaining([{ rule_set: 'adblock', action: 'reject' }]),
+			);
+			// bypass_cn + block_quic=true 时在 ip_is_private 之后注入 QUIC reject
+			expect(sbCfg.route.rules).toEqual(
+				expect.arrayContaining([{ protocol: 'quic', action: 'reject' }]),
+			);
 			// 域名型国内 DoH 自动注入 IP 引导解析器避免循环依赖
 			expect(sbCfg.route.default_domain_resolver).toBe('dns-bootstrap');
 			expect(sbCfg.dns.servers.some((s: { tag: string }) => s.tag === 'dns-bootstrap')).toBe(true);
@@ -284,12 +315,14 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
 			expect(nftText).toContain('set cn_ipv4');
 			expect(nftText).toContain('ip daddr @cn_ipv4 return');
+			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
+			expect(nftText).toContain('meta nfproto != ipv4 return');
 			// 设备白名单含 CIDR 且同时作用于 dns_redirect 与 prerouting
 			const cidrMatches = nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
 			expect(cidrMatches.length).toBe(2);
 
-			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address
-			runExec('save-config', { proxy_mode: 'tun', adblock_ruleset: true }, env);
+			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + 关闭 QUIC 阻断
+			runExec('save-config', { proxy_mode: 'tun', block_quic: false }, env);
 			const rendered = JSON.parse(runExec('render', {}, env));
 			expect(rendered.ok).toBe(true);
 			const tunCfg = JSON.parse(fs.readFileSync(rendered.config_path, 'utf8'));
@@ -303,6 +336,61 @@ describe('sight-homeproxy logic & ucode engine', () => {
 					{ rule_set: 'adblock', action: 'reject' },
 				]),
 			);
+			expect(tunCfg.route.rules.some((r: { protocol?: string }) => r.protocol === 'quic')).toBe(
+				false,
+			);
+
+			// 删除 adblock.json 后自动跟随卸载 adblock 规则集
+			fs.unlinkSync(path.join(tmp, 'etc/ruleset/adblock.json'));
+			const noAbRender = JSON.parse(runExec('render', {}, env));
+			const noAbDoc = JSON.parse(fs.readFileSync(noAbRender.config_path, 'utf8'));
+			expect(noAbDoc.route.rule_set.map((r: { tag: string }) => r.tag)).not.toContain('adblock');
+
+			// 批量导入多行分享链接与 Clash YAML（含 Hysteria2 obfs + ALPN）并验证 urltest 自动故障切换渲染
+			const imported = JSON.parse(
+				runExec(
+					'import-links',
+					{
+						text: [
+							'proxies:',
+							'  - name: "HY2-Obfs"',
+							'    type: hysteria2',
+							'    server: 198.51.100.10',
+							'    port: 8443',
+							'    password: hy-secret',
+							'    sni: hy.example.com',
+							'    obfs: salamander',
+							'    obfs-password: obfs-pw',
+							'    alpn:',
+							'      - h3',
+							'  - { name: "VLESS-Flow", type: vless, server: 198.51.100.20, port: 443, uuid: "u-flow", tls: true, servername: "www.apple.com", client-fingerprint: "chrome", flow: "xtls-rprx-vision", reality-opts: { public-key: "PBK_FLOW", short-id: "12ab" } }',
+						].join('\n'),
+					},
+					env,
+				),
+			);
+			expect(imported.ok).toBe(true);
+			expect(imported.imported).toBe(2);
+
+			runExec('save-config', { proxy_mode: 'redirect_tproxy', outbound_mode: 'urltest' }, env);
+			const urltestRender = JSON.parse(runExec('render', {}, env));
+			const urltestDoc = JSON.parse(fs.readFileSync(urltestRender.config_path, 'utf8'));
+			expect(urltestDoc.outbounds[0]).toMatchObject({
+				type: 'urltest',
+				tag: 'proxy',
+				interval: '5m',
+			});
+			expect(urltestDoc.outbounds[0].outbounds.length).toBeGreaterThanOrEqual(3);
+			const hy2Ob = urltestDoc.outbounds.find((o: { type: string }) => o.type === 'hysteria2');
+			expect(hy2Ob).toMatchObject({
+				server: '198.51.100.10',
+				obfs: { type: 'salamander', password: 'obfs-pw' },
+				tls: { enabled: true, server_name: 'hy.example.com', alpn: ['h3'] },
+			});
+			const urltestNft = fs.readFileSync(urltestRender.nft_path, 'utf8');
+			expect(urltestNft).toContain('ip daddr { 198.51.100.10, 198.51.100.20 } return');
+			// 切回手动模式方便后续单节点删除断言
+			runExec('save-config', { outbound_mode: 'manual', proxy_mode: 'tun' }, env);
 
 			// 局部保存不覆盖未传入字段（enabled / active_node / sub_schedule），且校验非法 IP/CIDR 与空白名单
 			runExec('save-config', { routing_mode: 'global' }, env);
@@ -332,15 +420,43 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(afterDelCfg.enabled).toBe(false);
 			expect(JSON.parse(runExec('status', {}, env)).running).toBe(false);
 
-			// 诊断（服务已停止时 service_running=false）与 NDJSON 规则更新流
-			const diag = JSON.parse(runExec('diagnose', {}, env));
-			expect(diag.checks).toHaveLength(4);
+			// 诊断（7 项检查，含 TProxy + flow_offloading 冲突检测）与外网连通性探测 + NDJSON 规则更新流
+			const diag = JSON.parse(
+				runExec(
+					'diagnose',
+					{},
+					{ ...env, SIGHT_HOMEPROXY_FLOW_OFFLOAD: '1' },
+				),
+			);
+			expect(diag.checks).toHaveLength(7);
 			expect(diag.checks.find((c: { name: string }) => c.name === 'service_running')?.ok).toBe(false);
+			// TUN 模式下 flow_offload_compat 不冲突；切回 TProxy 应报冲突
+			expect(diag.checks.find((c: { name: string }) => c.name === 'flow_offload_compat')?.ok).toBe(true);
+			runExec('save-config', { proxy_mode: 'redirect_tproxy' }, env);
+			const diagTproxy = JSON.parse(
+				runExec('diagnose', {}, { ...env, SIGHT_HOMEPROXY_FLOW_OFFLOAD: '1' }),
+			);
+			expect(
+				diagTproxy.checks.find((c: { name: string }) => c.name === 'flow_offload_compat')?.ok,
+			).toBe(false);
+
+			const connStopped = JSON.parse(runExec('test-connectivity', {}, env));
+			expect(connStopped.ok).toBe(false);
+
 			const lines = runExec('update-rules', {}, env)
 				.trim()
 				.split('\n')
 				.map(l => JSON.parse(l));
 			expect(lines[lines.length - 1].type).toBe('done');
+			expect(lines[lines.length - 1].data.changed).toBe(3);
+
+			// 再次更新规则集内容未变时应跳过覆写与重载
+			const lines2 = runExec('update-rules', {}, env)
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(lines2[lines2.length - 1].data.changed).toBe(0);
+			expect(lines2[lines2.length - 1].data.updated).toBe(false);
 
 			// status 应返回规则集目录与 4 项规则集状态明细
 			const stRules = JSON.parse(runExec('status', {}, env));

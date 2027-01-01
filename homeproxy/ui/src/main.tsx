@@ -212,9 +212,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 		return commitConfigPatch(
 			{
+				outbound_mode: cfg.outbound_mode,
 				routing_mode: cfg.routing_mode,
 				proxy_mode: cfg.proxy_mode,
-				adblock_ruleset: cfg.adblock_ruleset,
+				block_quic: cfg.block_quic,
 				dns_domestic: cfg.dns_domestic.trim(),
 				dns_remote: cfg.dns_remote.trim(),
 				direct_domains: cfg.direct_domains,
@@ -249,9 +250,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		}
 		setDraft(prev => ({
 			...prev,
+			outbound_mode: savedCfg.outbound_mode,
 			routing_mode: savedCfg.routing_mode,
 			proxy_mode: savedCfg.proxy_mode,
-			adblock_ruleset: savedCfg.adblock_ruleset,
+			block_quic: savedCfg.block_quic,
 			dns_domestic: savedCfg.dns_domestic,
 			dns_remote: savedCfg.dns_remote,
 			direct_domains: savedCfg.direct_domains,
@@ -275,7 +277,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const handleSaveNode = async (draft: Omit<HomeProxyNode, 'id'>, editingId: string | null) => {
 		await busy.runBusy('save-node', async () => {
 			await api.action('save_node', editingId ? { ...draft, id: editingId } : draft);
-			if (editingId && savedCfg?.active_node === editingId && isActive) {
+			if (
+				isActive &&
+				(savedCfg?.outbound_mode === 'urltest' ||
+					(editingId != null && savedCfg?.active_node === editingId))
+			) {
 				await api.action('apply');
 			}
 			setEditingNode(null);
@@ -284,6 +290,33 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			await loadAll(false);
 		});
 	};
+
+	const handleImportLinks = async (text: string) => {
+		await busy.runBusy('save-node', async () => {
+			const res = await api.action<{ imported: number }>('import_links', { text });
+			if (isActive && savedCfg?.outbound_mode === 'urltest') {
+				await api.action('apply');
+			}
+			setEditingNode(null);
+			setShowNodeDrawer(false);
+			pushToast(tr('nodes.imported_count', { count: res.imported ?? 1 }), 'success');
+			await loadAll(false);
+		});
+	};
+
+	const handleTestConnectivity = () =>
+		busy.runBusy('connectivity', async () => {
+			try {
+				const res = await api.action<{ ok: boolean; latency_ms: number }>('test_connectivity');
+				if (res.ok) {
+					pushToast(tr('status.connectivity_ok', { ms: res.latency_ms }), 'success');
+				} else {
+					pushToast(tr('status.connectivity_fail'), 'warning');
+				}
+			} catch (err) {
+				pushToast(errorText(err), 'danger');
+			}
+		});
 
 	const handleSelectNode = (id: string) =>
 		busy.runBusy(`node:${id}`, async () => {
@@ -611,7 +644,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							!canStart && !status.running
 								? tr('status.add_node_first')
 								: [
-										activeNodeLabel ? tr('status.active_node', { name: activeNodeLabel }) : '',
+										(savedCfg?.outbound_mode ?? status.outbound_mode) === 'urltest'
+											? tr('status.outbound_urltest')
+											: activeNodeLabel
+												? tr('status.active_node', { name: activeNodeLabel })
+												: '',
 										tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy']),
 										status.running && status.rss_bytes > 0
 											? formatBytes(status.rss_bytes)
@@ -628,6 +665,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							<div class="flex flex-wrap gap-1.5">
 								{status.running ? (
 									<>
+										<button
+											type="button"
+											disabled={busy.anyBusy}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void handleTestConnectivity()}
+										>
+											{tr('action.test_connectivity')}
+										</button>
 										<button
 											type="button"
 											disabled={busy.anyBusy}
@@ -827,6 +872,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					setEditingNode(null);
 				}}
 				onSave={handleSaveNode}
+				onImportLinks={handleImportLinks}
 			/>
 
 			<ConfirmModal

@@ -6,6 +6,7 @@ import * as fs from 'fs';
 
 const ALLOWED_ROUTING = { gfwlist: true, global: true, bypass_cn: true, direct: true };
 const ALLOWED_PROXY = { redirect_tproxy: true, tun: true };
+const ALLOWED_OUTBOUND_MODE = { manual: true, urltest: true };
 const ALLOWED_TYPES = { vless: true, vmess: true, trojan: true, shadowsocks: true, hysteria2: true };
 const ALLOWED_SEC = { '': true, tls: true, reality: true, none: true };
 const ALLOWED_TRANS = { tcp: true, ws: true, grpc: true, httpupgrade: true };
@@ -17,8 +18,10 @@ function create_storage(c, paths) {
 		return {
 			enabled: false,
 			active_node: '',
+			outbound_mode: 'manual',
 			routing_mode: 'bypass_cn',
 			proxy_mode: 'redirect_tproxy',
+			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
 			server_port: 443,
@@ -27,7 +30,6 @@ function create_storage(c, paths) {
 			sni: '',
 			dns_domestic: '223.5.5.5',
 			dns_remote: 'https://1.1.1.1/dns-query',
-			adblock_ruleset: true,
 			direct_domains: '',
 			proxy_domains: '',
 			device_mode: 'all',
@@ -44,10 +46,14 @@ function create_storage(c, paths) {
 		d.enabled = raw.enabled === true;
 		if (type(raw.active_node) == 'string')
 			d.active_node = trim(raw.active_node);
+		if (type(raw.outbound_mode) == 'string' && ALLOWED_OUTBOUND_MODE[raw.outbound_mode])
+			d.outbound_mode = raw.outbound_mode;
 		if (type(raw.routing_mode) == 'string' && ALLOWED_ROUTING[raw.routing_mode])
 			d.routing_mode = raw.routing_mode;
 		if (type(raw.proxy_mode) == 'string' && ALLOWED_PROXY[raw.proxy_mode])
 			d.proxy_mode = raw.proxy_mode;
+		if (type(raw.block_quic) == 'bool')
+			d.block_quic = raw.block_quic;
 		if (type(raw.outbound_type) == 'string' && ALLOWED_TYPES[raw.outbound_type])
 			d.outbound_type = raw.outbound_type;
 		if (type(raw.server) == 'string')
@@ -67,8 +73,6 @@ function create_storage(c, paths) {
 			d.dns_domestic = trim(raw.dns_domestic);
 		if (type(raw.dns_remote) == 'string' && length(trim(raw.dns_remote)) > 0)
 			d.dns_remote = trim(raw.dns_remote);
-		if (type(raw.adblock_ruleset) == 'bool')
-			d.adblock_ruleset = raw.adblock_ruleset;
 		if (type(raw.direct_domains) == 'string')
 			d.direct_domains = raw.direct_domains;
 		if (type(raw.proxy_domains) == 'string')
@@ -117,6 +121,9 @@ function create_storage(c, paths) {
 			transport: tr,
 			path: (type(raw.path) == 'string') ? trim(raw.path) : '',
 			host: (type(raw.host) == 'string') ? trim(raw.host) : '',
+			alpn: (type(raw.alpn) == 'string') ? trim(raw.alpn) : '',
+			obfs: (type(raw.obfs) == 'string') ? lc(trim(raw.obfs)) : '',
+			obfs_password: (type(raw.obfs_password) == 'string') ? raw.obfs_password : '',
 			insecure: raw.insecure === true,
 			sub_id: (type(raw.sub_id) == 'string' && length(trim(raw.sub_id)) > 0) ? trim(raw.sub_id) : null,
 		};

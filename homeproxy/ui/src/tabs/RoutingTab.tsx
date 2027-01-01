@@ -10,7 +10,13 @@ import {
 	ToggleGroup,
 } from '@sight/sdk';
 import { RouteIcon } from '../icons';
-import { validateRoutingConfig, type HomeProxyConfig, type ProxyMode, type RoutingMode } from '../logic';
+import {
+	validateRoutingConfig,
+	type HomeProxyConfig,
+	type OutboundMode,
+	type ProxyMode,
+	type RoutingMode,
+} from '../logic';
 
 interface RoutingTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -88,14 +94,22 @@ export function RoutingTab({
 						/>
 					</SettingRow>
 
-					<SettingRow
-						label={tr('field.adblock_ruleset')}
-						description={tr('field.adblock_ruleset_desc')}
-					>
+					<SettingRow label={tr('field.outbound_mode')} description={tr('field.outbound_mode_desc')}>
+						<ToggleGroup<OutboundMode>
+							value={cfg.outbound_mode}
+							onChange={outbound_mode => onChange({ ...cfg, outbound_mode })}
+							items={[
+								{ id: 'manual', label: tr('outbound.manual') },
+								{ id: 'urltest', label: tr('outbound.urltest') },
+							]}
+						/>
+					</SettingRow>
+
+					<SettingRow label={tr('field.block_quic')} description={tr('field.block_quic_desc')}>
 						<Switch
-							checked={cfg.adblock_ruleset}
-							onChange={checked => onChange({ ...cfg, adblock_ruleset: checked })}
-							ariaLabel={tr('field.adblock_ruleset')}
+							checked={cfg.block_quic}
+							onChange={checked => onChange({ ...cfg, block_quic: checked })}
+							ariaLabel={tr('field.block_quic')}
 						/>
 					</SettingRow>
 				</div>

@@ -79,6 +79,39 @@ function safe_unlink(path) {
 	fs.unlink(path);
 }
 
+// 逐块比对两文件内容是否完全一致（先比大小再 64KB 分块，零子进程开销、低内存）
+function files_equal(path_a, path_b) {
+	let sa = fs.stat(path_a);
+	let sb = fs.stat(path_b);
+	if (!sa || !sb || sa.type != 'file' || sb.type != 'file')
+		return false;
+	if (sa.size != sb.size)
+		return false;
+	if (sa.size == 0)
+		return true;
+	let fa = fs.open(path_a, 'r');
+	let fb = fs.open(path_b, 'r');
+	if (!fa || !fb) {
+		if (fa) fa.close();
+		if (fb) fb.close();
+		return false;
+	}
+	let eq = true;
+	while (true) {
+		let ca = fa.read(65536);
+		let cb = fb.read(65536);
+		if (ca != cb) {
+			eq = false;
+			break;
+		}
+		if (ca == null || length(ca) == 0)
+			break;
+	}
+	fa.close();
+	fb.close();
+	return eq;
+}
+
 function with_lock(lock_path, fn, timeout_ms) {
 	mkdir_p(fs.dirname(lock_path));
 	// 使用 'ae'（O_CLOEXEC | O_APPEND | O_CREAT），确保子进程绝不继承锁文件描述符，避免父进程被强杀后孤儿进程永久占锁
@@ -244,6 +277,9 @@ function download_file(url, dest_path, opts) {
 	let proxy_url = (opts && type(opts.proxy) == 'string' && match(opts.proxy, /^(socks5h?|http):\/\/127\.0\.0\.1:[0-9]{1,5}$/))
 		? opts.proxy
 		: null;
+	let user_agent = (opts && type(opts.user_agent) == 'string' && length(trim(opts.user_agent)) > 0 && !match(opts.user_agent, /[[:cntrl:]]/))
+		? trim(opts.user_agent)
+		: null;
 	let dir = fs.dirname(dest_path);
 	mkdir_p(dir);
 	let tmp = sprintf('%s/.dl.%s', dir, unique_suffix());
@@ -263,6 +299,10 @@ function download_file(url, dest_path, opts) {
 			'--speed-time', '12',
 			'--max-filesize', '' + max_bytes,
 		];
+		if (user_agent) {
+			push(argv, '-A');
+			push(argv, user_agent);
+		}
 		if (proxy_url) {
 			push(argv, '--proxy');
 			push(argv, proxy_url);
@@ -275,7 +315,12 @@ function download_file(url, dest_path, opts) {
 			return { ok: false, error: trim(r.stdout) || ('curl exited with code ' + rc) };
 		}
 	} else if (uclient && !proxy_url) {
-		let argv = [uclient, '-q', '-T', '' + timeout_sec, '-O', tmp, '--', url];
+		let argv = [uclient, '-q', '-T', '' + timeout_sec];
+		if (user_agent) {
+			push(argv, '-U');
+			push(argv, user_agent);
+		}
+		push(argv, '-O', tmp, '--', url);
 		let r = exec_capture(argv, { merge_stderr: true });
 		rc = r.code;
 		if (rc != 0) {
@@ -447,6 +492,7 @@ return {
 	read_stdin_json,
 	mkdir_p,
 	safe_unlink,
+	files_equal,
 	with_lock,
 	write_file_atomic,
 	read_json_file,

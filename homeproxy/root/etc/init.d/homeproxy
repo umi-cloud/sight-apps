@@ -85,6 +85,9 @@ has_valid_outbound_server() {
 					if (o?.tag == "proxy" && type(o?.server) == "string" && length(trim(o.server)) > 0) {
 						exit(0);
 					}
+					if (o?.tag == "proxy" && o?.type == "urltest" && type(o?.outbounds) == "array" && length(o.outbounds) > 0) {
+						exit(0);
+					}
 				}
 			} catch (e) {}
 			exit(1);

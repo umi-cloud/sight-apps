@@ -38,6 +38,7 @@
       "diagnose": ["/usr/libexec/sight/homeproxy", "diagnose"],
       "nodes": ["/usr/libexec/sight/homeproxy", "nodes"],
       "save_node": ["/usr/libexec/sight/homeproxy", "save-node"],
+      "import_links": ["/usr/libexec/sight/homeproxy", "import-links"],
       "delete_node": ["/usr/libexec/sight/homeproxy", "delete-node"],
       "select_node": ["/usr/libexec/sight/homeproxy", "select-node"],
       "subscriptions": ["/usr/libexec/sight/homeproxy", "subscriptions"],
@@ -46,6 +47,7 @@
       "sync_subscriptions": ["/usr/libexec/sight/homeproxy", "sync-subscriptions"],
       "sync_subscriptions_stream": ["/usr/libexec/sight/homeproxy", "sync-subscriptions-stream"],
       "test_node": ["/usr/libexec/sight/homeproxy", "test-node"],
+      "test_connectivity": ["/usr/libexec/sight/homeproxy", "test-connectivity"],
       "logs": ["/usr/libexec/sight/homeproxy", "logs"],
       "update_rules": ["/usr/libexec/sight/homeproxy", "update-rules"]
     },

@@ -20,6 +20,9 @@ const DIAG_LABEL_KEYS: Record<string, string> = {
 	nftables_rules: 'diag.nftables_rules',
 	generated_config: 'diag.generated_config',
 	service_running: 'diag.service_running',
+	dns_listener: 'diag.dns_listener',
+	proxy_connectivity: 'diag.proxy_connectivity',
+	flow_offload_compat: 'diag.flow_offload_compat',
 };
 
 const RULESET_DESC_KEYS: Record<string, string> = {
@@ -236,7 +239,13 @@ export function MaintenanceTab({
 										<div class="truncate text-xs text-muted">{key ? tr(key) : item.name}</div>
 										<div class="mt-1.5">
 											<span class="sight-badge" data-tone={item.ok ? 'success' : 'danger'}>
-												{item.ok ? tr('diag.ok') : tr('diag.fail')}
+												{item.ok
+													? item.name === 'proxy_connectivity' && (item.latency_ms ?? 0) > 0
+														? tr('nodes.latency_ms', { ms: item.latency_ms ?? 0 })
+														: tr('diag.ok')
+													: item.name === 'flow_offload_compat'
+														? tr('diag.flow_offload_conflict')
+														: tr('diag.fail')}
 											</span>
 										</div>
 									</div>

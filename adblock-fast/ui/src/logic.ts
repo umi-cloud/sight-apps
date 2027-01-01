@@ -13,6 +13,14 @@ export interface AdblockConfig {
 	allowed_custom: string;
 }
 
+export interface SourceStat {
+	ok: boolean;
+	cached: boolean;
+	count: number;
+	updated_ts: number;
+	error: string;
+}
+
 export interface AdblockStatus {
 	enabled: boolean;
 	paused: boolean;
@@ -22,6 +30,7 @@ export interface AdblockStatus {
 	homeproxy_active: boolean;
 	blocked_domains: number;
 	last_updated_ts: number;
+	source_stats?: Record<string, SourceStat>;
 }
 
 export const PRESET_SOURCES = ['anti-ad', 'oisd-small', 'adguard-dns'] as const;

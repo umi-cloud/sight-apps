@@ -7,12 +7,12 @@ import {
 	INPUT_CLS,
 	SecretInput,
 	Switch,
+	TEXTAREA_CLS,
 	errorText,
 	isValidPort,
 	pushToast,
 } from '@sight/sdk';
 import {
-	parseShareLink,
 	usesPasswordAuth,
 	type HomeProxyNode,
 	type NodeSecurity,
@@ -36,6 +36,9 @@ export const EMPTY_NODE_DRAFT: Omit<HomeProxyNode, 'id'> = {
 	transport: 'tcp',
 	path: '',
 	host: '',
+	alpn: '',
+	obfs: '',
+	obfs_password: '',
 	insecure: false,
 };
 
@@ -57,6 +60,9 @@ function normalizeDraftFromNode(node: HomeProxyNode | null): Omit<HomeProxyNode,
 		transport: node.transport ?? 'tcp',
 		path: node.path ?? '',
 		host: node.host ?? '',
+		alpn: node.alpn ?? '',
+		obfs: node.obfs ?? '',
+		obfs_password: node.obfs_password ?? '',
 		insecure: Boolean(node.insecure),
 	};
 }
@@ -68,6 +74,7 @@ interface NodeDrawerProps {
 	busy: boolean;
 	onClose: () => void;
 	onSave: (draft: Omit<HomeProxyNode, 'id'>, editingId: string | null) => Promise<void>;
+	onImportLinks: (text: string) => Promise<void>;
 }
 
 export function NodeDrawer({
@@ -77,6 +84,7 @@ export function NodeDrawer({
 	busy,
 	onClose,
 	onSave,
+	onImportLinks,
 }: NodeDrawerProps) {
 	const initial = useMemo(() => normalizeDraftFromNode(editingNode), [editingNode]);
 	const [draft, setDraft] = useState<Omit<HomeProxyNode, 'id'>>(initial);
@@ -117,6 +125,9 @@ export function NodeDrawer({
 					fp: '',
 					path: '',
 					host: '',
+					alpn: '',
+					obfs: '',
+					obfs_password: '',
 					sni: '',
 					insecure: false,
 				};
@@ -146,24 +157,22 @@ export function NodeDrawer({
 				flow: nextType === 'vless' ? prev.flow : '',
 				pbk: nextType === 'vless' && nextSec === 'reality' ? prev.pbk : '',
 				sid: nextType === 'vless' && nextSec === 'reality' ? prev.sid : '',
+				obfs: '',
+				obfs_password: '',
 			};
 		});
 	};
 
 	const handleImportLink = async () => {
-		const parsed = parseShareLink(shareLink);
-		if (!parsed) {
-			const msg = tr('error.invalid_link');
-			setImportError(msg);
-			pushToast(msg, 'danger');
-			return;
-		}
+		const raw = shareLink.trim();
+		if (!raw) return;
 		setImportError(null);
 		setSubmitError(null);
 		try {
-			await onSave(parsed, null);
+			await onImportLinks(raw);
 		} catch (err) {
 			const msg = errorText(err);
+			setImportError(msg);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}
@@ -191,6 +200,12 @@ export function NodeDrawer({
 					fp: (draft.fp ?? '').trim(),
 					path: (draft.path ?? '').trim(),
 					host: (draft.host ?? '').trim(),
+					alpn: (draft.alpn ?? '').trim(),
+					obfs: draft.type === 'hysteria2' ? (draft.obfs ?? '').trim() : '',
+					obfs_password:
+						draft.type === 'hysteria2' && draft.obfs === 'salamander'
+							? (draft.obfs_password ?? '')
+							: '',
 				},
 				editingNode?.id ?? null,
 			);
@@ -235,24 +250,26 @@ export function NodeDrawer({
 						class="rounded-lg border border-border-subtle bg-surface-muted p-3"
 					>
 						<FormField label={tr('field.share_link')} error={importError ?? undefined} asGroup>
-							<div class="flex items-center gap-2">
-								<input
-									type="text"
-									class={`${INPUT_CLS} flex-1 font-mono`}
-									placeholder="vless:// / vmess:// / trojan:// / hy2:// / ss://"
+							<div class="space-y-2">
+								<textarea
+									rows={2}
+									class={`${TEXTAREA_CLS} font-mono`}
+									placeholder={tr('field.share_link_placeholder')}
 									value={shareLink}
 									onInput={e => {
-										setShareLink((e.target as HTMLInputElement).value);
+										setShareLink((e.target as HTMLTextAreaElement).value);
 										if (importError) setImportError(null);
 									}}
 								/>
-								<button
-									type="submit"
-									disabled={busy || shareLink.trim() === ''}
-									class={`${BTN_DEFAULT_CLS} shrink-0`}
-								>
-									{tr('action.import')}
-								</button>
+								<div class="flex justify-end">
+									<button
+										type="submit"
+										disabled={busy || shareLink.trim() === ''}
+										class={BTN_DEFAULT_CLS}
+									>
+										{tr('action.import')}
+									</button>
+								</div>
 							</div>
 						</FormField>
 					</form>
@@ -473,6 +490,46 @@ export function NodeDrawer({
 											</FormField>
 										)}
 									</>
+								)}
+
+								{draft.type === 'hysteria2' && (
+									<>
+										<FormField label={tr('field.obfs')}>
+											<select
+												class={INPUT_CLS}
+												value={draft.obfs || ''}
+												onChange={e =>
+													setDraft({ ...draft, obfs: (e.target as HTMLSelectElement).value })
+												}
+											>
+												<option value="">{tr('field.obfs_none')}</option>
+												<option value="salamander">salamander</option>
+											</select>
+										</FormField>
+										{draft.obfs === 'salamander' && (
+											<FormField label={tr('field.obfs_password')}>
+												<SecretInput
+													value={draft.obfs_password ?? ''}
+													mono
+													onInput={obfs_password => setDraft({ ...draft, obfs_password })}
+												/>
+											</FormField>
+										)}
+									</>
+								)}
+
+								{draft.security !== 'none' && (
+									<FormField label={tr('field.alpn')}>
+										<input
+											type="text"
+											class={`${INPUT_CLS} font-mono`}
+											placeholder="h2,http/1.1"
+											value={draft.alpn ?? ''}
+											onInput={e =>
+												setDraft({ ...draft, alpn: (e.target as HTMLInputElement).value })
+											}
+										/>
+									</FormField>
 								)}
 
 								{draft.security !== 'none' && draft.security !== 'reality' && (

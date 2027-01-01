@@ -47,6 +47,7 @@ const BODY_CMDS = {
 	'save-rules-schedule': true,
 	'service': true,
 	'save-node': true,
+	'import-links': true,
 	'delete-node': true,
 	'select-node': true,
 	'save-subscription': true,
@@ -89,6 +90,9 @@ switch (cmd) {
 	case 'save-node':
 		c.emit_json(rt.cmd_save_node(body));
 		break;
+	case 'import-links':
+		c.emit_json(rt.cmd_import_links(body));
+		break;
 	case 'delete-node':
 		c.emit_json(rt.cmd_delete_node(body));
 		break;
@@ -112,6 +116,9 @@ switch (cmd) {
 		break;
 	case 'test-node':
 		c.emit_json(rt.cmd_test_node(body));
+		break;
+	case 'test-connectivity':
+		c.emit_json(rt.cmd_test_connectivity());
 		break;
 	case 'logs':
 		c.emit_json(rt.cmd_logs(body));

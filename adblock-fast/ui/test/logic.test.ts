@@ -111,7 +111,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 		};
 
 		try {
-			// 1. 多行自定义域名 + 子域名白名单例外 + 多 LAN force_dns
+			// 1. 多行自定义域名 + 子域名白名单例外 + 父域白名单排除子域 + 多 LAN force_dns
 			const res1 = JSON.parse(
 				runExec(
 					'apply',
@@ -122,7 +122,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 						schedule: 'daily',
 						schedule_hour: 3,
 						sources: 'anti-ad,My "Quoted" Source|https://example.com/q.txt',
-						blocked_custom: 'tracker.test.local\nad.test.local',
+						blocked_custom: 'tracker.test.local\nad.test.local\nsub.keep.test.local',
 						allowed_custom: 'api.tracker.test.local\nkeep.test.local',
 					},
 					env,
@@ -132,13 +132,16 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 
 			// 校验 config 往返无转义破坏且保留空 sources 能力
 			const loadedCfg = JSON.parse(runExec('config', {}, env));
-			expect(loadedCfg.blocked_custom).toBe('tracker.test.local\nad.test.local');
+			expect(loadedCfg.blocked_custom).toBe('tracker.test.local\nad.test.local\nsub.keep.test.local');
 			expect(loadedCfg.sources).toContain('My "Quoted" Source|https://example.com/q.txt');
 
 			const dnsmasqText = fs.readFileSync(path.join(dnsmasqDir, 'sight-adblock.conf'), 'utf8');
 			expect(dnsmasqText).toContain('local=/tracker.test.local/');
 			expect(dnsmasqText).toContain('local=/ad.test.local/');
+			// 父域 keep.test.local 在白名单中，其子域 sub.keep.test.local 不应生成 local= 拦截（与 check-domain 一致）
+			expect(dnsmasqText).not.toContain('local=/sub.keep.test.local/');
 			expect(dnsmasqText).toContain('server=/api.tracker.test.local/#');
+			expect(dnsmasqText).toContain('server=/keep.test.local/#');
 			expect(dnsmasqText).not.toContain('tracker.test.localnad.test.local');
 
 			const nftText = fs.readFileSync(nftFile, 'utf8');
@@ -226,16 +229,17 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 		}
 	});
 
-	it('streams 50k domains quickly and filters dirty lines over real HTTP', async () => {
+	it('streams 50k domains quickly, prunes redundant subdomains, caches per source, and validates dnsmasq rollback', async () => {
+		let failList = false;
 		const server = http.createServer((req, res) => {
 			if (req.url === '/html-blocked') {
 				res.writeHead(200, { 'Content-Type': 'text/html' });
 				res.end('<!DOCTYPE html><html><body>Cloudflare challenge</body></html>');
 				return;
 			}
-			if (req.url === '/missing') {
-				res.writeHead(404);
-				res.end('not found');
+			if (req.url === '/missing' || (req.url === '/list.txt' && failList)) {
+				res.writeHead(503);
+				res.end('unavailable');
 				return;
 			}
 			res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -248,6 +252,9 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 					'@@||exception.adblock.test^',
 					'local=/bypass.dnsmasq.test/#',
 					'0.0.0.0 ads.hosts.test',
+					'0.0.0.0 sub1.ads.hosts.test',
+					'0.0.0.0 deep.sub1.ads.hosts.test',
+					'0.0.0.0 ads-cdn.hosts.test',
 					'||track.adblock.test^$third-party',
 					'||skip-rewrite.test^$dnsrewrite=1.2.3.4',
 					'local=/banner.dnsmasq.test/',
@@ -255,6 +262,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 					'plain.example.net',
 					'a..invalid.test',
 					'allowed.example.net',
+					'sub.allowed.example.net',
 				].join('\n'),
 			);
 		});
@@ -267,6 +275,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 			SIGHT_ADBLOCK_MOCK: '0',
 			SIGHT_ADBLOCK_LIB_DIR: LIB_DIR,
 			SIGHT_ADBLOCK_DIR: path.join(tmp, 'etc'),
+			SIGHT_ADBLOCK_CACHE_DIR: path.join(tmp, 'cache'),
 			SIGHT_ADBLOCK_DNSMASQ_DIR: path.join(tmp, 'dnsmasq.d'),
 			SIGHT_HOMEPROXY_CONF: path.join(tmp, 'missing-hp.json'),
 			SIGHT_ADBLOCK_CRON_FILE: path.join(tmp, 'crontabs/root'),
@@ -296,10 +305,15 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 				true,
 			);
 			expect(frames[frames.length - 1].type).toBe('done');
-			expect(frames[frames.length - 1].data.blocked_domains).toBe(5);
+			// 冗余子域 sub1.ads.hosts.test & deep.sub1.ads.hosts.test 被父域 ads.hosts.test 剪枝，
+			// 同级连字符域 ads-cdn.hosts.test 必须保留，allowed.example.net 及其子域 sub.allowed.example.net 均被白名单排除
+			expect(frames[frames.length - 1].data.blocked_domains).toBe(6);
 
 			const conf = fs.readFileSync(path.join(tmp, 'dnsmasq.d/sight-adblock.conf'), 'utf8');
 			expect(conf).toContain('local=/ads.hosts.test/');
+			expect(conf).toContain('local=/ads-cdn.hosts.test/');
+			expect(conf).not.toContain('local=/sub1.ads.hosts.test/');
+			expect(conf).not.toContain('local=/deep.sub1.ads.hosts.test/');
 			expect(conf).toContain('local=/track.adblock.test/');
 			expect(conf).toContain('local=/banner.dnsmasq.test/');
 			expect(conf).toContain('local=/server.dnsmasq.test/');
@@ -311,8 +325,60 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 			expect(conf).not.toContain('skip-rewrite.test');
 			expect(conf).not.toContain('a..invalid.test');
 			expect(conf).not.toContain('local=/allowed.example.net/');
+			expect(conf).not.toContain('local=/sub.allowed.example.net/');
 
-			// 50,000 域名流式物化性能基线（应在 1 秒内完成）
+			// 校验 status 返回分源统计
+			const stAfter = JSON.parse(runUcodeScriptSync(SCRIPT, ['status'], {}, env));
+			expect(stAfter.source_stats[url]).toMatchObject({ ok: true, cached: false });
+			expect(stAfter.source_stats[url].count).toBeGreaterThan(0);
+
+			// 再次更新列表内容完全一致时跳过覆写与服务重启
+			const { stdout: out2 } = await runUcodeScriptAsync(SCRIPT, ['update-lists'], undefined, env);
+			const frames2 = out2
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(frames2[frames2.length - 1].data.unchanged).toBe(true);
+			expect(frames2[frames2.length - 1].data.updated).toBe(false);
+
+			// 单源临时故障时自动沿用该源 RAM 缓存并标记 failed_sources + source_stats.cached=true
+			failList = true;
+			const { stdout: out3 } = await runUcodeScriptAsync(SCRIPT, ['update-lists'], undefined, env);
+			const frames3 = out3
+				.trim()
+				.split('\n')
+				.map(l => JSON.parse(l));
+			expect(frames3[frames3.length - 1].type).toBe('done');
+			expect(frames3[frames3.length - 1].data.failed_sources).toEqual(['Custom List']);
+			expect(frames3[frames3.length - 1].data.blocked_domains).toBe(6);
+			const stCached = JSON.parse(runUcodeScriptSync(SCRIPT, ['status'], {}, env));
+			expect(stCached.source_stats[url]).toMatchObject({ ok: false, cached: true });
+			failList = false;
+
+			// dnsmasq --test 校验失败时自动回滚原 sight-adblock.conf，防止破坏路由器 DNS
+			const fakeBinDir = path.join(tmp, 'bin');
+			fs.mkdirSync(fakeBinDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(fakeBinDir, 'dnsmasq'),
+				'#!/bin/sh\necho "bad syntax" >&2\nexit 1\n',
+				{ mode: 0o755 },
+			);
+			const beforeConf = fs.readFileSync(path.join(tmp, 'dnsmasq.d/sight-adblock.conf'), 'utf8');
+			expect(() =>
+				runUcodeScriptSync(
+					SCRIPT,
+					['apply'],
+					{ blocked_custom: 'new-bad-trigger.test' },
+					{ ...env, PATH: `${fakeBinDir}:${process.env.PATH || ''}` },
+				),
+			).toThrow();
+			expect(fs.readFileSync(path.join(tmp, 'dnsmasq.d/sight-adblock.conf'), 'utf8')).toBe(
+				beforeConf,
+			);
+			// 还原配置中的 blocked_custom 供后续性能基线测试
+			runUcodeScriptSync(SCRIPT, ['apply'], { blocked_custom: '' }, env);
+
+			// 50,000 域名流式物化性能基线（应在 3 秒内完成）
 			const bulk = Array.from({ length: 50000 }, (_, i) => `ad-${i}.bulk.test`).join('\n') + '\n';
 			fs.writeFileSync(path.join(tmp, 'etc', 'blocked_domains.txt'), bulk);
 			const t0 = Date.now();
@@ -323,7 +389,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 			const bulkStatus = JSON.parse(runUcodeScriptSync(SCRIPT, ['status'], {}, env));
 			expect(bulkStatus.blocked_domains).toBe(50000);
 
-			// 预设源多镜像回退：命中 HTML 挑战页或 404 时自动跳过并切到可用镜像
+			// 预设源多镜像回退：命中 HTML 挑战页或 503 时自动跳过并切到可用镜像
 			runUcodeScriptSync(SCRIPT, ['apply'], { sources: 'anti-ad' }, env);
 			const mirrorEnv = {
 				...env,
@@ -335,7 +401,7 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 				.split('\n')
 				.map(l => JSON.parse(l));
 			expect(mFrames[mFrames.length - 1].type).toBe('done');
-			expect(mFrames[mFrames.length - 1].data.blocked_domains).toBe(5);
+			expect(mFrames[mFrames.length - 1].data.blocked_domains).toBe(6);
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });

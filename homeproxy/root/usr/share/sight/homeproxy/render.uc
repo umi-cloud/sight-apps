@@ -1,6 +1,6 @@
 // Sight HomeProxy sing-box JSON 与 nftables 规则渲染器：
-// - 完整支持 VLESS Reality/Vision、VMess、Trojan、Shadowsocks、Hysteria2
-// - 精确处理 IPv6 节点/DNS、DoH 防环回、adblock_ruleset 开关、TUN/TProxy 双模式设备控制（含 CIDR）
+// - 完整支持 VLESS Reality/Vision、VMess、Trojan、Shadowsocks、Hysteria2（含 obfs/ALPN）与 urltest 自动故障切换
+// - 自动跟随 Adblock-Fast 规则集存在状态、gfwlist 路由/DNS 对称分流、QUIC 代理侧阻断与 IPv4/IPv6 设备边界一致
 // - 先写入临时文件并通过 sing-box check / nft -c -f 校验后再原子替换生产文件
 'use strict';
 
@@ -113,6 +113,9 @@ function create_renderer(c, paths, storage, parser) {
 			transport: 'tcp',
 			path: '',
 			host: '',
+			alpn: '',
+			obfs: '',
+			obfs_password: '',
 			insecure: false,
 		};
 		if (length(cfg.active_node) > 0) {
@@ -126,7 +129,8 @@ function create_renderer(c, paths, storage, parser) {
 		return target;
 	}
 
-	function build_proxy_outbound(node) {
+	function build_proxy_outbound(node, outbound_tag) {
+		let tag = outbound_tag || 'proxy';
 		let otype = node.type || 'vless';
 		let srv = node.server || '';
 		let port = int(node.server_port || 443);
@@ -134,6 +138,7 @@ function create_renderer(c, paths, storage, parser) {
 		let sni = (node.sni && length(node.sni) > 0) ? node.sni : srv;
 		let sec = lc(trim(node.security || ''));
 		let tr = lc(trim(node.transport || 'tcp'));
+		let alpn_list = parse_csv_tokens(node.alpn || '');
 
 		let attach_tls = (obj, eff_sec) => {
 			if (eff_sec == 'reality' && node.pbk && length(node.pbk) > 0) {
@@ -143,12 +148,16 @@ function create_renderer(c, paths, storage, parser) {
 					utls: { enabled: true, fingerprint: (node.fp && length(node.fp) > 0) ? node.fp : 'chrome' },
 					reality: { enabled: true, public_key: node.pbk, short_id: node.sid || '' },
 				};
+				if (length(alpn_list) > 0)
+					obj.tls.alpn = alpn_list;
 			} else if (eff_sec == 'tls') {
 				let tls = { enabled: true, server_name: sni };
 				if (node.insecure === true)
 					tls.insecure = true;
 				if (node.fp && length(node.fp) > 0)
 					tls.utls = { enabled: true, fingerprint: node.fp };
+				if (length(alpn_list) > 0)
+					tls.alpn = alpn_list;
 				obj.tls = tls;
 			}
 		};
@@ -172,7 +181,7 @@ function create_renderer(c, paths, storage, parser) {
 		if (otype == 'shadowsocks') {
 			return {
 				type: 'shadowsocks',
-				tag: 'proxy',
+				tag,
 				server: srv,
 				server_port: port,
 				method: (node.ss_method && length(node.ss_method) > 0) ? node.ss_method : '2022-blake3-aes-128-gcm',
@@ -180,24 +189,26 @@ function create_renderer(c, paths, storage, parser) {
 			};
 		}
 		if (otype == 'trojan') {
-			let obj = { type: 'trojan', tag: 'proxy', server: srv, server_port: port, password: secret };
+			let obj = { type: 'trojan', tag, server: srv, server_port: port, password: secret };
 			attach_tls(obj, sec || 'tls');
 			attach_transport(obj);
 			return obj;
 		}
 		if (otype == 'hysteria2') {
-			let obj = { type: 'hysteria2', tag: 'proxy', server: srv, server_port: port, password: secret };
+			let obj = { type: 'hysteria2', tag, server: srv, server_port: port, password: secret };
+			if (node.obfs == 'salamander' && node.obfs_password && length(node.obfs_password) > 0)
+				obj.obfs = { type: 'salamander', password: node.obfs_password };
 			attach_tls(obj, 'tls');
 			return obj;
 		}
 		if (otype == 'vmess') {
-			let obj = { type: 'vmess', tag: 'proxy', server: srv, server_port: port, uuid: secret, security: 'auto' };
+			let obj = { type: 'vmess', tag, server: srv, server_port: port, uuid: secret, security: 'auto' };
 			attach_tls(obj, sec || 'none');
 			attach_transport(obj);
 			return obj;
 		}
 		// 默认 VLESS
-		let obj = { type: 'vless', tag: 'proxy', server: srv, server_port: port, uuid: secret };
+		let obj = { type: 'vless', tag, server: srv, server_port: port, uuid: secret };
 		if (node.flow && length(node.flow) > 0)
 			obj.flow = node.flow;
 		let eff_sec = sec || ((node.pbk && length(node.pbk) > 0) ? 'reality' : 'tls');
@@ -244,24 +255,85 @@ function create_renderer(c, paths, storage, parser) {
 
 	function build_artifacts_content(cfg, nodes) {
 		let target = resolve_active_target(cfg, nodes);
-		let outbound = build_proxy_outbound(target);
+		let outbounds = [];
+		let server_ipv4_seen = {};
+		let server_ipv4s = [];
+		let collect_server_ip = (srv) => {
+			if (is_ipv4(srv) && !server_ipv4_seen[srv]) {
+				server_ipv4_seen[srv] = true;
+				push(server_ipv4s, srv);
+			}
+		};
+
+		let has_valid_server = false;
+		if (cfg.outbound_mode == 'urltest') {
+			let candidates = [];
+			let seen_id = {};
+			if (length(cfg.active_node) > 0) {
+				for (let n in nodes) {
+					if (n.id == cfg.active_node && length(trim(n.server || '')) > 0) {
+						push(candidates, n);
+						seen_id[n.id] = true;
+						break;
+					}
+				}
+			}
+			for (let n in nodes) {
+				if (length(candidates) >= 64)
+					break;
+				if (!seen_id[n.id] && length(trim(n.server || '')) > 0) {
+					push(candidates, n);
+					seen_id[n.id] = true;
+				}
+			}
+			if (length(candidates) >= 2) {
+				let member_tags = [];
+				let member_obs = [];
+				for (let i = 0; i < length(candidates); i++) {
+					let mtag = 'proxy-node-' + i;
+					push(member_tags, mtag);
+					push(member_obs, build_proxy_outbound(candidates[i], mtag));
+					collect_server_ip(candidates[i].server);
+				}
+				push(outbounds, {
+					type: 'urltest',
+					tag: 'proxy',
+					outbounds: member_tags,
+					url: 'https://www.gstatic.com/generate_204',
+					interval: '5m',
+					tolerance: 50,
+				});
+				for (let ob in member_obs)
+					push(outbounds, ob);
+				has_valid_server = true;
+			} else if (length(candidates) == 1) {
+				push(outbounds, build_proxy_outbound(candidates[0], 'proxy'));
+				collect_server_ip(candidates[0].server);
+				has_valid_server = true;
+			}
+		}
+		if (length(outbounds) == 0) {
+			push(outbounds, build_proxy_outbound(target, 'proxy'));
+			collect_server_ip(target.server);
+			has_valid_server = length(trim(target.server || '')) > 0;
+		}
+		push(outbounds, { type: 'direct', tag: 'direct' });
 
 		let direct_list = parse_csv_tokens(cfg.direct_domains);
 		let proxy_list = parse_csv_tokens(cfg.proxy_domains);
 		let device_ips = parse_ipv4_entries(cfg.device_ips);
 
+		// 自动跟随 Adblock-Fast 启用状态：只要规则集文件存在且非空即自动加载，消除双开关脑裂
 		let rule_sets = [];
 		let has_adblock = false;
-		if (cfg.adblock_ruleset !== false) {
-			let ab_srs = paths.RULESET_DIR + '/adblock.srs';
-			let ab_json = paths.RULESET_DIR + '/adblock.json';
-			if (fs.stat(ab_srs) && fs.stat(ab_srs).size > 0) {
-				push(rule_sets, { tag: 'adblock', type: 'local', format: 'binary', path: ab_srs });
-				has_adblock = true;
-			} else if (fs.stat(ab_json) && fs.stat(ab_json).size > 0) {
-				push(rule_sets, { tag: 'adblock', type: 'local', format: 'source', path: ab_json });
-				has_adblock = true;
-			}
+		let ab_srs = paths.RULESET_DIR + '/adblock.srs';
+		let ab_json = paths.RULESET_DIR + '/adblock.json';
+		if (fs.stat(ab_srs) && fs.stat(ab_srs).size > 0) {
+			push(rule_sets, { tag: 'adblock', type: 'local', format: 'binary', path: ab_srs });
+			has_adblock = true;
+		} else if (fs.stat(ab_json) && fs.stat(ab_json).size > 0) {
+			push(rule_sets, { tag: 'adblock', type: 'local', format: 'source', path: ab_json });
+			has_adblock = true;
 		}
 
 		let has_geosite_cn = !!(fs.stat(paths.RULESET_DIR + '/geosite-cn.srs') && fs.stat(paths.RULESET_DIR + '/geosite-cn.srs').size > 0);
@@ -296,10 +368,17 @@ function create_renderer(c, paths, storage, parser) {
 			push(dns_rules, { domain_suffix: direct_list, server: 'dns-domestic' });
 		if (length(proxy_list) > 0)
 			push(dns_rules, { domain_suffix: proxy_list, server: 'dns-remote' });
-		if (cfg.routing_mode != 'global' && has_geosite_cn)
-			push(dns_rules, { rule_set: 'geosite-cn', server: 'dns-domestic' });
 
-		let dns_final = (cfg.routing_mode == 'direct') ? 'dns-domestic' : 'dns-remote';
+		let dns_final = 'dns-remote';
+		if (cfg.routing_mode == 'direct') {
+			dns_final = 'dns-domestic';
+		} else if (cfg.routing_mode == 'gfwlist' && has_geosite_noncn) {
+			// gfwlist 模式下 DNS 与路由对称：仅境外规则集走远程 DNS，国内与未收录域名走本地解析取最优 CDN
+			push(dns_rules, { rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' });
+			dns_final = 'dns-domestic';
+		} else if (cfg.routing_mode != 'global' && has_geosite_cn) {
+			push(dns_rules, { rule_set: 'geosite-cn', server: 'dns-domestic' });
+		}
 
 		let main_inbound;
 		if (cfg.proxy_mode == 'tun') {
@@ -346,10 +425,14 @@ function create_renderer(c, paths, storage, parser) {
 		}
 		if (has_adblock)
 			push(route_rules, { rule_set: 'adblock', action: 'reject' });
+		let block_quic = cfg.block_quic !== false;
 		if (length(direct_list) > 0)
 			push(route_rules, { domain_suffix: direct_list, outbound: 'direct' });
-		if (length(proxy_list) > 0)
+		if (length(proxy_list) > 0) {
+			if (block_quic && cfg.routing_mode != 'direct')
+				push(route_rules, { domain_suffix: proxy_list, protocol: 'quic', action: 'reject' });
 			push(route_rules, { domain_suffix: proxy_list, outbound: 'proxy' });
+		}
 
 		let route_final = 'proxy';
 		if (cfg.routing_mode == 'direct') {
@@ -367,6 +450,8 @@ function create_renderer(c, paths, storage, parser) {
 			// gfwlist：具备 geolocation-!cn 规则集时仅代理境外域名并直连兜底；
 			// 尚未下载规则集时回落到 proxy 兜底（若有 CN 规则集先绕过大陆），避免首次启用后境外站点全部直连超时
 			if (has_geosite_noncn) {
+				if (block_quic)
+					push(route_rules, { rule_set: 'geosite-geolocation-!cn', protocol: 'quic', action: 'reject' });
 				push(route_rules, { rule_set: 'geosite-geolocation-!cn', outbound: 'proxy' });
 				route_final = 'direct';
 			} else {
@@ -379,6 +464,8 @@ function create_renderer(c, paths, storage, parser) {
 			}
 		}
 		push(route_rules, { ip_is_private: true, outbound: 'direct' });
+		if (block_quic && route_final == 'proxy')
+			push(route_rules, { protocol: 'quic', action: 'reject' });
 
 		let route_block = {
 			rules: route_rules,
@@ -397,16 +484,14 @@ function create_renderer(c, paths, storage, parser) {
 				rules: dns_rules,
 				final: dns_final,
 				strategy: 'ipv4_only',
+				independent_cache: true,
 			},
 			inbounds: [
 				main_inbound,
 				{ type: 'direct', tag: 'dns-in', listen: '::', listen_port: 5353 },
 				{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 },
 			],
-			outbounds: [
-				outbound,
-				{ type: 'direct', tag: 'direct' },
-			],
+			outbounds,
 			route: route_block,
 		};
 
@@ -433,8 +518,10 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, lan_guard);
 			push(nft_lines, '    meta pkttype { broadcast, multicast } return');
 			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
-			if (length(device_rule) > 0)
+			if (length(device_rule) > 0) {
+				push(nft_lines, '    meta nfproto != ipv4 return');
 				push(nft_lines, trim(device_rule, '\n'));
+			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(nft_lines, '  }');
 		} else {
@@ -460,8 +547,10 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, lan_guard);
 			push(nft_lines, '    meta pkttype { broadcast, multicast } return');
 			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
-			if (length(device_rule) > 0)
+			if (length(device_rule) > 0) {
+				push(nft_lines, '    meta nfproto != ipv4 return');
 				push(nft_lines, trim(device_rule, '\n'));
+			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(nft_lines, '  }');
 			push(nft_lines, '  chain prerouting {');
@@ -472,8 +561,10 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
 			push(nft_lines, '    fib daddr type { local, broadcast, multicast } return');
 			push(nft_lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
-			if (is_ipv4(target.server))
-				push(nft_lines, '    ip daddr ' + target.server + ' return');
+			if (length(server_ipv4s) == 1)
+				push(nft_lines, '    ip daddr ' + server_ipv4s[0] + ' return');
+			else if (length(server_ipv4s) > 1)
+				push(nft_lines, '    ip daddr { ' + join(', ', server_ipv4s) + ' } return');
 			if (length(device_rule) > 0)
 				push(nft_lines, trim(device_rule, '\n'));
 			if (use_cn_set)
@@ -488,7 +579,7 @@ function create_renderer(c, paths, storage, parser) {
 			singbox_doc,
 			singbox_text: sprintf('%.2J\n', singbox_doc),
 			nft_text: join('\n', nft_lines) + '\n',
-			has_valid_server: length(trim(target.server || '')) > 0,
+			has_valid_server,
 		};
 	}
 

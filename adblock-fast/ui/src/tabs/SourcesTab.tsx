@@ -9,6 +9,7 @@ import {
 	INPUT_CLS,
 	SectionCard,
 	Switch,
+	formatNumber,
 } from '@sight/sdk';
 import { ListIcon } from '../icons';
 import {
@@ -19,11 +20,13 @@ import {
 	splitSources,
 	type AdblockConfig,
 	type PresetSource,
+	type SourceStat,
 } from '../logic';
 
 interface SourcesTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	cfg: AdblockConfig;
+	sourceStats?: Record<string, SourceStat>;
 	dirty: boolean;
 	enabled: boolean;
 	busy: boolean;
@@ -35,6 +38,7 @@ interface SourcesTabProps {
 export function SourcesTab({
 	tr,
 	cfg,
+	sourceStats,
 	dirty,
 	enabled,
 	busy,
@@ -52,6 +56,34 @@ export function SourcesTab({
 
 	const { presets, customList } = useMemo(() => splitSources(cfg.sources), [cfg.sources]);
 	const enabledCount = presets.length + customList.length;
+
+	const renderStatBadge = (key: string) => {
+		const stat = sourceStats?.[key];
+		if (!stat) return null;
+		if (stat.ok) {
+			return (
+				<span class="sight-badge shrink-0" data-tone="success">
+					{tr('sources.stat_count', { count: formatNumber(stat.count) })}
+				</span>
+			);
+		}
+		if (stat.cached) {
+			return (
+				<span
+					class="sight-badge shrink-0"
+					data-tone="warning"
+					title={stat.error || undefined}
+				>
+					{tr('sources.stat_cached', { count: formatNumber(stat.count) })}
+				</span>
+			);
+		}
+		return (
+			<span class="sight-badge shrink-0" data-tone="danger" title={stat.error || undefined}>
+				{tr('sources.stat_failed')}
+			</span>
+		);
+	};
 
 	const togglePreset = (src: PresetSource) => {
 		const next = presets.includes(src) ? presets.filter(p => p !== src) : [...presets, src];
@@ -165,9 +197,10 @@ export function SourcesTab({
 							class="sight-ab-source-row flex items-center justify-between gap-3 px-5 py-3"
 						>
 							<div class="min-w-0">
-								<div class="flex items-center gap-2">
+								<div class="flex flex-wrap items-center gap-2">
 									<span class="truncate font-semibold text-heading">{meta.name}</span>
 									<span class="sight-badge shrink-0">{tr('sources.preset')}</span>
+									{checked && renderStatBadge(src)}
 								</div>
 								<div class="mt-0.5 truncate font-mono text-xs text-muted" title={meta.url}>
 									{meta.url}
@@ -236,26 +269,28 @@ export function SourcesTab({
 							<div class="min-w-0">
 								{item.name ? (
 									<>
-										<div class="flex items-center gap-2">
+										<div class="flex flex-wrap items-center gap-2">
 											<span class="truncate font-semibold text-heading" title={item.name}>
 												{item.name}
 											</span>
 											<span class="sight-badge shrink-0" data-tone="info">
 												{tr('sources.custom')}
 											</span>
+											{renderStatBadge(item.url)}
 										</div>
 										<div class="mt-0.5 truncate font-mono text-xs text-muted" title={item.url}>
 											{item.url}
 										</div>
 									</>
 								) : (
-									<div class="flex items-center gap-2">
+									<div class="flex flex-wrap items-center gap-2">
 										<span class="truncate font-mono text-heading" title={item.url}>
 											{item.url}
 										</span>
 										<span class="sight-badge shrink-0" data-tone="info">
 											{tr('sources.custom')}
 										</span>
+										{renderStatBadge(item.url)}
 									</div>
 								)}
 							</div>

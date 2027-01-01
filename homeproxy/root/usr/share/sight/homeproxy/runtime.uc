@@ -57,7 +57,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let should_reload = c.with_lock(paths.LOCK_FILE, () => {
 				let cfg = storage.load_config();
 				let nodes = storage.load_nodes();
-				if (!cfg.enabled || !cfg.adblock_ruleset)
+				if (!cfg.enabled)
 					return false;
 				let r = renderer.render_and_write(cfg, nodes, false);
 				return !!r.ok;
@@ -274,6 +274,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			rss_bytes: metrics.rss_bytes,
 			nft_active: pid > 0 ? is_nft_table_loaded() : false,
 			active_node: cfg.active_node,
+			outbound_mode: cfg.outbound_mode,
 			nodes_count: length(nodes),
 			subs_count: length(subs),
 			routing_mode: cfg.routing_mode,
@@ -474,6 +475,34 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		});
 	}
 
+	function cmd_import_links(body) {
+		let text = (type(body.text) == 'string') ? trim(body.text) : '';
+		if (length(text) == 0)
+			c.fail_json('invalid_input', 'Share links text is required');
+		let parsed = parser.parse_links_batch(text, '');
+		if (length(parsed) == 0)
+			c.fail_json('invalid_input', 'No valid proxy share links found');
+		return c.with_lock(paths.LOCK_FILE, () => {
+			let nodes = storage.load_nodes();
+			let ids = [];
+			let base_sec = c.now_sec();
+			let base_ms = c.now_ms() % 10000;
+			for (let i = 0; i < length(parsed); i++) {
+				let id = sprintf('node-%d-%d-%d', base_sec, base_ms, i);
+				let node = storage.normalize_node(parsed[i], id);
+				if (!node)
+					continue;
+				node = storage.strip_undefined(node);
+				push(nodes, node);
+				push(ids, node.id);
+			}
+			if (length(ids) == 0)
+				c.fail_json('invalid_input', 'No valid proxy share links found');
+			storage.save_nodes(nodes);
+			return { ok: true, imported: length(ids), ids };
+		});
+	}
+
 	function cmd_delete_node(body) {
 		let id = (type(body.id) == 'string') ? trim(body.id) : '';
 		if (length(id) == 0)
@@ -489,7 +518,22 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let cfg = storage.load_config();
 			let cleared_active = false;
 			let need_stop = false;
-			if (cfg.active_node == id) {
+			let need_reload = false;
+			if (cfg.outbound_mode == 'urltest') {
+				if (cfg.active_node == id) {
+					cfg.active_node = '';
+					cleared_active = true;
+				}
+				if (length(next) == 0 && cfg.enabled) {
+					cfg.enabled = false;
+					need_stop = true;
+				} else if (cfg.enabled) {
+					let r = renderer.render_and_write(cfg, next, true);
+					need_reload = !!r.ok;
+				}
+				if (cleared_active || need_stop)
+					storage.save_config(cfg);
+			} else if (cfg.active_node == id) {
 				cfg.active_node = '';
 				if (cfg.enabled) {
 					cfg.enabled = false;
@@ -498,11 +542,13 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				storage.save_config(cfg);
 				cleared_active = true;
 			}
-			return { ok: true, id, cleared_active, need_stop };
+			return { ok: true, id, cleared_active, need_stop, need_reload };
 		});
-		if (res.need_stop || (res.cleared_active && is_running())) {
+		if (res.need_stop || (res.cleared_active && !res.need_reload && is_running())) {
 			apply_service_state(false);
 			notify_adblock_sync();
+		} else if (res.need_reload && is_running()) {
+			apply_service_state(true);
 		}
 		return { ok: true, id: res.id, cleared_active: res.cleared_active };
 	}
@@ -523,6 +569,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			if (!found)
 				c.fail_json('not_found', 'Node not found: ' + id);
 			let cfg = storage.load_config();
+			cfg.outbound_mode = 'manual';
 			cfg.active_node = id;
 			cfg.enabled = true;
 			cfg = storage.save_config(cfg);
@@ -593,7 +640,22 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let cfg = storage.load_config();
 			let cleared_active = false;
 			let need_stop = false;
-			if (length(cfg.active_node) > 0 && removed_ids[cfg.active_node]) {
+			let need_reload = false;
+			if (cfg.outbound_mode == 'urltest') {
+				if (length(cfg.active_node) > 0 && removed_ids[cfg.active_node]) {
+					cfg.active_node = '';
+					cleared_active = true;
+				}
+				if (length(next_nodes) == 0 && cfg.enabled) {
+					cfg.enabled = false;
+					need_stop = true;
+				} else if (cfg.enabled) {
+					let r = renderer.render_and_write(cfg, next_nodes, true);
+					need_reload = !!r.ok;
+				}
+				if (cleared_active || need_stop)
+					storage.save_config(cfg);
+			} else if (length(cfg.active_node) > 0 && removed_ids[cfg.active_node]) {
 				cfg.active_node = '';
 				if (cfg.enabled) {
 					cfg.enabled = false;
@@ -602,11 +664,13 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				storage.save_config(cfg);
 				cleared_active = true;
 			}
-			return { ok: true, id, cleared_active, need_stop };
+			return { ok: true, id, cleared_active, need_stop, need_reload };
 		});
-		if (res.need_stop || (res.cleared_active && is_running())) {
+		if (res.need_stop || (res.cleared_active && !res.need_reload && is_running())) {
 			apply_service_state(false);
 			notify_adblock_sync();
+		} else if (res.need_reload && is_running()) {
+			apply_service_state(true);
 		}
 		return { ok: true, id: res.id, cleared_active: res.cleared_active };
 	}
@@ -642,8 +706,14 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				if (stream_mode)
 					c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching subscription: ' + sub.name });
 				let tmp_file = sprintf('%s/%d.txt', tmp_dir, i);
-				let dl = c.download_file(sub.url, tmp_file, { connect_timeout_sec: 10, timeout_sec: 25, max_bytes: MAX_SUB_BYTES });
-				if (!dl.ok && !paths.MOCK_MODE && is_running()) {
+				let running_now = !paths.MOCK_MODE && is_running();
+				let dl = c.download_file(sub.url, tmp_file, {
+					connect_timeout_sec: running_now ? 5 : 10,
+					timeout_sec: running_now ? 12 : 25,
+					max_bytes: MAX_SUB_BYTES,
+					user_agent: 'v2rayN/6.50',
+				});
+				if (!dl.ok && running_now) {
 					if (stream_mode)
 						c.emit_ndjson({ type: 'log', level: 'info', line: 'Direct fetch failed; retrying via local proxy' });
 					dl = c.download_file(sub.url, tmp_file, {
@@ -651,6 +721,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 						timeout_sec: 30,
 						max_bytes: MAX_SUB_BYTES,
 						proxy: LOCAL_FALLBACK_PROXY,
+						user_agent: 'v2rayN/6.50',
 					});
 				}
 				if (!dl.ok) {
@@ -722,19 +793,21 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				storage.save_subs(cur_subs);
 
 				let cfg = storage.load_config();
-				if (cfg.enabled && length(cfg.active_node) > 0 && is_running()) {
-					let active_updated = false;
-					for (let sid in keys(results)) {
-						for (let n in results[sid].nodes) {
-							if (n.id == cfg.active_node) {
-								active_updated = true;
-								break;
+				if (cfg.enabled && is_running()) {
+					let should_rerender = (cfg.outbound_mode == 'urltest');
+					if (!should_rerender && length(cfg.active_node) > 0) {
+						for (let sid in keys(results)) {
+							for (let n in results[sid].nodes) {
+								if (n.id == cfg.active_node) {
+									should_rerender = true;
+									break;
+								}
 							}
+							if (should_rerender)
+								break;
 						}
-						if (active_updated)
-							break;
 					}
-					if (active_updated) {
+					if (should_rerender) {
 						let r = renderer.render_and_write(cfg, next_nodes, true);
 						return !!r.ok;
 					}
@@ -801,6 +874,55 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		};
 	}
 
+	function probe_proxy_http_ms() {
+		if (!is_running())
+			return { ok: false, latency_ms: 0, url: '' };
+		if (paths.MOCK_MODE)
+			return { ok: true, latency_ms: 88, url: 'https://www.gstatic.com/generate_204' };
+		let curl = c.find_bin('curl');
+		if (!curl)
+			return { ok: false, latency_ms: 0, url: '' };
+		let env_url = getenv('SIGHT_HOMEPROXY_PROBE_URL');
+		let urls = (env_url && length(trim(env_url)) > 0)
+			? [trim(env_url)]
+			: ['https://www.gstatic.com/generate_204', 'https://cp.cloudflare.com/generate_204'];
+		for (let url in urls) {
+			let t0 = c.now_ms();
+			let r = c.exec_capture([
+				curl, '-fsS',
+				'--proxy', LOCAL_FALLBACK_PROXY,
+				'--connect-timeout', '4',
+				'--max-time', '6',
+				'-o', '/dev/null',
+				'-w', '%{http_code}',
+				'--', url
+			], { quiet_stderr: true });
+			let code = trim(r.stdout);
+			if (r.code == 0 && (code == '204' || code == '200')) {
+				let dt = c.now_ms() - t0;
+				return { ok: true, latency_ms: dt < 1 ? 1 : dt, url };
+			}
+		}
+		return { ok: false, latency_ms: 0, url: urls[0] };
+	}
+
+	function cmd_test_connectivity() {
+		return probe_proxy_http_ms();
+	}
+
+	function is_flow_offload_enabled() {
+		let env_val = getenv('SIGHT_HOMEPROXY_FLOW_OFFLOAD');
+		if (env_val != null && length(env_val) > 0)
+			return env_val == '1';
+		if (paths.MOCK_MODE)
+			return false;
+		let uci = c.find_bin('uci');
+		if (!uci)
+			return false;
+		let r = c.exec_capture([uci, '-q', 'get', 'firewall.@defaults[0].flow_offloading'], { quiet_stderr: true });
+		return r.code == 0 && trim(r.stdout) == '1';
+	}
+
 	function cmd_logs(body) {
 		let max_lines = int(body.lines || 200);
 		if (max_lines < 10) max_lines = 10;
@@ -844,15 +966,28 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	}
 
 	function cmd_diagnose() {
+		let cfg = storage.load_config();
 		let running = is_running();
-		return {
-			checks: [
-				{ name: 'sing_box_binary', ok: paths.MOCK_MODE || c.is_executable(paths.SINGBOX_BIN) },
-				{ name: 'nftables_rules', ok: running ? is_nft_table_loaded() : (paths.MOCK_MODE || c.find_bin('nft') != null) },
-				{ name: 'generated_config', ok: fs.stat(paths.SINGBOX_CFG) != null },
-				{ name: 'service_running', ok: running },
-			],
-		};
+		let dns_ok = running ? (paths.MOCK_MODE ? true : tcp_probe_ms('127.0.0.1', 5353, 800).ok) : false;
+		let conn = running ? probe_proxy_http_ms() : { ok: false, latency_ms: 0, url: '' };
+		let offload_conflict = (cfg.proxy_mode == 'redirect_tproxy') && is_flow_offload_enabled();
+		let checks = [
+			{ name: 'sing_box_binary', ok: paths.MOCK_MODE || c.is_executable(paths.SINGBOX_BIN) },
+			{ name: 'nftables_rules', ok: running ? is_nft_table_loaded() : (paths.MOCK_MODE || c.find_bin('nft') != null) },
+			{ name: 'generated_config', ok: fs.stat(paths.SINGBOX_CFG) != null },
+			{ name: 'service_running', ok: running },
+			{ name: 'dns_listener', ok: dns_ok },
+			{
+				name: 'proxy_connectivity',
+				ok: conn.ok,
+				latency_ms: conn.ok ? conn.latency_ms : 0,
+			},
+			{
+				name: 'flow_offload_compat',
+				ok: !offload_conflict,
+			},
+		];
+		return { checks };
 	}
 
 	function cmd_update_rules() {
@@ -860,12 +995,22 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		c.emit_ndjson({ type: 'progress', percent: 10, message: 'Preparing ruleset directory' });
 		c.emit_ndjson({ type: 'log', level: 'info', line: 'Target directory: ' + paths.RULESET_DIR });
 
+		let changed = 0;
 		if (paths.MOCK_MODE) {
-			c.write_file_atomic(paths.RULESET_DIR + '/geosite-cn.srs', 'SRS-mock-cn\n');
-			c.write_file_atomic(paths.RULESET_DIR + '/geosite-geolocation-!cn.srs', 'SRS-mock-noncn\n');
-			c.write_file_atomic(paths.RULESET_DIR + '/geoip-cn.srs', 'SRS-mock-geoip\n');
+			let mock_files = [
+				{ name: 'geosite-cn.srs', body: 'SRS-mock-cn\n' },
+				{ name: 'geosite-geolocation-!cn.srs', body: 'SRS-mock-noncn\n' },
+				{ name: 'geoip-cn.srs', body: 'SRS-mock-geoip\n' },
+			];
+			for (let mf in mock_files) {
+				let dest = paths.RULESET_DIR + '/' + mf.name;
+				if ((fs.readfile(dest) || '') != mf.body) {
+					c.write_file_atomic(dest, mf.body);
+					changed += 1;
+				}
+			}
 			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Verified mock rulesets' });
-			c.emit_ndjson({ type: 'log', level: 'info', line: 'Updated geosite-cn.srs, geosite-geolocation-!cn.srs and geoip-cn.srs' });
+			c.emit_ndjson({ type: 'log', level: 'info', line: changed > 0 ? 'Updated geosite-cn.srs, geosite-geolocation-!cn.srs and geoip-cn.srs' : 'All rulesets are already up to date; skipped reload' });
 		} else {
 			let resolve_bases = (raw, defaults) => {
 				if (type(raw) == 'string' && length(trim(raw)) > 0) {
@@ -901,6 +1046,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				let tmp_dest = sprintf('%s/.%s.%d.tmp', paths.RULESET_DIR, item.name, c.now_sec());
 				c.emit_ndjson({ type: 'log', level: 'info', line: 'Downloading ' + item.name });
 				let ok = false;
+				let item_changed = false;
 				let last_err = 'All mirrors failed';
 				let try_download = (url, proxy) => {
 					let dl = c.download_file(url, tmp_dest, {
@@ -918,11 +1064,16 @@ function create_runtime(c, paths, storage, parser, renderer) {
 						last_err = 'Downloaded file is not a valid SRS ruleset';
 						return false;
 					}
+					if (c.files_equal(tmp_dest, dest)) {
+						c.safe_unlink(tmp_dest);
+						return true;
+					}
 					if (!fs.rename(tmp_dest, dest)) {
 						c.safe_unlink(tmp_dest);
 						last_err = 'Failed to replace ' + item.name;
 						return false;
 					}
+					item_changed = true;
 					return true;
 				};
 				// 节点在运行时优先经当前代理节点直连 GitHub 官方源，未启动或节点异常时再按序回落国内镜像
@@ -951,28 +1102,36 @@ function create_runtime(c, paths, storage, parser, renderer) {
 					exit(1);
 				}
 				updated += 1;
-				c.emit_ndjson({ type: 'progress', percent: item.pct, message: 'Updated ' + item.name });
+				if (item_changed)
+					changed += 1;
+				c.emit_ndjson({ type: 'progress', percent: item.pct, message: (item_changed ? 'Updated ' : 'Unchanged ') + item.name });
 			}
-			c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Downloaded %d ruleset files', updated) });
-			let should_reload = c.with_lock(paths.LOCK_FILE, () => {
-				c.safe_unlink(paths.CN_IPV4_FILE);
-				renderer.refresh_cn_ipv4_cache(true);
-				let cfg = storage.load_config();
-				if (!cfg.enabled || !is_running())
-					return false;
-				let nodes = storage.load_nodes();
-				let r = renderer.render_and_write(cfg, nodes, true);
-				return !!r.ok;
-			});
-			if (should_reload) {
-				c.emit_ndjson({ type: 'log', level: 'info', line: 'Reloading sing-box with updated rulesets' });
-				let init_script = paths.INIT_SCRIPT || '/etc/init.d/homeproxy';
-				if (c.is_executable(init_script))
-					c.exec_capture(['env', 'SIGHT_HOMEPROXY_SKIP_RENDER=1', init_script, 'reload'], { quiet_stderr: true });
+			let need_cn_rebuild = !!(fs.stat(paths.RULESET_DIR + '/geoip-cn.srs') && !fs.stat(paths.CN_IPV4_FILE));
+			if (changed == 0 && !need_cn_rebuild) {
+				c.emit_ndjson({ type: 'log', level: 'info', line: 'All rulesets are already up to date; skipped reload' });
+			} else {
+				c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Checked %d ruleset files (%d updated)', updated, changed) });
+				let should_reload = c.with_lock(paths.LOCK_FILE, () => {
+					if (changed > 0)
+						c.safe_unlink(paths.CN_IPV4_FILE);
+					renderer.refresh_cn_ipv4_cache(changed > 0);
+					let cfg = storage.load_config();
+					if (!cfg.enabled || !is_running())
+						return false;
+					let nodes = storage.load_nodes();
+					let r = renderer.render_and_write(cfg, nodes, true);
+					return !!r.ok;
+				});
+				if (should_reload) {
+					c.emit_ndjson({ type: 'log', level: 'info', line: 'Reloading sing-box with updated rulesets' });
+					let init_script = paths.INIT_SCRIPT || '/etc/init.d/homeproxy';
+					if (c.is_executable(init_script))
+						c.exec_capture(['env', 'SIGHT_HOMEPROXY_SKIP_RENDER=1', init_script, 'reload'], { quiet_stderr: true });
+				}
 			}
 		}
 		c.emit_ndjson({ type: 'progress', percent: 100, message: 'Ruleset update complete' });
-		c.emit_ndjson({ type: 'done', data: { updated: true, ruleset_dir: paths.RULESET_DIR } });
+		c.emit_ndjson({ type: 'done', data: { updated: changed > 0, changed, ruleset_dir: paths.RULESET_DIR } });
 	}
 
 	function cmd_cleanup_uninstall() {
@@ -1019,6 +1178,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		cmd_service,
 		cmd_nodes,
 		cmd_save_node,
+		cmd_import_links,
 		cmd_delete_node,
 		cmd_select_node,
 		cmd_subscriptions,
@@ -1027,6 +1187,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		cmd_sync_subscriptions: () => run_sync_subscriptions(false),
 		cmd_sync_subscriptions_stream: () => run_sync_subscriptions(true),
 		cmd_test_node,
+		cmd_test_connectivity,
 		cmd_logs,
 		cmd_diagnose,
 		cmd_update_rules,

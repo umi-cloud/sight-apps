@@ -15,11 +15,13 @@ import {
 	type AdblockConfig,
 	type AdblockMode,
 	type AdblockSchedule,
+	type EffectiveAdblockMode,
 } from '../logic';
 
 interface SettingsTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	cfg: AdblockConfig;
+	effectiveMode?: EffectiveAdblockMode;
 	dirty: boolean;
 	enabled: boolean;
 	busy: boolean;
@@ -31,6 +33,7 @@ interface SettingsTabProps {
 export function SettingsTab({
 	tr,
 	cfg,
+	effectiveMode,
 	dirty,
 	enabled,
 	busy,
@@ -118,7 +121,14 @@ export function SettingsTab({
 						</div>
 					</SettingRow>
 
-					<SettingRow label={tr('field.force_dns')} description={tr('field.force_dns_desc')}>
+					<SettingRow
+						label={tr('field.force_dns')}
+						description={tr(
+							effectiveMode === 'singbox_ruleset'
+								? 'field.force_dns_delegated'
+								: 'field.force_dns_desc',
+						)}
+					>
 						<Switch
 							checked={cfg.force_dns}
 							onChange={checked => onChange({ ...cfg, force_dns: checked })}

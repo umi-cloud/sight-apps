@@ -69,6 +69,10 @@ describe('shared/ucode/common.uc', () => {
 				url_ok: boolean;
 				url_file: boolean;
 				url_quote: boolean;
+				eq_same: boolean;
+				eq_diff_content: boolean;
+				eq_diff_size: boolean;
+				eq_missing: boolean;
 			}>(
 				`
 				let c = require('common');
@@ -82,6 +86,14 @@ describe('shared/ucode/common.uc', () => {
 				let cron_both = fs.readfile(getenv('T_CRON')) || '';
 				c.sync_cron_entry(getenv('T_CRON'), 'sight-adblock-fast', null, false);
 				let cron_after_rm = fs.readfile(getenv('T_CRON')) || '';
+				let f1 = getenv('T_CFG') + '.1';
+				let f2 = getenv('T_CFG') + '.2';
+				let f3 = getenv('T_CFG') + '.3';
+				let f4 = getenv('T_CFG') + '.4';
+				c.write_file_atomic(f1, 'abcd1234');
+				c.write_file_atomic(f2, 'abcd1234');
+				c.write_file_atomic(f3, 'abcd1235');
+				c.write_file_atomic(f4, 'abc');
 				c.emit_json({
 					loaded,
 					cron_both,
@@ -90,7 +102,11 @@ describe('shared/ucode/common.uc', () => {
 					guard_multi: c.format_nft_lan_guard(c.detect_lan_devs('br-iot br-lan')),
 					url_ok: c.is_safe_http_url('https://example.com/list.txt?a=1'),
 					url_file: c.is_safe_http_url('file:///etc/passwd'),
-					url_quote: c.is_safe_http_url('https://example.com/"bad')
+					url_quote: c.is_safe_http_url('https://example.com/"bad'),
+					eq_same: c.files_equal(f1, f2),
+					eq_diff_content: c.files_equal(f1, f3),
+					eq_diff_size: c.files_equal(f1, f4),
+					eq_missing: c.files_equal(f1, f1 + '.missing')
 				});
 			`,
 				{ T_CFG: cfgPath, T_CRON: cronPath },
@@ -105,6 +121,10 @@ describe('shared/ucode/common.uc', () => {
 			expect(res.url_ok).toBe(true);
 			expect(res.url_file).toBe(false);
 			expect(res.url_quote).toBe(false);
+			expect(res.eq_same).toBe(true);
+			expect(res.eq_diff_content).toBe(false);
+			expect(res.eq_diff_size).toBe(false);
+			expect(res.eq_missing).toBe(false);
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}

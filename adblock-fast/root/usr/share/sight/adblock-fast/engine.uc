@@ -41,7 +41,18 @@ function create_engine(c) {
 	const SINGBOX_BIN = getenv('SIGHT_SINGBOX_BIN') || '/usr/bin/sing-box';
 	const CRON_FILE = getenv('SIGHT_ADBLOCK_CRON_FILE') || '/etc/crontabs/root';
 	const FORCE_DNS_NFT = getenv('SIGHT_ADBLOCK_NFT_FILE') || '/etc/nftables.d/sight-adblock-force-dns.nft';
+	const CACHE_DIR = getenv('SIGHT_ADBLOCK_CACHE_DIR') || '/tmp/sight-adblock-cache';
 	const MOCK_MODE = (getenv('SIGHT_ADBLOCK_MOCK') || '0') == '1';
+
+	function source_cache_path(src_key) {
+		let s = '' + (src_key || '');
+		let h = 2166136261;
+		for (let i = 0; i < length(s); i++) {
+			h = (h ^ ord(s, i)) & 0xffffffff;
+			h = ((h * 16777619) & 0xffffffff);
+		}
+		return sprintf('%s/%08x.txt', CACHE_DIR, h);
+	}
 
 	function resolve_preset_urls(env_val, defaults) {
 		if (env_val && length(trim(env_val)) > 0) {
@@ -156,10 +167,12 @@ function create_engine(c) {
 		let st = c.read_json_file(STATE_FILE, {});
 		if (type(st) != 'object')
 			st = {};
+		let source_stats = (type(st.source_stats) == 'object') ? st.source_stats : {};
 		return {
 			paused_until: (type(st.paused_until) == 'int' || type(st.paused_until) == 'double') ? int(st.paused_until) : 0,
 			last_updated_ts: (type(st.last_updated_ts) == 'int' || type(st.last_updated_ts) == 'double') ? int(st.last_updated_ts) : 0,
 			blocked_domains: (type(st.blocked_domains) == 'int' || type(st.blocked_domains) == 'double') ? int(st.blocked_domains) : 0,
+			source_stats,
 		};
 	}
 
@@ -168,6 +181,7 @@ function create_engine(c) {
 			paused_until: int(st.paused_until || 0),
 			last_updated_ts: int(st.last_updated_ts || 0),
 			blocked_domains: int(st.blocked_domains || 0),
+			source_stats: (type(st.source_stats) == 'object') ? st.source_stats : {},
 		});
 	}
 
@@ -390,6 +404,7 @@ function create_engine(c) {
 		let allowed_set = {};
 		for (let a in allowed_list)
 			allowed_set[a] = true;
+		let has_allowed = length(allowed_list) > 0;
 
 		let custom_blocked = parse_domain_csv(cfg.blocked_custom);
 		let custom_seen = {};
@@ -442,14 +457,14 @@ function create_engine(c) {
 					let line;
 					while ((line = src_fp.read('line')) != null) {
 						let d = trim(line);
-						if (length(d) == 0 || allowed_set[d] || custom_seen[d])
+						if (length(d) == 0 || custom_seen[d] || (has_allowed && matches_suffix_set(d, allowed_set)))
 							continue;
 						write_entry(d);
 					}
 					src_fp.close();
 				}
 				for (let b in custom_blocked) {
-					if (allowed_set[b])
+					if (has_allowed && matches_suffix_set(b, allowed_set))
 						continue;
 					write_entry(b);
 				}
@@ -524,7 +539,7 @@ function create_engine(c) {
 					let line;
 					while ((line = src_fp.read('line')) != null) {
 						let d = trim(line);
-						if (length(d) == 0 || allowed_set[d] || custom_seen[d])
+						if (length(d) == 0 || custom_seen[d] || (has_allowed && matches_suffix_set(d, allowed_set)))
 							continue;
 						push(dm_batch, 'local=/' + d + '/');
 						count += 1;
@@ -534,7 +549,7 @@ function create_engine(c) {
 					src_fp.close();
 				}
 				for (let b in custom_blocked) {
-					if (allowed_set[b])
+					if (has_allowed && matches_suffix_set(b, allowed_set))
 						continue;
 					push(dm_batch, 'local=/' + b + '/');
 					count += 1;
@@ -549,7 +564,32 @@ function create_engine(c) {
 				out.close();
 				out = null;
 
-				fs.rename(tmp_dm, dm_conf);
+				// 内容完全未变则跳过覆写与 dnsmasq 重启，避免局域网 DNS 抖动
+				if (had_dm && c.files_equal(tmp_dm, dm_conf)) {
+					c.safe_unlink(tmp_dm);
+				} else {
+					let dm_bak = sprintf('%s/.sight-adblock.conf.bak.%d', dm_dir, now);
+					if (had_dm)
+						fs.rename(dm_conf, dm_bak);
+					if (!fs.rename(tmp_dm, dm_conf)) {
+						if (had_dm)
+							fs.rename(dm_bak, dm_conf);
+						c.safe_unlink(tmp_dm);
+						c.fail_json('internal_error', 'Failed to install dnsmasq adblock config');
+					}
+					// 实机部署前执行 dnsmasq --test 语法预校验，失败立即回滚防断网
+					if (!MOCK_MODE && c.find_bin('dnsmasq')) {
+						let chk = c.exec_capture(['dnsmasq', '--test'], { merge_stderr: true });
+						if (chk.code != 0) {
+							c.safe_unlink(dm_conf);
+							if (had_dm)
+								fs.rename(dm_bak, dm_conf);
+							c.fail_json('internal_error', 'dnsmasq config check failed: ' + trim(chk.stdout));
+						}
+					}
+					c.safe_unlink(dm_bak);
+					restart_dnsmasq();
+				}
 			} catch (e) {
 				caught = e;
 			}
@@ -558,7 +598,6 @@ function create_engine(c) {
 			c.safe_unlink(tmp_dm);
 			if (caught != null)
 				die(caught);
-			restart_dnsmasq();
 		}
 
 		sync_force_dns(cfg, eff, paused);
@@ -629,7 +668,7 @@ function create_engine(c) {
 				continue;
 			let preset_urls = PRESET_URL_CANDIDATES[item] || null;
 			if (preset_urls) {
-				push(out, { label: item, urls: preset_urls });
+				push(out, { key: item, label: item, urls: preset_urls });
 				continue;
 			}
 			let label = item;
@@ -640,7 +679,7 @@ function create_engine(c) {
 				url = trim(substr(item, bar + 1));
 			}
 			if (c.is_safe_http_url(url))
-				push(out, { label, urls: [url] });
+				push(out, { key: url, label, urls: [url] });
 		}
 		return out;
 	}
@@ -665,6 +704,7 @@ function create_engine(c) {
 					homeproxy_active: hp_active,
 					blocked_domains: (cfg.enabled && rem == 0) ? st.blocked_domains : 0,
 					last_updated_ts: st.last_updated_ts,
+					source_stats: st.source_stats,
 				},
 			};
 		});
@@ -830,6 +870,8 @@ function create_engine(c) {
 			c.safe_unlink(DOMAINS_FILE);
 			c.safe_unlink(STATE_FILE);
 			c.safe_unlink(FORCE_DNS_NFT);
+			for (let cf in (fs.glob(CACHE_DIR + '/*.txt') || []))
+				c.safe_unlink(cf);
 			return { had_dm, had_sb, had_nft };
 		});
 		if (state.had_nft && !MOCK_MODE && c.is_executable('/etc/init.d/firewall'))
@@ -853,13 +895,70 @@ function create_engine(c) {
 	function cmd_update_lists() {
 		c.mkdir_p(CONF_DIR);
 		let init_cfg = load_config();
+		let prev_state = load_state();
 		let sources = parse_sources_list(init_cfg.sources);
+		let next_source_stats = {};
 		c.emit_ndjson({ type: 'progress', percent: 10, message: 'Preparing blocklist sources' });
 
-		// 网络下载、解析与去重在锁外执行，避免阻塞前台 status 轮询触发 Lock timeout
+		// 网络下载、解析与去重剪枝在锁外执行，避免阻塞前台 status 轮询触发 Lock timeout
 		let prepared_file = null;
 		let prepared_empty = false;
 		let tmp_dir = null;
+		let failed_sources = [];
+
+		let copy_file_to_fp = (src_path, dst_fp) => {
+			let rf = fs.open(src_path, 'r');
+			if (!rf)
+				return 0;
+			let count = 0;
+			let buf = [];
+			let line;
+			while ((line = rf.read('line')) != null) {
+				let d = trim(line);
+				if (length(d) == 0)
+					continue;
+				push(buf, d);
+				count += 1;
+				if (length(buf) >= 512) {
+					dst_fp.write(join('\n', buf) + '\n');
+					buf = [];
+				}
+			}
+			if (length(buf) > 0)
+				dst_fp.write(join('\n', buf) + '\n');
+			rf.close();
+			return count;
+		};
+
+		let save_source_cache = (src_key, src_parsed_path) => {
+			if (!c.mkdir_p(CACHE_DIR))
+				return;
+			let dst = source_cache_path(src_key);
+			let tmp_c = dst + '.tmp';
+			let rf = fs.open(src_parsed_path, 'r');
+			let wf = fs.open(tmp_c, 'we', 0o644);
+			if (!rf || !wf) {
+				if (rf) rf.close();
+				if (wf) wf.close();
+				c.safe_unlink(tmp_c);
+				return;
+			}
+			let ok = true;
+			let chunk;
+			while ((chunk = rf.read(65536)) != null && length(chunk) > 0) {
+				if (wf.write(chunk) != length(chunk)) {
+					ok = false;
+					break;
+				}
+			}
+			rf.close();
+			if (ok) wf.flush();
+			wf.close();
+			if (ok)
+				fs.rename(tmp_c, dst);
+			else
+				c.safe_unlink(tmp_c);
+		};
 
 		if (MOCK_MODE) {
 			c.emit_ndjson({ type: 'log', level: 'info', line: 'Mock updating sources: ' + init_cfg.sources });
@@ -868,6 +967,10 @@ function create_engine(c) {
 			prepared_file = tmp_dir + '/sorted.txt';
 			let mock_domains = ['ads.example.com', 'tracker.example.net', 'telemetry.example.org'];
 			c.write_file_atomic(prepared_file, join('\n', mock_domains) + '\n');
+			let now_ts = c.now_sec();
+			for (let src in sources) {
+				next_source_stats[src.key] = { ok: true, cached: false, count: length(mock_domains), updated_ts: now_ts, error: '' };
+			}
 			c.emit_ndjson({ type: 'progress', percent: 70, message: 'Processed mock rules' });
 		} else if (length(sources) == 0) {
 			c.emit_ndjson({ type: 'log', level: 'info', line: 'No remote sources configured; applying custom rules only' });
@@ -904,7 +1007,7 @@ function create_engine(c) {
 					exit(1);
 				}
 
-				let try_fetch_source = (label, url, proxy) => {
+				let try_fetch_source = (src_key, label, url, proxy) => {
 					let dl = c.download_file(url, tmp_raw, {
 						connect_timeout_sec: 8,
 						timeout_sec: 25,
@@ -955,6 +1058,8 @@ function create_engine(c) {
 						c.safe_unlink(tmp_src_parsed);
 						return { ok: false, error: 'No valid domains parsed from source' };
 					}
+					// 将本次成功解析结果写入 RAM tmpfs 分源缓存，单源临时超时时可保底沿用
+					save_source_cache(src_key, tmp_src_parsed);
 					let copy_rf = fs.open(tmp_src_parsed, 'r');
 					if (copy_rf) {
 						let chunk;
@@ -978,25 +1083,61 @@ function create_engine(c) {
 					if (hp_active) {
 						let upstream = src.urls[length(src.urls) - 1];
 						c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Fetching %s via local proxy (%s)', src.label, upstream) });
-						res = try_fetch_source(src.label, upstream, LOCAL_PROXY);
+						res = try_fetch_source(src.key, src.label, upstream, LOCAL_PROXY);
 						if (!res.ok)
 							c.emit_ndjson({ type: 'log', level: 'warn', line: 'Proxy fetch failed, falling back to direct mirrors: ' + res.error });
 					}
 					if (!res.ok) {
 						for (let u in src.urls) {
-							res = try_fetch_source(src.label, u, null);
+							res = try_fetch_source(src.key, src.label, u, null);
 							if (res.ok)
 								break;
 							c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', u, res.error) });
 						}
 					}
 
+					let prev_stat = prev_state.source_stats ? prev_state.source_stats[src.key] : null;
 					if (res.ok) {
 						ok_count += 1;
+						next_source_stats[src.key] = {
+							ok: true,
+							cached: false,
+							count: res.added,
+							updated_ts: c.now_sec(),
+							error: '',
+						};
 						let pct = 15 + int(((i + 1) * 55) / total);
 						c.emit_ndjson({ type: 'progress', percent: pct, message: sprintf('Parsed %d entries from %s', res.added, src.label) });
 					} else {
-						c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Failed to download %s: %s', src.label, res.error) });
+						push(failed_sources, src.label);
+						let cache_file = source_cache_path(src.key);
+						let cached_count = (fs.stat(cache_file) && fs.stat(cache_file).size > 0)
+							? copy_file_to_fp(cache_file, parsed_fp)
+							: 0;
+						if (cached_count > 0) {
+							ok_count += 1;
+							next_source_stats[src.key] = {
+								ok: false,
+								cached: true,
+								count: cached_count,
+								updated_ts: (prev_stat && prev_stat.updated_ts) ? prev_stat.updated_ts : 0,
+								error: res.error,
+							};
+							c.emit_ndjson({
+								type: 'log',
+								level: 'warn',
+								line: sprintf('Failed to fetch %s; reused %d cached domains (%s)', src.label, cached_count, res.error),
+							});
+						} else {
+							next_source_stats[src.key] = {
+								ok: false,
+								cached: false,
+								count: 0,
+								updated_ts: (prev_stat && prev_stat.updated_ts) ? prev_stat.updated_ts : 0,
+								error: res.error,
+							};
+							c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Failed to download %s: %s', src.label, res.error) });
+						}
 					}
 				}
 				parsed_fp.flush();
@@ -1004,17 +1145,23 @@ function create_engine(c) {
 				parsed_fp = null;
 
 				if (ok_count == 0) {
+					c.with_lock(LOCK_FILE, () => {
+						let st = load_state();
+						st.source_stats = next_source_stats;
+						save_state(st);
+					});
 					cleanup_upd();
 					c.emit_ndjson({ type: 'error', code: 'bad_gateway', message: 'Failed to download any configured blocklist source' });
 					exit(1);
 				}
 
-				c.emit_ndjson({ type: 'progress', percent: 78, message: 'Deduplicating blocklist domains' });
-				// 使用标准输出重定向替代 sort -o，兼容 OpenWrt 未启用 FEATURE_SORT_BIG 的精简 BusyBox sort
-				let sort_cmd = c.exec_capture(
-					['sh', '-c', 'LC_ALL=C sort -u "$1" > "$2"', '_', tmp_parsed, tmp_sorted],
-					{ merge_stderr: true }
-				);
+				c.emit_ndjson({ type: 'progress', percent: 78, message: 'Deduplicating and pruning redundant subdomains' });
+				// 使用空格(ASCII 32 < '-' 45)作为倒序标签分隔符：所有子域必然紧随父域之后，
+				// 单遍线性扫描即可等价剔除被父域覆盖的冗余子域，同时兼容无 sort -o 的 OpenWrt BusyBox
+				let sort_script = c.find_bin('awk')
+					? 'LC_ALL=C awk -F. \'{out=$NF; for(i=NF-1;i>=1;i--) out=out" "$i; print out}\' "$1" | LC_ALL=C sort -u | LC_ALL=C awk \'{if(prev!="" && index($0, prev" ")==1) next; prev=$0; n=split($0,a," "); out=a[n]; for(i=n-1;i>=1;i--) out=out"."a[i]; print out}\' | LC_ALL=C sort > "$2"'
+					: 'LC_ALL=C sort -u "$1" > "$2"';
+				let sort_cmd = c.exec_capture(['sh', '-c', sort_script, '_', tmp_parsed, tmp_sorted], { merge_stderr: true });
 				c.safe_unlink(tmp_parsed);
 				if (sort_cmd.code != 0) {
 					cleanup_upd();
@@ -1037,9 +1184,45 @@ function create_engine(c) {
 			}
 		}
 
-		// 短锁原子落盘与物化规则
+		// 短锁原子落盘与物化规则：若域名列表未变且目标规则已就绪则跳过重写与服务重启，保护闪存且零断流
 		let done_res = c.with_lock(LOCK_FILE, () => {
 			c.mkdir_p(CONF_DIR);
+			let cfg = load_config();
+			let st = load_state();
+			let now = c.now_sec();
+			let eff = resolve_effective_mode(cfg.mode);
+			let paused = st.paused_until > now;
+
+			let domains_unchanged = false;
+			if (prepared_empty) {
+				let cur_st = fs.stat(DOMAINS_FILE);
+				domains_unchanged = !cur_st || cur_st.size == 0;
+			} else if (prepared_file) {
+				domains_unchanged = c.files_equal(prepared_file, DOMAINS_FILE);
+			}
+
+			let has_active_artifact = !cfg.enabled || paused || (
+				eff == 'singbox_ruleset'
+					? (fs.stat(SINGBOX_RULESET_BIN) != null || fs.stat(SINGBOX_RULESET_JSON) != null)
+					: (fs.stat(dnsmasq_conf_path()) != null)
+			);
+
+			if (domains_unchanged && has_active_artifact) {
+				if (prepared_file)
+					c.safe_unlink(prepared_file);
+				if (tmp_dir)
+					fs.rmdir(tmp_dir);
+				st.last_updated_ts = now;
+				st.source_stats = next_source_stats;
+				save_state(st);
+				c.emit_ndjson({ type: 'log', level: 'info', line: 'Blocklist unchanged; skipped rewrite and service reload' });
+				return {
+					mat: { effective_mode: eff, blocked_count: st.blocked_domains, need_homeproxy_reload: false },
+					last_updated_ts: st.last_updated_ts,
+					unchanged: true,
+				};
+			}
+
 			if (prepared_empty) {
 				c.write_file_atomic(DOMAINS_FILE, '');
 			} else if (prepared_file) {
@@ -1095,13 +1278,12 @@ function create_engine(c) {
 			if (tmp_dir)
 				fs.rmdir(tmp_dir);
 
-			let cfg = load_config();
-			let st = load_state();
-			st.last_updated_ts = c.now_sec();
+			st.last_updated_ts = now;
+			st.source_stats = next_source_stats;
 			save_state(st);
 			c.emit_ndjson({ type: 'progress', percent: 90, message: 'Materializing filtering rules' });
 			let mat = materialize_rules(cfg, st);
-			return { mat, last_updated_ts: st.last_updated_ts };
+			return { mat, last_updated_ts: st.last_updated_ts, unchanged: false };
 		});
 
 		if (done_res && done_res.mat && done_res.mat.need_homeproxy_reload)
@@ -1110,10 +1292,12 @@ function create_engine(c) {
 		c.emit_ndjson({
 			type: 'done',
 			data: {
-				updated: true,
+				updated: !done_res.unchanged,
+				unchanged: !!done_res.unchanged,
 				effective_mode: done_res.mat.effective_mode,
 				blocked_domains: done_res.mat.blocked_count,
 				last_updated_ts: done_res.last_updated_ts,
+				failed_sources,
 			},
 		});
 	}

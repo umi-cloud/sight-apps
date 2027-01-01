@@ -299,8 +299,23 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					streamTerminalRef.current = true;
 					setPercent(100);
 					setStreamStatus('done');
-					setLogs(prev => [...prev, tr('stream.done')]);
-					pushToast(tr('stream.done'), 'success');
+					const data = (frame.data ?? {}) as {
+						unchanged?: boolean;
+						failed_sources?: string[];
+					};
+					const failed = Array.isArray(data.failed_sources) ? data.failed_sources : [];
+					if (failed.length > 0) {
+						const msg = tr('stream.done_partial', { sources: failed.join(', ') });
+						setLogs(prev => [...prev, msg]);
+						pushToast(msg, 'warning');
+					} else if (data.unchanged) {
+						const msg = tr('stream.done_unchanged');
+						setLogs(prev => [...prev, msg]);
+						pushToast(msg, 'info');
+					} else {
+						setLogs(prev => [...prev, tr('stream.done')]);
+						pushToast(tr('stream.done'), 'success');
+					}
 					void loadStatusOnly();
 				} else if (frame.type === 'error' && typeof frame.message === 'string') {
 					streamTerminalRef.current = true;
@@ -480,6 +495,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						<SourcesTab
 							tr={tr}
 							cfg={cfg}
+							sourceStats={status.source_stats}
 							dirty={sourcesDirty}
 							enabled={isEnabled}
 							busy={lockMutations}
@@ -493,6 +509,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						<SettingsTab
 							tr={tr}
 							cfg={cfg}
+							effectiveMode={status.effective_mode}
 							dirty={settingsDirty}
 							enabled={isEnabled}
 							busy={lockMutations}
