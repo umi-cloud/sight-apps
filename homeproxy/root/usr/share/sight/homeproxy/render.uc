@@ -478,7 +478,7 @@ function create_renderer(c, paths, storage, parser) {
 			route_block.rule_set = rule_sets;
 
 		let singbox_doc = {
-			log: { level: 'warn', timestamp: true },
+			log: { level: 'warn', timestamp: true, disable_color: true },
 			dns: {
 				servers: dns_servers,
 				rules: dns_rules,

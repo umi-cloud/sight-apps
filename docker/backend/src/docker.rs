@@ -21,6 +21,7 @@ pub enum DockerError {
     NotFound(String),
     Conflict(String),
     BadRequest(String),
+    Timeout(String),
     Upstream(String),
 }
 
@@ -31,6 +32,7 @@ impl DockerError {
             | Self::NotFound(m)
             | Self::Conflict(m)
             | Self::BadRequest(m)
+            | Self::Timeout(m)
             | Self::Upstream(m) => m,
         }
     }
@@ -66,7 +68,7 @@ impl DockerClient {
             hyper::client::conn::http1::handshake(io),
         )
         .await
-        .map_err(|_| DockerError::Upstream("Docker HTTP handshake timed out".into()))?
+        .map_err(|_| DockerError::Timeout("Docker HTTP handshake timed out".into()))?
         .map_err(|e| DockerError::Upstream(format!("Docker handshake failed: {e}")))?;
 
         tokio::spawn(async move {
@@ -102,7 +104,7 @@ impl DockerClient {
         let resp: Response<Incoming> =
             tokio::time::timeout(DOCKER_REQUEST_TIMEOUT, sender.send_request(req))
                 .await
-                .map_err(|_| DockerError::Upstream("Docker request timed out".into()))?
+                .map_err(|_| DockerError::Timeout("Docker request timed out".into()))?
                 .map_err(|e| DockerError::Upstream(format!("Docker request failed: {e}")))?;
 
         let status = resp.status();
@@ -111,7 +113,7 @@ impl DockerClient {
             collect_limited(resp.into_body(), MAX_BODY_BYTES),
         )
         .await
-        .map_err(|_| DockerError::Upstream("Docker response body timed out".into()))??;
+        .map_err(|_| DockerError::Timeout("Docker response body timed out".into()))??;
 
         Ok((status, collected))
     }
@@ -249,6 +251,55 @@ pub fn is_valid_search_term(term: &str) -> bool {
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b' '))
+}
+
+/// 规范化镜像搜索关键词：若用户输入完整镜像标签或摘要（如 `nginx:alpine`），自动剥离 `:tag` / `@digest` 后检索仓库。
+pub fn normalize_search_term(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_digest = trimmed.split_once('@').map_or(trimmed, |(left, _)| left);
+    let last_slash = without_digest.rfind('/');
+    let repo = match without_digest.rfind(':') {
+        Some(colon) => match last_slash {
+            Some(slash) if colon > slash => &without_digest[..colon],
+            None => &without_digest[..colon],
+            _ => without_digest,
+        },
+        None => without_digest,
+    };
+    repo.trim().to_string()
+}
+
+/// 规范化拉取镜像引用：Docker Engine `/images/create` 未指定 tag 或 digest 时会拉取全部标签，缺省统一补齐 `:latest`。
+pub fn normalize_pull_image_ref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('@') {
+        return trimmed.to_string();
+    }
+    let last_slash = trimmed.rfind('/');
+    let has_tag = match trimmed.rfind(':') {
+        Some(colon) => match last_slash {
+            Some(slash) => colon > slash,
+            None => true,
+        },
+        None => false,
+    };
+    if has_tag {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:latest")
+    }
+}
+
+pub fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 pub fn is_valid_mirror_url(url: &str) -> bool {
@@ -423,12 +474,20 @@ pub fn parse_container_stats(val: &Value) -> ContainerStats {
 }
 
 pub fn parse_image_search(val: &Value) -> Vec<ImageSearchItem> {
-    let Some(arr) = val.as_array() else {
+    let Some(arr) = val
+        .as_array()
+        .or_else(|| val.get("results").and_then(Value::as_array))
+    else {
         return Vec::new();
     };
     arr.iter()
         .filter_map(|item| {
-            let name = item.get("name").and_then(Value::as_str)?.to_string();
+            let name = item
+                .get("name")
+                .or_else(|| item.get("repo_name"))
+                .and_then(Value::as_str)?
+                .trim()
+                .to_string();
             if name.is_empty() {
                 return None;
             }
@@ -436,6 +495,7 @@ pub fn parse_image_search(val: &Value) -> Vec<ImageSearchItem> {
                 name,
                 description: item
                     .get("description")
+                    .or_else(|| item.get("short_description"))
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),

@@ -8,10 +8,10 @@ import {
 	SecretInput,
 	Switch,
 	TEXTAREA_CLS,
-	errorText,
 	isValidPort,
 	pushToast,
 } from '@sight/sdk';
+import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
 	usesPasswordAuth,
 	type HomeProxyNode,
@@ -171,7 +171,7 @@ export function NodeDrawer({
 		try {
 			await onImportLinks(raw);
 		} catch (err) {
-			const msg = errorText(err);
+			const msg = formatAppError(err);
 			setImportError(msg);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
@@ -210,7 +210,7 @@ export function NodeDrawer({
 				editingNode?.id ?? null,
 			);
 		} catch (err) {
-			const msg = errorText(err);
+			const msg = formatAppError(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}

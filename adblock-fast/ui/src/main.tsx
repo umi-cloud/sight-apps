@@ -3,7 +3,6 @@ import './page.css';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
-	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatusHero,
@@ -11,7 +10,6 @@ import {
 	Tabs,
 	createAppApi,
 	createTranslator,
-	errorText,
 	formatDateTime,
 	formatNumber,
 	pushToast,
@@ -23,6 +21,7 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
+import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
 import {
 	findInvalidCustomDomain,
@@ -129,7 +128,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -141,7 +140,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -163,7 +162,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadStatusOnly();
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -255,7 +254,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				return await api.action<CheckDomainResult>('check_domain', { domain });
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 				return null;
 			}
 		});
@@ -275,7 +274,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				}
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 				return;
 			}
 		}
@@ -371,7 +370,13 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				}
 			/>
 
-			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll(false)} />}
+			{error != null && (
+				<AppErrorBanner
+					error={error}
+					onRetry={() => void loadAll(false)}
+					onDismiss={() => setError(null)}
+				/>
+			)}
 
 			{loading && !status && <PageSkeleton cards={2} />}
 

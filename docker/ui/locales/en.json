@@ -112,6 +112,8 @@
   "market.pulled": "Pulled",
   "market.query_label": "Image Name or Keyword",
   "market.search_btn": "Search",
+  "market.search_error_hint": "If Docker Hub search is unreachable on this network, enable HomeProxy or enter the full image name (e.g. nginx:alpine) and click Pull directly (pulls use configured registry mirrors).",
+  "market.search_failed": "Image search failed",
   "market.search_placeholder": "nginx:alpine or keyword like alist",
   "market.search_title": "Search & Pull Images",
   "market.searching": "Searching...",

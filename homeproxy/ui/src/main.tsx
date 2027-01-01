@@ -6,14 +6,12 @@ import {
 	BTN_PRIMARY_CLS,
 	Callout,
 	ConfirmModal,
-	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatusHero,
 	Tabs,
 	createAppApi,
 	createTranslator,
-	errorText,
 	formatBytes,
 	pushToast,
 	useBusySet,
@@ -24,6 +22,7 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
+import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
 	GlobeIcon,
@@ -170,7 +169,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -199,7 +198,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -314,7 +313,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					pushToast(tr('status.connectivity_fail'), 'warning');
 				}
 			} catch (err) {
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -327,7 +326,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -346,7 +345,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr(kind === 'sub' ? 'subs.deleted' : 'nodes.deleted'), 'success');
 				await loadAll(false);
 			} catch (err) {
-				const msg = errorText(err);
+				const msg = formatAppError(err);
 				setConfirmError(msg);
 				pushToast(msg, 'danger');
 			}
@@ -369,7 +368,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr('subs.schedule_saved'), 'success');
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -390,7 +389,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr('rules.schedule_saved'), 'success');
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -405,7 +404,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 		return ok;
@@ -529,7 +528,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				setLogsOpen(true);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -629,7 +628,13 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				}
 			/>
 
-			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll(false)} />}
+			{error != null && (
+				<AppErrorBanner
+					error={error}
+					onRetry={() => void loadAll(false)}
+					onDismiss={() => setError(null)}
+				/>
+			)}
 
 			{loading && !status && <PageSkeleton cards={2} />}
 

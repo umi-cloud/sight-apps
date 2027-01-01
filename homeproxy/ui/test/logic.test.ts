@@ -279,6 +279,8 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(applied.ok).toBe(true);
 
 			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
+			// 禁用 sing-box ANSI 颜色码，避免 OpenWrt logd 剥离 ESC 后残留裸色码
+			expect(sbCfg.log).toMatchObject({ level: 'warn', timestamp: true, disable_color: true });
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
 			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载

@@ -1,6 +1,6 @@
 use crate::docker::{
-    collect_limited, extract_docker_error_message, DockerClient, DOCKER_CONNECT_TIMEOUT,
-    DOCKER_REQUEST_TIMEOUT,
+    collect_limited, extract_docker_error_message, normalize_pull_image_ref, percent_encode_query,
+    DockerClient, DOCKER_CONNECT_TIMEOUT, DOCKER_REQUEST_TIMEOUT,
 };
 use axum::extract::ws::{Message, WebSocket};
 use bytes::Bytes;
@@ -512,7 +512,8 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
         }
     };
 
-    let encoded = percent_encode_query(&image);
+    let normalized = normalize_pull_image_ref(&image);
+    let encoded = percent_encode_query(&normalized);
     let req = match Request::builder()
         .method(Method::POST)
         .uri(format!("/images/create?fromImage={encoded}"))
@@ -523,32 +524,44 @@ pub async fn stream_image_pull(mut ws: WebSocket, client: DockerClient, image: S
         Err(_) => return,
     };
 
-    // 发送请求阶段同步监听客户端断开，防止拉取卡住阻塞空闲回收
-    let resp = tokio::select! {
-        res = tokio::time::timeout(Duration::from_secs(60), sender.send_request(req)) => {
-            match res {
-                Ok(Ok(r)) if r.status().is_success() => r,
-                Ok(Ok(r)) => {
-                    let status = r.status();
-                    let err_bytes = collect_limited(r.into_body(), 16 * 1024).await.unwrap_or_default();
-                    let msg = extract_docker_error_message(status, &err_bytes);
-                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": msg })).await;
-                    return;
-                }
-                Ok(Err(e)) => {
-                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() })).await;
-                    return;
-                }
-                Err(_) => {
-                    let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "gateway_timeout", "message": "Docker pull header timed out" })).await;
-                    return;
+    // 发送请求阶段同步监听客户端断开与心跳帧，避免 Ping/Pong 误中止拉取
+    let send_fut = sender.send_request(req);
+    tokio::pin!(send_fut);
+    let deadline = tokio::time::sleep(Duration::from_secs(60));
+    tokio::pin!(deadline);
+
+    let resp = loop {
+        tokio::select! {
+            res = &mut send_fut => {
+                match res {
+                    Ok(r) if r.status().is_success() => break r,
+                    Ok(r) => {
+                        let status = r.status();
+                        let err_bytes = collect_limited(r.into_body(), 16 * 1024).await.unwrap_or_default();
+                        let msg = extract_docker_error_message(status, &err_bytes);
+                        let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": msg })).await;
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "bad_gateway", "message": e.to_string() })).await;
+                        return;
+                    }
                 }
             }
-        }
-        incoming = ws.recv() => {
-            match incoming {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                _ => return,
+            _ = &mut deadline => {
+                let _ = send_ws_json(&mut ws, &json!({ "type": "error", "code": "gateway_timeout", "message": "Docker pull header timed out" })).await;
+                return;
+            }
+            incoming = ws.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(p))) => {
+                        if ws.send(Message::Pong(p)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                    _ => {}
+                }
             }
         }
     };
@@ -849,18 +862,6 @@ pub async fn stream_compose_cmd(
             .await;
         }
     }
-}
-
-fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 async fn send_ws_json(ws: &mut WebSocket, val: &Value) -> bool {

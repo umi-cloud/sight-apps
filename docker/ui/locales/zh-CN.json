@@ -112,6 +112,8 @@
   "market.pulled": "已下载",
   "market.query_label": "镜像名称或关键词",
   "market.search_btn": "搜索镜像",
+  "market.search_error_hint": "若当前网络无法直连 Docker Hub 搜索，可开启 HomeProxy，或在上方直接输入完整镜像名（如 nginx:alpine）点击「拉取」（拉取会使用设置中的镜像加速源）。",
+  "market.search_failed": "镜像搜索失败",
   "market.search_placeholder": "nginx:alpine 或关键词 alist",
   "market.search_title": "搜索与拉取镜像",
   "market.searching": "搜索中...",

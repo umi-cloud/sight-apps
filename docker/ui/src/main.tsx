@@ -4,7 +4,6 @@ import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	ConfirmModal,
-	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatCard,
@@ -12,7 +11,6 @@ import {
 	Tabs,
 	createAppApi,
 	createTranslator,
-	errorText,
 	formatBytes,
 	formatNumber,
 	pushToast,
@@ -24,6 +22,7 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
+import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { ContainerDetailDrawer } from './components/ContainerDetailDrawer';
 import { CreateContainerDrawer, EMPTY_CREATE_DRAFT } from './components/CreateContainerDrawer';
 import { ExecDrawer } from './components/ExecDrawer';
@@ -127,6 +126,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [pullError, setPullError] = useState<string | null>(null);
 	const [marketSearching, setMarketSearching] = useState(false);
 	const [marketResults, setMarketResults] = useState<DockerImageSearchItem[] | null>(null);
+	const [marketError, setMarketError] = useState<string | null>(null);
 	const pullWsRef = useRef<WebSocket | null>(null);
 	const pullTerminalRef = useRef(false);
 
@@ -251,7 +251,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -263,7 +263,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				setDetail(d);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -302,7 +302,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -310,15 +310,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		const term = rawTerm.trim();
 		if (!term) return;
 		setMarketSearching(true);
-		setError(null);
+		setMarketError(null);
 		try {
 			const res = await api.request<{ results: DockerImageSearchItem[] }>(
 				`/images/search?term=${encodeURIComponent(term)}&limit=25`,
 			);
 			setMarketResults(res.results ?? []);
 		} catch (err) {
-			setError(err);
-			pushToast(errorText(err), 'danger');
+			const msg = formatAppError(err);
+			setMarketError(msg);
+			pushToast(msg, 'danger');
 		} finally {
 			setMarketSearching(false);
 		}
@@ -328,10 +329,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		const imageRef = rawRef.trim();
 		if (!isValidImageInput(imageRef)) {
 			const msg = tr('images.pull_invalid');
-			setError(new Error(msg));
+			setMarketError(msg);
 			pushToast(msg, 'danger');
 			return;
 		}
+		setMarketError(null);
 		pullWsRef.current?.close();
 		pullTerminalRef.current = false;
 		setPullStatus('running');
@@ -445,7 +447,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -470,7 +472,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				}
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -497,7 +499,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				pushToast(tr('settings.saved'), 'success');
 			} catch (err) {
 				setError(err);
-				pushToast(errorText(err), 'danger');
+				pushToast(formatAppError(err), 'danger');
 			}
 		});
 
@@ -579,7 +581,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				pushToast(tr('action.done'), 'success');
 				await loadCurrent(false);
 			} catch (err) {
-				const msg = errorText(err);
+				const msg = formatAppError(err);
 				setConfirmError(msg);
 				pushToast(msg, 'danger');
 			}
@@ -652,7 +654,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				}
 			/>
 
-			{error != null && <ErrorBanner error={error} onRetry={() => void loadCurrent(false)} />}
+			{error != null && (
+				<AppErrorBanner
+					error={error}
+					onRetry={() => void loadCurrent(false)}
+					onDismiss={() => setError(null)}
+				/>
+			)}
 
 			{loading && !status && <PageSkeleton cards={4} />}
 
@@ -726,8 +734,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							pullError={pullError}
 							marketSearching={marketSearching}
 							marketResults={marketResults}
+							marketError={marketError}
 							isBusy={busy.isBusy}
 							onSearchMarket={term => void handleSearchMarket(term)}
+							onClearMarketError={() => setMarketError(null)}
 							onPullImage={startPullImage}
 							onClearPull={() => {
 								setPullStatus('idle');

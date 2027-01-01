@@ -5,6 +5,7 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Callout,
 	EmptyState,
 	FormField,
 	INPUT_CLS,
@@ -37,8 +38,10 @@ interface ImagesTabProps {
 	pullError: string | null;
 	marketSearching: boolean;
 	marketResults: readonly DockerImageSearchItem[] | null;
+	marketError: string | null;
 	isBusy: (key: string) => boolean;
 	onSearchMarket: (term: string) => void;
+	onClearMarketError: () => void;
 	onPullImage: (imageRef: string) => void;
 	onClearPull: () => void;
 	onRunImage: (tag: string) => void;
@@ -54,8 +57,10 @@ export function ImagesTab({
 	pullError,
 	marketSearching,
 	marketResults,
+	marketError,
 	isBusy,
 	onSearchMarket,
+	onClearMarketError,
 	onPullImage,
 	onClearPull,
 	onRunImage,
@@ -139,6 +144,13 @@ export function ImagesTab({
 							</div>
 						</FormField>
 					</form>
+
+					{marketError && (
+						<Callout tone="danger" title={tr('market.search_failed')} onClose={onClearMarketError}>
+							<div>{marketError}</div>
+							<p class="mt-1 text-xs opacity-90">{tr('market.search_error_hint')}</p>
+						</Callout>
+					)}
 
 					<StreamTaskPanel
 						status={pullStatus}

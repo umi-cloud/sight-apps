@@ -7,9 +7,9 @@ import {
 	INPUT_CLS,
 	Switch,
 	TEXTAREA_CLS,
-	errorText,
 	pushToast,
 } from '@sight/sdk';
+import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
 	isValidImageInput,
 	parseShellArgs,
@@ -101,7 +101,7 @@ export function CreateContainerDrawer({
 					.filter(Boolean),
 			});
 		} catch (err) {
-			const msg = errorText(err);
+			const msg = formatAppError(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}

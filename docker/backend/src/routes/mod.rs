@@ -175,6 +175,7 @@ pub(crate) fn docker_error_response(err: DockerError) -> Response {
         DockerError::NotFound(msg) => api_error(StatusCode::NOT_FOUND, "not_found", msg),
         DockerError::Conflict(msg) => api_error(StatusCode::CONFLICT, "conflict", msg),
         DockerError::BadRequest(msg) => api_error(StatusCode::BAD_REQUEST, "invalid_input", msg),
+        DockerError::Timeout(msg) => api_error(StatusCode::GATEWAY_TIMEOUT, "gateway_timeout", msg),
         DockerError::Upstream(msg) => api_error(StatusCode::BAD_GATEWAY, "bad_gateway", msg),
     }
 }
@@ -266,7 +267,7 @@ mod tests {
     use super::*;
     use crate::docker::{
         is_valid_docker_id, is_valid_mirror_url, is_valid_project_name, mask_sensitive_env,
-        parse_container_stats,
+        normalize_pull_image_ref, normalize_search_term, parse_container_stats, parse_image_search,
     };
     use axum::http::Method;
     use bytes::Bytes;
@@ -407,6 +408,20 @@ mod tests {
                     ]))
                 }),
             )
+            .route(
+                "/images/search",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "name": "nginx",
+                            "description": "Official build of Nginx.",
+                            "star_count": 20000,
+                            "is_official": true,
+                            "is_automated": false
+                        }
+                    ]))
+                }),
+            )
             .route("/images/{id}", delete(|| async { StatusCode::OK }))
             .route(
                 "/networks",
@@ -530,6 +545,48 @@ mod tests {
         assert_eq!(stats.rx_bytes, 123);
         assert_eq!(stats.tx_bytes, 456);
         assert_eq!(stats.pids, 9);
+
+        assert_eq!(normalize_search_term(" nginx:alpine "), "nginx");
+        assert_eq!(normalize_search_term("bitnami/redis:7.2"), "bitnami/redis");
+        assert_eq!(normalize_search_term("nginx@sha256:deadbeef"), "nginx");
+
+        assert_eq!(normalize_pull_image_ref("nginx"), "nginx:latest");
+        assert_eq!(
+            normalize_pull_image_ref("xhofe/alist"),
+            "xhofe/alist:latest"
+        );
+        assert_eq!(
+            normalize_pull_image_ref("localhost:5000/app"),
+            "localhost:5000/app:latest"
+        );
+        assert_eq!(
+            normalize_pull_image_ref("localhost:5000/app:v1"),
+            "localhost:5000/app:v1"
+        );
+        assert_eq!(normalize_pull_image_ref("nginx:alpine"), "nginx:alpine");
+        assert_eq!(
+            normalize_pull_image_ref("nginx@sha256:deadbeef"),
+            "nginx@sha256:deadbeef"
+        );
+
+        let v2_items = parse_image_search(&json!({
+            "results": [
+                {
+                    "repo_name": "nginx",
+                    "short_description": "Official build of Nginx.",
+                    "star_count": 21450,
+                    "is_official": true,
+                    "is_automated": false
+                }
+            ]
+        }));
+        assert_eq!(v2_items.len(), 1);
+        assert_eq!(v2_items[0].name, "nginx");
+        assert_eq!(v2_items[0].description, "Official build of Nginx.");
+        assert!(v2_items[0].is_official);
+
+        let timeout_resp = docker_error_response(DockerError::Timeout("timed out".into()));
+        assert_eq!(timeout_resp.status(), StatusCode::GATEWAY_TIMEOUT);
     }
 
     #[tokio::test]
@@ -648,6 +705,18 @@ mod tests {
         let (status, pruned) = send_req_with_body(&app, Method::POST, "/prune", true, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(pruned["reclaimed_bytes"], 3584);
+
+        // 带 :tag 的镜像搜索词自动剥离标签后成功检索
+        let (status, search) = send_req_with_body(
+            &app,
+            Method::GET,
+            "/images/search?term=nginx%3Aalpine&limit=10",
+            true,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(search["results"][0]["name"], "nginx");
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&tmp);
