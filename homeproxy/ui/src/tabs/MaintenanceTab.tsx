@@ -212,9 +212,6 @@ export function MaintenanceTab({
 				icon={<WrenchIcon />}
 				actions={
 					<div class="flex flex-wrap items-center gap-2">
-						<span class="sight-badge" data-tone={proxyRunning ? 'success' : undefined}>
-							{proxyRunning ? tr('status.singbox_running') : tr('status.singbox_stopped')}
-						</span>
 						<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiagnose}>
 							{tr('action.diagnose')}
 						</button>

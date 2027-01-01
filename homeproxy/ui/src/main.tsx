@@ -576,8 +576,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status && (
-						<span class="sight-badge" data-tone="info">
-							{tr('status.singbox_version', { version: status.singbox_version || '—' })}
+						<span
+							class="sight-badge"
+							data-tone={status.running ? 'success' : undefined}
+							data-dot={!status.running ? '' : undefined}
+						>
+							{tr(status.running ? 'status.singbox_running' : 'status.singbox_stopped', {
+								version: status.singbox_version || '—',
+							})}
 						</span>
 					)
 				}
