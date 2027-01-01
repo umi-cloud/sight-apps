@@ -79,15 +79,32 @@ function safe_unlink(path) {
 	fs.unlink(path);
 }
 
-function with_lock(lock_path, fn) {
+function with_lock(lock_path, fn, timeout_ms) {
 	mkdir_p(fs.dirname(lock_path));
-	let fh = fs.open(lock_path, 'w', 0o600);
+	// 使用 'ae'（O_CLOEXEC | O_APPEND | O_CREAT），确保子进程绝不继承锁文件描述符，避免父进程被强杀后孤儿进程永久占锁
+	let fh = fs.open(lock_path, 'ae', 0o600);
 	if (!fh)
 		fail_json('internal_error', 'Failed to open lock file: ' + lock_path);
-	if (!fh.lock('x')) {
-		fh.close();
-		fail_json('internal_error', 'Failed to acquire lock: ' + lock_path);
+
+	let max_wait = int(timeout_ms || getenv('SIGHT_LOCK_TIMEOUT_MS') || 15000);
+	if (max_wait < 50)
+		max_wait = 50;
+	let deadline = now_ms() + max_wait;
+	let locked = false;
+	while (true) {
+		if (fh.lock('xn')) {
+			locked = true;
+			break;
+		}
+		if (now_ms() >= deadline)
+			break;
+		sleep(50);
 	}
+	if (!locked) {
+		fh.close();
+		fail_json('conflict', 'Lock timeout: ' + lock_path);
+	}
+
 	let res;
 	let caught = null;
 	try {
@@ -106,7 +123,7 @@ function write_file_atomic(path, content, mode) {
 	let dir = fs.dirname(path);
 	mkdir_p(dir);
 	let tmp = sprintf('%s/.tmp.%s', dir, unique_suffix());
-	let fh = fs.open(tmp, 'w', mode || 0o644);
+	let fh = fs.open(tmp, 'we', mode || 0o644);
 	if (!fh)
 		return false;
 	let ok = true;

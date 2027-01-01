@@ -1,8 +1,9 @@
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { evalUcodeJson } from '../../test/ucode';
+import { SHARED_UCODE_DIR, evalUcodeJson, resolveUcodeBin } from '../../test/ucode';
 
 describe('shared/ucode/common.uc', () => {
 	it('decodes standard, unpadded, and URL-safe base64 and UTF-8 percent encoding', () => {
@@ -104,6 +105,82 @@ describe('shared/ucode/common.uc', () => {
 			expect(res.url_ok).toBe(true);
 			expect(res.url_file).toBe(false);
 			expect(res.url_quote).toBe(false);
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it('sets O_CLOEXEC on lock FD and fails cleanly on lock timeout instead of hanging', async () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sight-uc-lock-'));
+		const lockPath = path.join(tmp, 'test.lock');
+		try {
+			// 1. 验证 with_lock 内部派生的子进程不会继承锁 FD（O_CLOEXEC）
+			const cloexec = evalUcodeJson<{ child_saw_lock: boolean }>(
+				`
+				let c = require('common');
+				let lp = getenv('T_LOCK');
+				let out = c.with_lock(lp, () => {
+					let r = c.exec_capture(['sh', '-c', 'ls -l /proc/self/fd 2>/dev/null || true']);
+					return index(r.stdout, lp) >= 0;
+				});
+				c.emit_json({ child_saw_lock: out });
+			`,
+				{ T_LOCK: lockPath },
+			);
+			expect(cloexec.child_saw_lock).toBe(false);
+
+			// 2. 验证另一进程持有锁时，with_lock 在超时后干净返回 conflict JSON 而非无限死等
+			const bin = resolveUcodeBin();
+			const holder = spawn(
+				bin,
+				[
+					'-L',
+					`${SHARED_UCODE_DIR}/*.uc`,
+					'-e',
+					`import * as fs from 'fs'; let c = require('common'); c.with_lock(getenv('T_LOCK'), () => { print("LOCKED\\n"); fs.stdout.flush(); sleep(3000); });`,
+				],
+				{
+					env: { ...process.env, T_LOCK: lockPath },
+					stdio: ['ignore', 'pipe', 'pipe'],
+				},
+			);
+			try {
+				await new Promise<void>((resolve, reject) => {
+					let buf = '';
+					holder.stdout.on('data', chunk => {
+						buf += chunk.toString('utf8');
+						if (buf.includes('LOCKED')) resolve();
+					});
+					holder.on('error', reject);
+					holder.on('exit', code => {
+						if (!buf.includes('LOCKED')) {
+							reject(new Error(`lock holder exited early: ${code}`));
+						}
+					});
+				});
+
+				const contender = spawnSync(
+					bin,
+					[
+						'-L',
+						`${SHARED_UCODE_DIR}/*.uc`,
+						'-e',
+						`let c = require('common'); c.with_lock(getenv('T_LOCK'), () => { c.emit_json({ ok: true }); }, 200);`,
+					],
+					{
+						encoding: 'utf8',
+						env: { ...process.env, T_LOCK: lockPath },
+						timeout: 5000,
+					},
+				);
+				expect(contender.status).toBe(1);
+				const payload = JSON.parse(contender.stdout);
+				expect(payload.code).toBe('conflict');
+				expect(payload.message).toContain('Lock timeout');
+			} finally {
+				holder.kill('SIGKILL');
+				await new Promise<void>(resolve => holder.once('close', () => resolve()));
+			}
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}

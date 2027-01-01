@@ -6,10 +6,10 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-docker
 PKG_VERSION:=2.5.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 SIGHT_APP_ID:=docker
-SIGHT_APP_TITLE:=Docker micro-app for Sight
+SIGHT_APP_TITLE:=Docker for Sight
 SIGHT_APP_ARCH?=
 SIGHT_APP_DEPENDS:=@aarch64 +dockerd +docker
 SIGHT_APP_LICENSE:=GPL-2.0-only
@@ -17,7 +17,7 @@ SIGHT_APP_BINARY:=./dist/aarch64-unknown-linux-musl/docker
 
 define Package/sight-docker/description
   Manage Docker containers, images, networks, Compose stacks, live logs,
-  and interactive exec terminals from Sight via an on-demand Rust UDS micro-app.
+  and interactive exec terminals from Sight.
 endef
 
 include ../sight-app.mk
