@@ -1,0 +1,2 @@
+iifname "singtun0" accept comment "!sight-homeproxy: allow TUN ingress"
+oifname "singtun0" accept comment "!sight-homeproxy: allow TUN egress"

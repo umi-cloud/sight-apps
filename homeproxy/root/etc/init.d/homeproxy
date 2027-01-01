@@ -1,5 +1,7 @@
 #!/bin/sh /etc/rc.common
-# Sight v1.0.0 HomeProxy procd 服务脚本（托管 sing-box、TProxy/TUN 路由与 OpenWrt 25.12 dnsmasq UCI 转发）。
+# Sight HomeProxy procd 服务脚本：
+# 1. 启动前严格校验 config.json.enabled、非空节点与 sing-box check，避免异常状态下截断局域网流量；
+# 2. 不修改持久化 /etc/config/dhcp，局域网 DNS 统一经纯内存 nftables (dstnat - 10) 重定向至 sing-box :5353，停止即无痕恢复。
 
 START=95
 STOP=10
@@ -7,10 +9,11 @@ USE_PROCD=1
 
 SINGBOX_BIN="/usr/bin/sing-box"
 CONF_DIR="/etc/sight-homeproxy"
+CONF_FILE="$CONF_DIR/config.json"
 RUN_DIR="/var/run/sight-homeproxy"
 SINGBOX_CFG="$RUN_DIR/sing-box.json"
 NFT_FILE="$RUN_DIR/homeproxy.nft"
-DNSMASQ_BACKUP="$CONF_DIR/.dnsmasq_orig"
+LEGACY_DNSMASQ_BACKUP="$CONF_DIR/.dnsmasq_orig"
 TPROXY_TABLE="100"
 TPROXY_MARK="0x1"
 
@@ -24,55 +27,74 @@ cleanup_tproxy_route() {
 	fi
 }
 
-takeover_dnsmasq() {
-	command -v uci >/dev/null 2>&1 || return 0
-	if [ ! -f "$DNSMASQ_BACKUP" ]; then
-		mkdir -p "$CONF_DIR"
-		orig_noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv || true)"
-		orig_servers="$(uci -q get dhcp.@dnsmasq[0].server || true)"
-		printf 'NORESOLV=%s\nSERVERS=%s\n' "$orig_noresolv" "$orig_servers" > "$DNSMASQ_BACKUP"
+# 若旧版 v2.3.0 遗留了 UCI dnsmasq 备份，自动无损还原一次并清理
+restore_legacy_dnsmasq_backup() {
+	[ -f "$LEGACY_DNSMASQ_BACKUP" ] || return 0
+	if command -v uci >/dev/null 2>&1; then
+		orig_noresolv="$(sed -n 's/^NORESOLV=//p' "$LEGACY_DNSMASQ_BACKUP" | head -n 1)"
+		orig_servers="$(sed -n 's/^SERVERS=//p' "$LEGACY_DNSMASQ_BACKUP" | head -n 1)"
+		uci -q delete dhcp.@dnsmasq[0].server || true
+		if [ -n "$orig_servers" ]; then
+			for srv in $orig_servers; do
+				uci -q add_list "dhcp.@dnsmasq[0].server=$srv" || true
+			done
+		fi
+		if [ -n "$orig_noresolv" ]; then
+			uci -q set "dhcp.@dnsmasq[0].noresolv=$orig_noresolv" || true
+		else
+			uci -q delete dhcp.@dnsmasq[0].noresolv || true
+		fi
+		uci -q commit dhcp || true
+		[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 	fi
-	uci -q delete dhcp.@dnsmasq[0].server || true
-	uci -q add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353' || true
-	uci -q set dhcp.@dnsmasq[0].noresolv='1' || true
-	uci -q commit dhcp || true
-	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	rm -f "$LEGACY_DNSMASQ_BACKUP"
 }
 
-restore_dnsmasq() {
-	[ -f "$DNSMASQ_BACKUP" ] || return 0
-	command -v uci >/dev/null 2>&1 || { rm -f "$DNSMASQ_BACKUP"; return 0; }
-	orig_noresolv="$(sed -n 's/^NORESOLV=//p' "$DNSMASQ_BACKUP" | head -n 1)"
-	orig_servers="$(sed -n 's/^SERVERS=//p' "$DNSMASQ_BACKUP" | head -n 1)"
-	uci -q delete dhcp.@dnsmasq[0].server || true
-	if [ -n "$orig_servers" ]; then
-		for srv in $orig_servers; do
-			uci -q add_list "dhcp.@dnsmasq[0].server=$srv" || true
-		done
-	fi
-	if [ -n "$orig_noresolv" ]; then
-		uci -q set "dhcp.@dnsmasq[0].noresolv=$orig_noresolv" || true
+has_valid_outbound_server() {
+	[ -f "$SINGBOX_CFG" ] || return 1
+	if command -v ucode >/dev/null 2>&1; then
+		ucode -e '
+			import * as fs from "fs";
+			let d = json(fs.readfile(ARGV[0]));
+			for (let o in (d?.outbounds || [])) {
+				if (o?.tag == "proxy" && type(o?.server) == "string" && length(trim(o.server)) > 0) {
+					exit(0);
+				}
+			}
+			exit(1);
+		' -- "$SINGBOX_CFG" >/dev/null 2>&1
 	else
-		uci -q delete dhcp.@dnsmasq[0].noresolv || true
+		grep -Eq '"server"[[:space:]]*:[[:space:]]*"[^"]+"' "$SINGBOX_CFG" 2>/dev/null
 	fi
-	uci -q commit dhcp || true
-	rm -f "$DNSMASQ_BACKUP"
-	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 }
 
 start_service() {
-	[ -x "$SINGBOX_BIN" ] || return 0
-	[ -f "$SINGBOX_CFG" ] || /usr/libexec/sight/homeproxy apply </dev/null >/dev/null 2>&1 || return 0
-	[ -f "$SINGBOX_CFG" ] || return 0
-
 	cleanup_tproxy_route
+	restore_legacy_dnsmasq_backup
+
+	[ -x "$SINGBOX_BIN" ] || return 0
+	[ -f "$CONF_FILE" ] || return 0
+	grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "$CONF_FILE" 2>/dev/null || return 0
+
+	# 每次启动先由编排脚本重新渲染最新配置与 nft 规则（render 不递归调用 init.d），若无效则安全退出
+	/usr/libexec/sight/homeproxy render </dev/null >/dev/null 2>&1 || return 0
+	has_valid_outbound_server || return 0
+	"$SINGBOX_BIN" check -c "$SINGBOX_CFG" >/dev/null 2>&1 || return 0
 
 	if [ -f "$NFT_FILE" ] && command -v nft >/dev/null 2>&1; then
+		nft -c -f "$NFT_FILE" >/dev/null 2>&1 || return 0
 		if grep -q 'tproxy ip to' "$NFT_FILE" 2>/dev/null && command -v ip >/dev/null 2>&1; then
 			ip rule add fwmark "$TPROXY_MARK" table "$TPROXY_TABLE" 2>/dev/null || true
 			ip route replace local 0.0.0.0/0 dev lo table "$TPROXY_TABLE" 2>/dev/null || true
 		fi
-		nft -f "$NFT_FILE" 2>/dev/null || true
+		# TUN 模式兜底确保 fw4 forward 链立即放行 singtun0（持久化钩子由 /usr/share/nftables.d/chain-pre/forward 提供）
+		if grep -q '"interface_name":[[:space:]]*"singtun0"' "$SINGBOX_CFG" 2>/dev/null; then
+			if ! nft list chain inet fw4 forward 2>/dev/null | grep -q 'singtun0'; then
+				nft insert rule inet fw4 forward oifname "singtun0" accept comment "!sight-homeproxy: allow TUN egress" 2>/dev/null || true
+				nft insert rule inet fw4 forward iifname "singtun0" accept comment "!sight-homeproxy: allow TUN ingress" 2>/dev/null || true
+			fi
+		fi
+		nft -f "$NFT_FILE" 2>/dev/null || { cleanup_tproxy_route; return 1; }
 	fi
 
 	procd_open_instance
@@ -81,11 +103,9 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
-
-	takeover_dnsmasq
 }
 
 stop_service() {
 	cleanup_tproxy_route
-	restore_dnsmasq
+	restore_legacy_dnsmasq_backup
 }

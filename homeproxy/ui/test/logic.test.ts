@@ -394,17 +394,20 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 			expect(sel.active_node).toBe(nodes[0].id);
 			expect(sel.enabled).toBe(true);
 
-			// 模拟已下载分流规则集与 Adblock-Fast 规则集，验证 rule_set、dns.rules、route.rules 与 Reality 出站完整生成
+			// 模拟已下载分流规则集、CN IPv4 硬件加速直通集合与 Adblock-Fast 规则集，验证完整生成
 			fs.mkdirSync(path.join(tmp, 'etc/ruleset'), { recursive: true });
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-cn.srs'), 'srs');
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geoip-cn.srs'), 'srs');
 			fs.writeFileSync(path.join(tmp, 'etc/ruleset/geosite-geolocation-!cn.srs'), 'srs');
+			fs.writeFileSync(path.join(tmp, 'etc/ruleset/cn_ipv4.txt'), '1.0.1.0/24, 114.114.114.0/24\n');
 			fs.writeFileSync(
 				path.join(tmp, 'etc/ruleset/adblock.json'),
 				JSON.stringify({ version: 2, rules: [{ domain_suffix: ['ads.test'] }] }),
 			);
 
-			const applied = JSON.parse(runExec('apply', {}, env));
+			const applied = JSON.parse(
+				runExec('apply', {}, { ...env, SIGHT_HOMEPROXY_LAN_DEVS: 'br-lan br-iot' }),
+			);
 			expect(applied.enabled).toBe(true);
 			const sbCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
 			expect(sbCfg.outbounds[0]).toMatchObject({
@@ -418,8 +421,15 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 				},
 			});
 			expect(sbCfg.dns.strategy).toBe('ipv4_only');
+			expect(sbCfg.dns.servers[2]).toMatchObject({
+				type: 'udp',
+				tag: 'dns-local',
+				server: '127.0.0.1',
+				server_port: 53,
+			});
 			expect(sbCfg.dns.rules).toEqual(
 				expect.arrayContaining([
+					{ domain_suffix: ['lan', 'local', 'arpa'], server: 'dns-local' },
 					{ rule_set: 'adblock', action: 'reject' },
 					{ rule_set: 'geosite-cn', server: 'dns-domestic' },
 				]),
@@ -449,13 +459,49 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 				server: '223.5.5.5',
 			});
 			expect(sbCfg.inbounds[0].sniff).toBeUndefined();
-			expect(sbCfg.inbounds[1]).toMatchObject({ type: 'direct', tag: 'dns-in', listen_port: 5353 });
+			expect(sbCfg.inbounds[1]).toMatchObject({
+				type: 'direct',
+				tag: 'dns-in',
+				listen: '::',
+				listen_port: 5353,
+			});
 			expect(sbCfg.route.default_mark).toBe(256);
 			expect(sbCfg.outbounds.some((o: { type: string }) => o.type === 'block')).toBe(false);
 			const nftText = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
-			expect(nftText).toContain('iifname != "br-lan" return');
+			expect(nftText).toContain('iifname != { "br-lan", "br-iot" } return');
+			expect(nftText).toContain('meta pkttype { broadcast, multicast } return');
+			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
+			expect(nftText).toContain('th dport 53 redirect to :5353');
+			expect(nftText).toContain('set cn_ipv4');
+			expect(nftText).toContain('ip daddr @cn_ipv4 return');
 			expect(nftText).toContain('ip daddr 173.242.120.232 return');
 			expect(nftText).toContain('tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
+
+			// 验证 render 动作可独立重新渲染且 TUN 模式关闭 strict_route 并显式排除局域网与广播地址
+			runExec(
+				'save-config',
+				{
+					enabled: true,
+					active_node: nodes[0].id,
+					routing_mode: 'bypass_cn',
+					proxy_mode: 'tun',
+					server_port: 443,
+				},
+				env,
+			);
+			const rendered = JSON.parse(runExec('render', {}, env));
+			expect(rendered.ok).toBe(true);
+			const tunCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'run/sing-box.json'), 'utf8'));
+			expect(tunCfg.inbounds[0]).toMatchObject({
+				type: 'tun',
+				strict_route: false,
+			});
+			expect(tunCfg.inbounds[0].route_exclude_address).toEqual(
+				expect.arrayContaining(['10.0.0.0/8', '192.168.0.0/16', '255.255.255.255/32']),
+			);
+			const tunNft = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
+			expect(tunNft).toContain('iifname != "br-lan" return');
+			expect(tunNft).toContain('th dport 53 redirect to :5353');
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });

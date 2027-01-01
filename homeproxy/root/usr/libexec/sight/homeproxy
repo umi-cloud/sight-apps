@@ -15,9 +15,14 @@ RULESET_DIR="$CONF_DIR/ruleset"
 SINGBOX_BIN="${SIGHT_SINGBOX_BIN:-/usr/bin/sing-box}"
 CRON_FILE="${SIGHT_HOMEPROXY_CRON_FILE:-/etc/crontabs/root}"
 ADBLOCK_BIN="${SIGHT_ADBLOCK_BIN:-/usr/libexec/sight/adblock-fast}"
+CN_IPV4_FILE="$RULESET_DIR/cn_ipv4.txt"
 MOCK_MODE="${SIGHT_HOMEPROXY_MOCK:-0}"
 GEOSITE_BASE="${SIGHT_HOMEPROXY_GEOSITE_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set}"
 GEOIP_BASE="${SIGHT_HOMEPROXY_GEOIP_BASE:-https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set}"
+
+# OpenWrt 25.12 内置 ucode，优先用 ucode 做健壮 JSON 解析；无 ucode 的开发/CI 环境自动回落 POSIX sed
+HAS_UCODE=0
+command -v ucode >/dev/null 2>&1 && HAS_UCODE=1
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r\n'
@@ -88,16 +93,141 @@ notify_adblock_sync() {
 }
 
 json_str() {
-	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+	if [ "$HAS_UCODE" = "1" ]; then
+		printf '%s' "$1" | ucode -e '
+			import * as fs from "fs";
+			let d = json(fs.stdin.read("all"));
+			let v = (type(d) == "object") ? d[ARGV[0]] : null;
+			if (type(v) == "string") print(v);
+			else if (type(v) == "int" || type(v) == "double") print("" + v);
+		' -- "$2" 2>/dev/null || true
+	else
+		printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
+	fi
 }
 
 json_num() {
-	printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+	if [ "$HAS_UCODE" = "1" ]; then
+		printf '%s' "$1" | ucode -e '
+			import * as fs from "fs";
+			let d = json(fs.stdin.read("all"));
+			let v = (type(d) == "object") ? d[ARGV[0]] : null;
+			if (type(v) == "int" || type(v) == "double") print("" + int(v));
+			else if (type(v) == "string" && match(v, /^[0-9]+$/)) print(v);
+		' -- "$2" 2>/dev/null || true
+	else
+		printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -n 1
+	fi
 }
 
 json_bool() {
-	val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
-	[ -n "$val" ] && printf '%s' "$val" || printf 'false'
+	if [ "$HAS_UCODE" = "1" ]; then
+		val="$(printf '%s' "$1" | ucode -e '
+			import * as fs from "fs";
+			let d = json(fs.stdin.read("all"));
+			let v = (type(d) == "object") ? d[ARGV[0]] : null;
+			print(v === true ? "true" : "false");
+		' -- "$2" 2>/dev/null || printf 'false')"
+		printf '%s' "$val"
+	else
+		val="$(printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n 1)"
+		[ -n "$val" ] && printf '%s' "$val" || printf 'false'
+	fi
+}
+
+# 自动探测允许入站访问的局域网三层接口（经 uci+ubus 识别 fw4 input=ACCEPT 的非 WAN 区域），
+# 兼容多 LAN / VLAN 网桥，同时避免误劫持 WAN、docker0/br-* 与 singtun0（它们在 fw4 input 默认被拒）
+detect_lan_devs() {
+	if [ -n "${SIGHT_HOMEPROXY_LAN_DEVS:-}" ]; then
+		printf '%s' "$SIGHT_HOMEPROXY_LAN_DEVS"
+		return 0
+	fi
+	if [ "$HAS_UCODE" = "1" ]; then
+		lan_devs="$(ucode -e '
+			import * as uci from "uci";
+			import * as ubus from "ubus";
+			let cur = uci.cursor();
+			let ub = ubus.connect();
+			let devs = {};
+			cur.foreach("firewall", "zone", (z) => {
+				if (z.input != "ACCEPT" || z.masq == "1") return;
+				let nets = (type(z.network) == "array") ? z.network : (z.network ? [z.network] : []);
+				for (let n in nets) {
+					let st = ub ? ub.call("network.interface." + n, "status") : null;
+					let d = st?.l3_device || st?.device;
+					if (d) devs[d] = true;
+				}
+				let zdevs = (type(z.device) == "array") ? z.device : (z.device ? [z.device] : []);
+				for (let d in zdevs) if (d) devs[d] = true;
+			});
+			let out = [];
+			for (let d in keys(devs)) {
+				if (d == "lo" || match(d, /^(docker|veth|singtun)/)) continue;
+				push(out, d);
+			}
+			if (length(out) > 0) print(join(" ", sort(out)));
+		' 2>/dev/null || true)"
+		if [ -n "$lan_devs" ]; then
+			printf '%s' "$lan_devs"
+			return 0
+		fi
+	fi
+	printf 'br-lan'
+}
+
+build_nft_lan_guard() {
+	devs="$1"
+	set -- $devs
+	if [ "$#" -le 1 ]; then
+		dev="${1:-br-lan}"
+		printf '    iifname != "%s" return' "$(json_escape "$dev")"
+	else
+		list=""
+		for d in "$@"; do
+			esc="$(json_escape "$d")"
+			if [ -n "$list" ]; then
+				list="$list, \"$esc\""
+			else
+				list="\"$esc\""
+			fi
+		done
+		printf '    iifname != { %s } return' "$list"
+	fi
+}
+
+# 从 geoip-cn.srs 反编译提取 CN IPv4 CIDR 列表供内核态 nftables 集合直通（保留硬件 Flow Offload）
+refresh_cn_ipv4_cache() {
+	srs="$RULESET_DIR/geoip-cn.srs"
+	[ -s "$srs" ] || return 0
+	[ "$MOCK_MODE" != "1" ] && [ -x "$SINGBOX_BIN" ] || return 0
+	if [ -s "$CN_IPV4_FILE" ] && [ "$CN_IPV4_FILE" -nt "$srs" ]; then
+		return 0
+	fi
+	tmp_json="$(mktemp)"
+	tmp_txt="${CN_IPV4_FILE}.tmp.$$"
+	if "$SINGBOX_BIN" rule-set decompile "$srs" -o "$tmp_json" >/dev/null 2>&1; then
+		if [ "$HAS_UCODE" = "1" ]; then
+			ucode -e '
+				import * as fs from "fs";
+				let d = json(fs.readfile(ARGV[0]));
+				let cidrs = [];
+				for (let r in (d?.rules || [])) {
+					for (let c in (r?.ip_cidr || [])) {
+						if (type(c) == "string" && index(c, ":") < 0) push(cidrs, c);
+					}
+				}
+				if (length(cidrs) > 0) fs.writefile(ARGV[1], join(", ", cidrs) + "\n");
+			' -- "$tmp_json" "$tmp_txt" >/dev/null 2>&1 || true
+		else
+			grep -Eo '"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+"' "$tmp_json" | tr -d '"' | paste -sd ',' - | sed 's/,/, /g' > "$tmp_txt" || true
+		fi
+		if [ -s "$tmp_txt" ]; then
+			mv "$tmp_txt" "$CN_IPV4_FILE"
+		else
+			rm -f "$tmp_txt"
+		fi
+	fi
+	rm -f "$tmp_json"
 }
 
 ensure_dirs() {
@@ -504,7 +634,7 @@ generate_artifacts() {
 	}
 
 	has_adblock="0"
-	if [ -s "$RULESET_DIR/adblock.srs" ] && { [ "$adblock_ruleset" = "true" ] || [ -f "$RULESET_DIR/adblock.srs" ]; }; then
+	if [ -s "$RULESET_DIR/adblock.srs" ]; then
 		add_ruleset "{ \"tag\": \"adblock\", \"type\": \"local\", \"format\": \"binary\", \"path\": \"$(json_escape "$RULESET_DIR/adblock.srs")\" }"
 		has_adblock="1"
 	elif [ -s "$RULESET_DIR/adblock.json" ]; then
@@ -530,7 +660,7 @@ generate_artifacts() {
 		has_geosite_noncn="1"
 	fi
 
-	# 组装 DNS 分流规则（广告拦截优先、国内域名直连国内 DNS，避免国内站点解析绕远）
+	# 组装 DNS 分流规则（本地域名回本地 dnsmasq、广告拦截优先、国内域名直连国内 DNS）
 	dns_rules=""
 	add_dns_rule() {
 		if [ -n "$dns_rules" ]; then
@@ -540,6 +670,7 @@ generate_artifacts() {
 			dns_rules="      $1"
 		fi
 	}
+	add_dns_rule '{ "domain_suffix": ["lan", "local", "arpa"], "server": "dns-local" }'
 	if [ "$has_adblock" = "1" ]; then
 		add_dns_rule '{ "rule_set": "adblock", "action": "reject" }'
 	fi
@@ -609,7 +740,24 @@ generate_artifacts() {
 	[ -n "$proxy_mode" ] || proxy_mode="redirect_tproxy"
 
 	if [ "$proxy_mode" = "tun" ]; then
-		main_inbound='    { "type": "tun", "tag": "tun-in", "interface_name": "singtun0", "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true }'
+		main_inbound='    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "singtun0",
+      "address": ["172.19.0.1/30"],
+      "auto_route": true,
+      "strict_route": false,
+      "route_exclude_address": [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "255.255.255.255/32",
+        "fc00::/7",
+        "fe80::/10"
+      ]
+    }'
 	else
 		main_inbound='    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893 }'
 	fi
@@ -639,7 +787,8 @@ $dns_rules
   "dns": {
     "servers": [
 $dns_remote_block,
-$dns_domestic_block
+$dns_domestic_block,
+      { "type": "udp", "tag": "dns-local", "server": "127.0.0.1", "server_port": 53 }
     ],
 $dns_rules_block
     "final": "$dns_final",
@@ -647,7 +796,7 @@ $dns_rules_block
   },
   "inbounds": [
 $main_inbound,
-    { "type": "direct", "tag": "dns-in", "listen": "127.0.0.1", "listen_port": 5353 }
+    { "type": "direct", "tag": "dns-in", "listen": "::", "listen_port": 5353 }
   ],
   "outbounds": [
 $outbound_block,
@@ -669,19 +818,26 @@ ${extra_rules}${route_mode_rules}
 }
 EOF
 
+	lan_devs="$(detect_lan_devs)"
+	nft_lan_guard="$(build_nft_lan_guard "$lan_devs")"
+
 	if [ "$proxy_mode" = "tun" ]; then
-		# TUN 模式：放行 singtun0 转发，避免 OpenWrt fw4 默认 forward drop 丢包
-		cat > "$NFT_FILE" <<'EOF'
+		# TUN 模式：纯 nft 重定向局域网 DNS 到 sing-box（singtun0 转发放行由 fw4 chain-pre/forward 钩子提供）
+		cat > "$NFT_FILE" <<EOF
 #!/usr/sbin/nft -f
 table inet sight_homeproxy {
-  chain forward {
-    type filter hook forward priority filter - 5; policy accept;
-    iifname "singtun0" accept
-    oifname "singtun0" accept
+  chain dns_redirect {
+    type nat hook prerouting priority dstnat - 10; policy accept;
+    meta mark 0x100 return
+$nft_lan_guard
+    meta pkttype { broadcast, multicast } return
+    udp dport { 67, 68, 546, 547 } return
+    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353
   }
 }
 EOF
 	else
+		refresh_cn_ipv4_cache
 		nft_device_rule=""
 		clean_ips="$(printf '%s' "$device_ips" | tr ',' ' ' | sed 's/[^0-9. ]//g' | awk '{for(i=1;i<=NF;i++) printf "%s%s",(i>1?", ":""),$i}')"
 		if [ -n "$clean_ips" ]; then
@@ -697,21 +853,54 @@ EOF
 			nft_server_bypass="    ip daddr $server return"
 		fi
 
-		cat > "$NFT_FILE" <<EOF
-#!/usr/sbin/nft -f
-table inet sight_homeproxy {
+		use_cn_set="0"
+		if [ "$routing_mode" != "global" ] && [ "$routing_mode" != "direct" ] && [ -s "$CN_IPV4_FILE" ]; then
+			use_cn_set="1"
+		fi
+
+		{
+			printf '#!/usr/sbin/nft -f\n'
+			printf 'table inet sight_homeproxy {\n'
+			if [ "$use_cn_set" = "1" ]; then
+				printf '  set cn_ipv4 {\n'
+				printf '    type ipv4_addr;\n'
+				printf '    flags interval;\n'
+				printf '    auto-merge;\n'
+				printf '    elements = { '
+				tr -d '\r\n' < "$CN_IPV4_FILE"
+				printf ' }\n'
+				printf '  }\n'
+			fi
+			cat <<EOF
+  chain dns_redirect {
+    type nat hook prerouting priority dstnat - 10; policy accept;
+    meta mark 0x100 return
+$nft_lan_guard
+    meta pkttype { broadcast, multicast } return
+    udp dport { 67, 68, 546, 547 } return
+    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353
+  }
   chain prerouting {
     type filter hook prerouting priority mangle; policy accept;
     meta mark 0x100 return
-    iifname != "br-lan" return
+$nft_lan_guard
+    meta pkttype { broadcast, multicast } return
+    udp dport { 67, 68, 546, 547 } return
     fib daddr type { local, broadcast, multicast } return
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
 $nft_server_bypass
 $nft_device_rule
+EOF
+			if [ "$use_cn_set" = "1" ]; then
+				printf '    ip daddr @cn_ipv4 return\n'
+			fi
+			cat <<'EOF'
+    meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 return
     meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept
   }
 }
 EOF
+		} > "$NFT_FILE"
 	fi
 
 	printf '%s' "$enabled"
@@ -1174,6 +1363,14 @@ case "$cmd" in
 			"$enabled" "$(json_escape "$SINGBOX_CFG")" "$(json_escape "$NFT_FILE")"
 		;;
 
+	render)
+		ensure_dirs
+		cfg="$(load_config)"
+		generate_artifacts "$cfg" >/dev/null
+		printf '{"ok":true,"config_path":"%s","nft_path":"%s"}\n' \
+			"$(json_escape "$SINGBOX_CFG")" "$(json_escape "$NFT_FILE")"
+		;;
+
 	service)
 		op="$(json_str "$body" op)"
 		case "$op" in
@@ -1256,6 +1453,8 @@ case "$cmd" in
 				fi
 			done
 			printf '{"type":"log","level":"info","line":"Downloaded %s ruleset files"}\n' "$updated"
+			rm -f "$CN_IPV4_FILE"
+			refresh_cn_ipv4_cache
 		fi
 		printf '{"type":"progress","percent":100,"message":"Ruleset update complete"}\n'
 		printf '{"type":"done","data":{"updated":true,"ruleset_dir":"%s"}}\n' "$(json_escape "$RULESET_DIR")"
