@@ -15,7 +15,7 @@ import {
 	type StreamTaskStatus,
 } from '@sight/sdk';
 import { RssIcon } from '../icons';
-import type { HomeProxySubscription, SubSchedule } from '../logic';
+import { validateSubUrl, type HomeProxySubscription, type SubSchedule } from '../logic';
 
 interface SubscriptionsTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -50,9 +50,16 @@ export function SubscriptionsTab({
 }: SubscriptionsTabProps) {
 	const [subName, setSubName] = useState('');
 	const [subUrl, setSubUrl] = useState('');
+	const [urlError, setUrlError] = useState<string | null>(null);
 
-	const handleAdd = async () => {
-		const ok = await onAddSub(subName, subUrl);
+	const handleAdd = async (e?: Event) => {
+		e?.preventDefault();
+		if (!validateSubUrl(subUrl)) {
+			setUrlError(tr('error.invalid_sub_url'));
+			return;
+		}
+		setUrlError(null);
+		const ok = await onAddSub(subName.trim(), subUrl.trim());
 		if (ok) {
 			setSubName('');
 			setSubUrl('');
@@ -75,8 +82,9 @@ export function SubscriptionsTab({
 					{tr('action.sync_subs')}
 				</button>
 			}
+			flush
 		>
-			<div class="mb-4 border-b border-border-subtle pb-4">
+			<div class="space-y-4 px-5 py-4">
 				<SettingRow label={tr('subs.schedule')}>
 					<ToggleGroup<SubSchedule>
 						value={subSchedule}
@@ -90,85 +98,99 @@ export function SubscriptionsTab({
 						]}
 					/>
 				</SettingRow>
-			</div>
 
-			<StreamTaskPanel
-				status={syncStatus}
-				percent={syncPercent}
-				titleRunning={tr('stream.running', { percent: syncPercent })}
-				titleDone={tr('stream.done')}
-				titleError={tr('stream.failed')}
-				logs={syncLogs}
-				errorMessage={syncError}
-				closeLabel={tr('action.clear')}
-				onClose={onClearSyncLog}
-			/>
+				<StreamTaskPanel
+					status={syncStatus}
+					percent={syncPercent}
+					titleRunning={tr('stream.running', { percent: syncPercent })}
+					titleDone={tr('stream.done')}
+					titleError={tr('stream.failed')}
+					logs={syncLogs}
+					errorMessage={syncError}
+					closeLabel={tr('action.clear')}
+					onClose={onClearSyncLog}
+				/>
 
-			<div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-				<FormField label={tr('field.sub_name')}>
-					<input
-						type="text"
-						class={INPUT_CLS}
-						value={subName}
-						onInput={e => setSubName((e.target as HTMLInputElement).value)}
-					/>
-				</FormField>
-				<div class="flex items-end gap-2 sm:col-span-2">
-					<div class="flex-1">
-						<FormField label={tr('field.sub_url')}>
+				<form
+					onSubmit={e => void handleAdd(e)}
+					class="grid grid-cols-1 gap-3 border-t border-border-subtle pt-4 sm:grid-cols-3"
+				>
+					<div>
+						<FormField label={tr('field.sub_name')}>
 							<input
-								type="url"
+								type="text"
 								class={INPUT_CLS}
-								value={subUrl}
-								onInput={e => setSubUrl((e.target as HTMLInputElement).value)}
+								placeholder={tr('field.sub_name_placeholder')}
+								value={subName}
+								onInput={e => setSubName((e.target as HTMLInputElement).value)}
 							/>
 						</FormField>
 					</div>
-					<button
-						type="button"
-						disabled={busy || syncing || subUrl.trim() === ''}
-						class={BTN_DEFAULT_CLS}
-						onClick={() => void handleAdd()}
-					>
-						{tr('action.add_sub')}
-					</button>
-				</div>
-			</div>
-
-			{subs.length === 0 ? (
-				<EmptyState message={tr('subs.empty')} />
-			) : (
-				<div class="divide-y divide-border-subtle rounded-lg border border-border-subtle text-xs">
-					{subs.map(s => (
-						<div key={s.id} class="sight-hp-row flex items-center justify-between gap-3 px-4 py-3">
-							<div class="min-w-0">
-								<div class="flex items-center gap-2">
-									<span class="font-semibold text-heading">{s.name}</span>
-									{s.updated_ts > 0 && (
-										<span class="text-[11px] text-muted">
-											{tr('subs.updated_at', { time: formatDateTime(s.updated_ts) })}
-										</span>
-									)}
-								</div>
-								<div class="mt-0.5 truncate font-mono text-[11px] text-muted" title={s.url}>
-									{s.url}
-								</div>
-							</div>
-							<div class="flex items-center gap-1">
-								<CopyButton text={s.url} />
+					<div class="sm:col-span-2">
+						<FormField label={tr('field.sub_url')} error={urlError ?? undefined} asGroup>
+							<div class="flex items-center gap-2">
+								<input
+									type="url"
+									class={`${INPUT_CLS} flex-1 font-mono`}
+									placeholder="https://example.com/sub"
+									value={subUrl}
+									onInput={e => {
+										setSubUrl((e.target as HTMLInputElement).value);
+										if (urlError) setUrlError(null);
+									}}
+								/>
 								<button
-									type="button"
-									disabled={busy || syncing}
-									class={BTN_DANGER_GHOST_CLS}
-									onClick={() => onDeleteSub(s)}
+									type="submit"
+									disabled={busy || syncing || subUrl.trim() === ''}
+									class={`${BTN_DEFAULT_CLS} shrink-0`}
 								>
-									{tr('action.delete')}
+									{tr('action.add_sub')}
 								</button>
 							</div>
-						</div>
-					))}
-				</div>
-			)}
+						</FormField>
+					</div>
+				</form>
+			</div>
+
+			<div class="border-t border-border-subtle">
+				{subs.length === 0 ? (
+					<EmptyState message={tr('subs.empty')} />
+				) : (
+					<div class="divide-y divide-border-subtle text-xs">
+						{subs.map(s => (
+							<div
+								key={s.id}
+								class="sight-hp-row flex items-center justify-between gap-3 px-5 py-3"
+							>
+								<div class="min-w-0">
+									<div class="flex items-center gap-2">
+										<span class="truncate font-semibold text-heading">{s.name}</span>
+										{s.updated_ts > 0 && (
+											<span class="shrink-0 text-xs text-muted tabular-nums">
+												{tr('subs.updated_at', { time: formatDateTime(s.updated_ts) })}
+											</span>
+										)}
+									</div>
+									<div class="mt-0.5 truncate font-mono text-xs text-muted" title={s.url}>
+										{s.url}
+									</div>
+								</div>
+								<div class="flex shrink-0 items-center gap-1">
+									<CopyButton text={s.url} />
+									<button
+										type="button"
+										disabled={busy || syncing}
+										class={BTN_DANGER_GHOST_CLS}
+										onClick={() => onDeleteSub(s)}
+									>
+										{tr('action.delete')}
+									</button>
+								</div>
+							</div>
+						))}
+					</div>
+				)}
+			</div>
 		</SectionCard>
 	);
 }

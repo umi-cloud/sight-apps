@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
-	Callout,
 	Drawer,
 	FormField,
 	INPUT_CLS,
@@ -81,7 +80,8 @@ export function NodeDrawer({
 	const [draft, setDraft] = useState<Omit<HomeProxyNode, 'id'>>(initial);
 	const [portText, setPortText] = useState(String(initial.server_port));
 	const [shareLink, setShareLink] = useState('');
-	const [localError, setLocalError] = useState<string | null>(null);
+	const [importError, setImportError] = useState<string | null>(null);
+	const [portError, setPortError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
@@ -89,7 +89,8 @@ export function NodeDrawer({
 		setDraft(next);
 		setPortText(String(next.server_port));
 		setShareLink('');
-		setLocalError(null);
+		setImportError(null);
+		setPortError(null);
 	}, [open, editingNode]);
 
 	const dirty = useMemo(() => {
@@ -149,23 +150,37 @@ export function NodeDrawer({
 		const parsed = parseShareLink(shareLink);
 		if (!parsed) {
 			const msg = tr('error.invalid_link');
-			setLocalError(msg);
+			setImportError(msg);
 			pushToast(msg, 'danger');
 			return;
 		}
-		setLocalError(null);
+		setImportError(null);
 		await onSave(parsed, null);
 	};
 
 	const handleSubmit = async () => {
 		const portNum = Number(portText.trim());
 		if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-			const msg = tr('error.invalid_port');
-			setLocalError(msg);
+			setPortError(tr('error.invalid_port'));
 			return;
 		}
-		setLocalError(null);
-		await onSave({ ...draft, server_port: portNum }, editingNode?.id ?? null);
+		setPortError(null);
+		await onSave(
+			{
+				...draft,
+				label: draft.label.trim(),
+				server: draft.server.trim(),
+				server_port: portNum,
+				sni: draft.sni.trim(),
+				flow: (draft.flow ?? '').trim(),
+				pbk: (draft.pbk ?? '').trim(),
+				sid: (draft.sid ?? '').trim(),
+				fp: (draft.fp ?? '').trim(),
+				path: (draft.path ?? '').trim(),
+				host: (draft.host ?? '').trim(),
+			},
+			editingNode?.id ?? null,
+		);
 	};
 
 	return (
@@ -180,10 +195,10 @@ export function NodeDrawer({
 						{tr('common.close')}
 					</button>
 					<button
-						type="button"
+						type="submit"
+						form="hp-node-form"
 						disabled={busy || draft.server.trim() === ''}
 						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleSubmit()}
 					>
 						{editingNode ? tr('action.save') : tr('action.add_node')}
 					</button>
@@ -191,96 +206,111 @@ export function NodeDrawer({
 			}
 		>
 			<div class="space-y-4">
-				{localError && <Callout tone="danger">{localError}</Callout>}
-
 				{!editingNode && (
-					<div class="flex items-end gap-2">
-						<div class="flex-1">
-							<FormField label={tr('field.share_link')}>
+					<form
+						onSubmit={e => {
+							e.preventDefault();
+							void handleImportLink();
+						}}
+						class="rounded-lg border border-border-subtle bg-surface-muted p-3"
+					>
+						<FormField label={tr('field.share_link')} error={importError ?? undefined} asGroup>
+							<div class="flex items-center gap-2">
 								<input
 									type="text"
-									class={INPUT_CLS}
+									class={`${INPUT_CLS} flex-1 font-mono`}
+									placeholder="vless:// / vmess:// / trojan:// / hy2:// / ss://"
 									value={shareLink}
 									onInput={e => {
 										setShareLink((e.target as HTMLInputElement).value);
-										setLocalError(null);
+										if (importError) setImportError(null);
+									}}
+								/>
+								<button
+									type="submit"
+									disabled={busy || shareLink.trim() === ''}
+									class={`${BTN_DEFAULT_CLS} shrink-0`}
+								>
+									{tr('action.import')}
+								</button>
+							</div>
+						</FormField>
+					</form>
+				)}
+
+				<form
+					id="hp-node-form"
+					onSubmit={e => {
+						e.preventDefault();
+						void handleSubmit();
+					}}
+					class="space-y-4"
+				>
+					<div class="space-y-3">
+						<h3 class="text-xs font-semibold text-muted">{tr('section.node_basic')}</h3>
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<FormField label={tr('field.node_label')}>
+								<input
+									type="text"
+									class={INPUT_CLS}
+									value={draft.label}
+									onInput={e => setDraft({ ...draft, label: (e.target as HTMLInputElement).value })}
+								/>
+							</FormField>
+							<FormField label={tr('field.outbound_type')}>
+								<select
+									class={INPUT_CLS}
+									value={draft.type}
+									onChange={e => switchProtocol((e.target as HTMLSelectElement).value as OutboundType)}
+								>
+									<option value="vless">VLESS</option>
+									<option value="vmess">VMess</option>
+									<option value="trojan">Trojan</option>
+									<option value="shadowsocks">Shadowsocks</option>
+									<option value="hysteria2">Hysteria2</option>
+								</select>
+							</FormField>
+							<FormField label={tr('field.server')}>
+								<input
+									type="text"
+									class={`${INPUT_CLS} font-mono`}
+									placeholder="edge.example.com"
+									value={draft.server}
+									onInput={e => setDraft({ ...draft, server: (e.target as HTMLInputElement).value })}
+								/>
+							</FormField>
+							<FormField label={tr('field.server_port')} error={portError ?? undefined}>
+								<input
+									type="text"
+									inputmode="numeric"
+									class={`${INPUT_CLS} font-mono tabular-nums`}
+									value={portText}
+									onInput={e => {
+										setPortText((e.target as HTMLInputElement).value);
+										if (portError) setPortError(null);
 									}}
 								/>
 							</FormField>
+							<div class="sm:col-span-2">
+								<FormField
+									label={usesPasswordAuth(draft.type) ? tr('field.password') : tr('field.uuid')}
+								>
+									<SecretInput
+										value={draft.secret}
+										mono
+										onInput={secret => setDraft({ ...draft, secret })}
+									/>
+								</FormField>
+							</div>
 						</div>
-						<button
-							type="button"
-							disabled={busy || shareLink.trim() === ''}
-							class={BTN_DEFAULT_CLS}
-							onClick={() => void handleImportLink()}
-						>
-							{tr('action.import')}
-						</button>
 					</div>
-				)}
 
-				<div
-					class={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
-						editingNode ? '' : 'border-t border-border-subtle pt-4'
-					}`}
-				>
-					<FormField label={tr('field.node_label')}>
-						<input
-							type="text"
-							class={INPUT_CLS}
-							value={draft.label}
-							onInput={e => setDraft({ ...draft, label: (e.target as HTMLInputElement).value })}
-						/>
-					</FormField>
-					<FormField label={tr('field.outbound_type')}>
-						<select
-							class={INPUT_CLS}
-							value={draft.type}
-							onChange={e => switchProtocol((e.target as HTMLSelectElement).value as OutboundType)}
-						>
-							<option value="vless">VLESS</option>
-							<option value="vmess">VMess</option>
-							<option value="trojan">Trojan</option>
-							<option value="shadowsocks">Shadowsocks</option>
-							<option value="hysteria2">Hysteria2</option>
-						</select>
-					</FormField>
-					<FormField label={tr('field.server')}>
-						<input
-							type="text"
-							class={INPUT_CLS}
-							value={draft.server}
-							onInput={e => setDraft({ ...draft, server: (e.target as HTMLInputElement).value })}
-						/>
-					</FormField>
-					<FormField label={tr('field.server_port')}>
-						<input
-							type="text"
-							inputmode="numeric"
-							class={`${INPUT_CLS} tabular-nums`}
-							value={portText}
-							onInput={e => {
-								setPortText((e.target as HTMLInputElement).value);
-								setLocalError(null);
-							}}
-						/>
-					</FormField>
-					<div class="sm:col-span-2">
-						<FormField
-							label={usesPasswordAuth(draft.type) ? tr('field.password') : tr('field.uuid')}
-						>
-							<SecretInput
-								value={draft.secret}
-								mono
-								onInput={secret => setDraft({ ...draft, secret })}
-							/>
-						</FormField>
-					</div>
-					<div class="sm:col-span-2">
+					<div class="space-y-3 border-t border-border-subtle pt-4">
+						<h3 class="text-xs font-semibold text-muted">{tr('section.node_transport')}</h3>
 						{draft.type === 'shadowsocks' ? (
 							<FormField label={tr('field.ss_method')}>
 								<select
-									class={INPUT_CLS}
+									class={`${INPUT_CLS} font-mono`}
 									value={draft.ss_method}
 									onChange={e =>
 										setDraft({ ...draft, ss_method: (e.target as HTMLSelectElement).value })
@@ -297,7 +327,8 @@ export function NodeDrawer({
 								<FormField label={tr('field.sni')}>
 									<input
 										type="text"
-										class={INPUT_CLS}
+										class={`${INPUT_CLS} font-mono`}
+										placeholder="example.com"
 										value={draft.sni}
 										onInput={e =>
 											setDraft({ ...draft, sni: (e.target as HTMLInputElement).value })
@@ -347,7 +378,7 @@ export function NodeDrawer({
 									<FormField label={tr('field.flow')}>
 										<input
 											type="text"
-											class={INPUT_CLS}
+											class={`${INPUT_CLS} font-mono`}
 											value={draft.flow ?? ''}
 											placeholder="xtls-rprx-vision"
 											onInput={e =>
@@ -384,7 +415,7 @@ export function NodeDrawer({
 										<FormField label={tr('field.fp')}>
 											<input
 												type="text"
-												class={INPUT_CLS}
+												class={`${INPUT_CLS} font-mono`}
 												value={draft.fp ?? ''}
 												placeholder="chrome"
 												onInput={e =>
@@ -401,6 +432,7 @@ export function NodeDrawer({
 											<input
 												type="text"
 												class={`${INPUT_CLS} font-mono`}
+												placeholder="/ws"
 												value={draft.path ?? ''}
 												onInput={e =>
 													setDraft({ ...draft, path: (e.target as HTMLInputElement).value })
@@ -411,7 +443,8 @@ export function NodeDrawer({
 											<FormField label={tr('field.transport_host')}>
 												<input
 													type="text"
-													class={INPUT_CLS}
+													class={`${INPUT_CLS} font-mono`}
+													placeholder="cdn.example.com"
 													value={draft.host ?? ''}
 													onInput={e =>
 														setDraft({ ...draft, host: (e.target as HTMLInputElement).value })
@@ -434,7 +467,7 @@ export function NodeDrawer({
 							</div>
 						)}
 					</div>
-				</div>
+				</form>
 			</div>
 		</Drawer>
 	);

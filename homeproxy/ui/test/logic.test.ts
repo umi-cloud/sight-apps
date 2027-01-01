@@ -13,8 +13,12 @@ import {
 import {
 	filterNodes,
 	formatDurationShort,
+	isDevicesDirty,
+	isRoutingDirty,
 	parseShareLink,
-	validateHomeProxyConfig,
+	validateDeviceConfig,
+	validateRoutingConfig,
+	validateSubUrl,
 	type HomeProxyConfig,
 	type HomeProxyNode,
 } from '../src/logic';
@@ -51,7 +55,39 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			device_mode: 'all',
 			device_ips: '',
 		};
-		expect(validateHomeProxyConfig(base)).toBe('error.server_required');
+		expect(validateRoutingConfig(base)).toBeNull();
+		expect(validateRoutingConfig({ ...base, dns_domestic: '  ' })).toEqual({
+			field: 'dns_domestic',
+			key: 'error.invalid_dns',
+		});
+		expect(validateRoutingConfig({ ...base, dns_remote: 'https://1.1.1.1 /dns' })).toEqual({
+			field: 'dns_remote',
+			key: 'error.invalid_dns',
+		});
+
+		expect(validateDeviceConfig('all', 'anything')).toBeNull();
+		expect(validateDeviceConfig('whitelist', '')).toEqual({ key: 'error.device_ips_required' });
+		expect(validateDeviceConfig('blacklist', '')).toBeNull();
+		expect(validateDeviceConfig('whitelist', '192.168.1.10\n10.0.0.0/24')).toBeNull();
+		expect(validateDeviceConfig('whitelist', '192.168.1.256')).toEqual({
+			key: 'error.invalid_device_ip',
+			invalid: '192.168.1.256',
+		});
+		expect(validateDeviceConfig('blacklist', '10.0.0.0/33')).toEqual({
+			key: 'error.invalid_device_ip',
+			invalid: '10.0.0.0/33',
+		});
+
+		expect(validateSubUrl('https://sub.example.com/list')).toBe(true);
+		expect(validateSubUrl('ftp://sub.example.com/list')).toBe(false);
+		expect(validateSubUrl('https://sub.example.com/a b')).toBe(false);
+
+		// 分流与设备草稿脏状态互相独立
+		expect(isRoutingDirty(base, { ...base, device_mode: 'whitelist' })).toBe(false);
+		expect(isDevicesDirty(base, { ...base, device_mode: 'whitelist' })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, proxy_mode: 'tun' })).toBe(true);
+		expect(isDevicesDirty(base, { ...base, proxy_mode: 'tun' })).toBe(false);
+
 		const sampleNodes: HomeProxyNode[] = [
 			{
 				id: '1',
@@ -76,10 +112,6 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		];
 		expect(filterNodes(sampleNodes, 'tokyo', 'all').map(n => n.id)).toEqual(['1']);
 		expect(filterNodes(sampleNodes, '', 'trojan').map(n => n.id)).toEqual(['2']);
-		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com', server_port: 70000 })).toBe(
-			'error.invalid_port',
-		);
-		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
 		expect(formatDurationShort(0)).toBe('—');
 		expect(formatDurationShort(45)).toBe('45s');
 		expect(formatDurationShort(3725)).toBe('1h 2m');
@@ -265,15 +297,38 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				]),
 			);
 
-			// 删除当前活跃节点应自动清理 config.active_node
+			// 局部保存不覆盖未传入字段（enabled / active_node / sub_schedule），且校验非法 IP/CIDR 与空白名单
+			runExec('save-config', { routing_mode: 'global' }, env);
+			const afterPartial = JSON.parse(runExec('get-config', {}, env));
+			expect(afterPartial).toMatchObject({
+				enabled: true,
+				active_node: 'legacy-1',
+				sub_schedule: 'daily',
+				routing_mode: 'global',
+				proxy_mode: 'tun',
+			});
+			expect(() =>
+				runExec('save-config', { device_mode: 'whitelist', device_ips: '192.168.1.999' }, env),
+			).toThrow();
+			expect(() =>
+				runExec('save-config', { device_mode: 'whitelist', device_ips: '' }, env),
+			).toThrow();
+			expect(() =>
+				runExec('save-config', { dns_domestic: '223.5.5.5 8.8.8.8' }, env),
+			).toThrow();
+
+			// 删除当前活跃节点应自动清理 config.active_node、停用并停止服务
 			const del = JSON.parse(runExec('delete-node', { id: 'legacy-1' }, env));
 			expect(del.cleared_active).toBe(true);
-			expect(JSON.parse(runExec('get-config', {}, env)).active_node).toBe('');
+			const afterDelCfg = JSON.parse(runExec('get-config', {}, env));
+			expect(afterDelCfg.active_node).toBe('');
+			expect(afterDelCfg.enabled).toBe(false);
+			expect(JSON.parse(runExec('status', {}, env)).running).toBe(false);
 
-			// 诊断与 NDJSON 规则更新流
+			// 诊断（服务已停止时 service_running=false）与 NDJSON 规则更新流
 			const diag = JSON.parse(runExec('diagnose', {}, env));
 			expect(diag.checks).toHaveLength(4);
-			expect(diag.checks.every((c: { ok: boolean }) => c.ok)).toBe(true);
+			expect(diag.checks.find((c: { name: string }) => c.name === 'service_running')?.ok).toBe(false);
 			const lines = runExec('update-rules', {}, env)
 				.trim()
 				.split('\n')
@@ -394,6 +449,18 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				runUcodeScriptAsync(SCRIPT, ['sync-subscriptions'], {}, env),
 			).rejects.toThrow();
 			expect(JSON.parse(runExec('nodes', {}, env)).nodes).toHaveLength(3);
+
+			// 启用订阅节点后删除该订阅应自动停止服务并清空 active_node / enabled
+			const activeSubNodeId = nodes[0].id;
+			runExec('select-node', { id: activeSubNodeId }, env);
+			expect(JSON.parse(runExec('status', {}, env)).running).toBe(true);
+			const delSub = JSON.parse(runExec('delete-subscription', { id: sub.id }, env));
+			expect(delSub.cleared_active).toBe(true);
+			expect(JSON.parse(runExec('get-config', {}, env))).toMatchObject({
+				active_node: '',
+				enabled: false,
+			});
+			expect(JSON.parse(runExec('status', {}, env)).running).toBe(false);
 
 			// 真实 ucode socket TCP 测速：开放端口返回 >=1ms，关闭端口返回 ok: false
 			const probeOk = JSON.parse(

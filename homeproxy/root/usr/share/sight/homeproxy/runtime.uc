@@ -236,6 +236,31 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		return storage.load_config();
 	}
 
+	function validate_ipv4_cidr_list(raw) {
+		if (type(raw) != 'string' || length(trim(raw)) == 0)
+			return { ok: true, count: 0 };
+		let count = 0;
+		for (let item in split(raw, /[[:space:],;]+/)) {
+			let v = trim(item);
+			if (length(v) == 0)
+				continue;
+			let m = match(v, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(\/([0-9]{1,2}))?$/);
+			if (!m)
+				return { ok: false, invalid: v };
+			for (let i = 1; i <= 4; i++) {
+				if (int(m[i]) > 255)
+					return { ok: false, invalid: v };
+			}
+			if (m[6] != null && length(m[6]) > 0) {
+				let pfx = int(m[6]);
+				if (pfx < 0 || pfx > 32)
+					return { ok: false, invalid: v };
+			}
+			count += 1;
+		}
+		return { ok: true, count };
+	}
+
 	function cmd_save_config(body) {
 		return c.with_lock(paths.LOCK_FILE, () => {
 			let prev = storage.load_config();
@@ -244,6 +269,17 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				merged[k] = prev[k];
 			for (let k in keys(body))
 				merged[k] = body[k];
+			if (type(merged.dns_domestic) != 'string' || length(trim(merged.dns_domestic)) == 0 || match(merged.dns_domestic, /[[:space:][:cntrl:]]/))
+				c.fail_json('invalid_input', 'Domestic DNS must be a valid IP or DoH/DoT URL');
+			if (type(merged.dns_remote) != 'string' || length(trim(merged.dns_remote)) == 0 || match(merged.dns_remote, /[[:space:][:cntrl:]]/))
+				c.fail_json('invalid_input', 'Remote DNS must be a valid IP or DoH/DoT URL');
+			if (merged.device_mode == 'whitelist' || merged.device_mode == 'blacklist') {
+				let chk = validate_ipv4_cidr_list(merged.device_ips || '');
+				if (!chk.ok)
+					c.fail_json('invalid_input', 'Invalid IPv4/CIDR entry: ' + chk.invalid);
+				if (merged.device_mode == 'whitelist' && chk.count == 0)
+					c.fail_json('invalid_input', 'Allowlist mode requires at least one valid IPv4 or CIDR');
+			}
 			let saved = storage.save_config(merged);
 			sync_sub_cron(saved.sub_schedule);
 			return { ok: true };
@@ -375,7 +411,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let id = (type(body.id) == 'string') ? trim(body.id) : '';
 		if (length(id) == 0)
 			c.fail_json('invalid_input', 'id is required');
-		return c.with_lock(paths.LOCK_FILE, () => {
+		let res = c.with_lock(paths.LOCK_FILE, () => {
 			let nodes = storage.load_nodes();
 			let next = [];
 			for (let n in nodes) {
@@ -385,13 +421,23 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			storage.save_nodes(next);
 			let cfg = storage.load_config();
 			let cleared_active = false;
+			let need_stop = false;
 			if (cfg.active_node == id) {
 				cfg.active_node = '';
+				if (cfg.enabled) {
+					cfg.enabled = false;
+					need_stop = true;
+				}
 				storage.save_config(cfg);
 				cleared_active = true;
 			}
-			return { ok: true, id, cleared_active };
+			return { ok: true, id, cleared_active, need_stop };
 		});
+		if (res.need_stop || (res.cleared_active && is_running())) {
+			apply_service_state(false);
+			notify_adblock_sync();
+		}
+		return { ok: true, id: res.id, cleared_active: res.cleared_active };
 	}
 
 	function cmd_select_node(body) {
@@ -457,7 +503,7 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		let id = (type(body.id) == 'string') ? trim(body.id) : '';
 		if (length(id) == 0)
 			c.fail_json('invalid_input', 'id is required');
-		return c.with_lock(paths.LOCK_FILE, () => {
+		let res = c.with_lock(paths.LOCK_FILE, () => {
 			let subs = storage.load_subs();
 			let next_subs = [];
 			for (let s in subs) {
@@ -468,14 +514,34 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let prefix = 'sub-' + id + '-';
 			let nodes = storage.load_nodes();
 			let next_nodes = [];
+			let removed_ids = {};
 			for (let n in nodes) {
-				if (n.sub_id == id || substr(n.id, 0, length(prefix)) == prefix)
+				if (n.sub_id == id || substr(n.id, 0, length(prefix)) == prefix) {
+					removed_ids[n.id] = true;
 					continue;
+				}
 				push(next_nodes, n);
 			}
 			storage.save_nodes(next_nodes);
-			return { ok: true, id };
+			let cfg = storage.load_config();
+			let cleared_active = false;
+			let need_stop = false;
+			if (length(cfg.active_node) > 0 && removed_ids[cfg.active_node]) {
+				cfg.active_node = '';
+				if (cfg.enabled) {
+					cfg.enabled = false;
+					need_stop = true;
+				}
+				storage.save_config(cfg);
+				cleared_active = true;
+			}
+			return { ok: true, id, cleared_active, need_stop };
 		});
+		if (res.need_stop || (res.cleared_active && is_running())) {
+			apply_service_state(false);
+			notify_adblock_sync();
+		}
+		return { ok: true, id: res.id, cleared_active: res.cleared_active };
 	}
 
 	// 网络拉取放锁外执行，避免阻塞并发操作；解析成功才在短锁内原子合并（失败或 0 节点保留旧有效节点）
@@ -557,8 +623,9 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			die(caught);
 
 		// 短锁原子合并：仅替换成功同步且解析出有效节点的订阅
+		let need_reload_active = false;
 		if (synced > 0) {
-			c.with_lock(paths.LOCK_FILE, () => {
+			need_reload_active = c.with_lock(paths.LOCK_FILE, () => {
 				let cur_nodes = storage.load_nodes();
 				let next_nodes = [];
 				for (let n in cur_nodes) {
@@ -586,7 +653,35 @@ function create_runtime(c, paths, storage, parser, renderer) {
 						cur_subs[i].updated_ts = r.ts;
 				}
 				storage.save_subs(cur_subs);
+
+				let cfg = storage.load_config();
+				if (cfg.enabled && length(cfg.active_node) > 0 && is_running()) {
+					let active_updated = false;
+					for (let sid in keys(results)) {
+						for (let n in results[sid].nodes) {
+							if (n.id == cfg.active_node) {
+								active_updated = true;
+								break;
+							}
+						}
+						if (active_updated)
+							break;
+					}
+					if (active_updated) {
+						let r = renderer.render_and_write(cfg, next_nodes, true);
+						return !!r.ok;
+					}
+				}
+				return false;
 			});
+			if (need_reload_active && !paths.MOCK_MODE) {
+				let init_script = paths.INIT_SCRIPT || '/etc/init.d/homeproxy';
+				if (c.is_executable(init_script)) {
+					if (stream_mode)
+						c.emit_ndjson({ type: 'log', level: 'info', line: 'Reloading sing-box with updated active node' });
+					c.exec_capture(['env', 'SIGHT_HOMEPROXY_SKIP_RENDER=1', init_script, 'reload'], { quiet_stderr: true });
+				}
+			}
 		}
 
 		let summary = {

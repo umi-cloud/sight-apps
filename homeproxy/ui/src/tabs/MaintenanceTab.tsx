@@ -4,13 +4,11 @@ import {
 	BTN_PRIMARY_CLS,
 	CopyButton,
 	SectionCard,
-	SettingRow,
 	StreamTaskPanel,
-	ToggleGroup,
 	type StreamTaskStatus,
 } from '@sight/sdk';
 import { WrenchIcon } from '../icons';
-import type { DiagnoseCheck, HomeProxyConfig, ProxyMode } from '../logic';
+import type { DiagnoseCheck } from '../logic';
 
 const DIAG_LABEL_KEYS: Record<string, string> = {
 	sing_box_binary: 'diag.sing_box_binary',
@@ -21,8 +19,6 @@ const DIAG_LABEL_KEYS: Record<string, string> = {
 
 interface MaintenanceTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
-	cfg: HomeProxyConfig;
-	dirty: boolean;
 	busy: boolean;
 	diagChecks: readonly DiagnoseCheck[];
 	streamStatus: StreamTaskStatus;
@@ -32,8 +28,6 @@ interface MaintenanceTabProps {
 	runtimeLogs: readonly string[];
 	logsOpen: boolean;
 	logsLoading: boolean;
-	onChange: (next: HomeProxyConfig) => void;
-	onApply: () => void;
 	onUpdateRules: () => void;
 	onDiagnose: () => void;
 	onLoadLogs: () => void;
@@ -43,8 +37,6 @@ interface MaintenanceTabProps {
 
 export function MaintenanceTab({
 	tr,
-	cfg,
-	dirty,
 	busy,
 	diagChecks,
 	streamStatus,
@@ -54,8 +46,6 @@ export function MaintenanceTab({
 	runtimeLogs,
 	logsOpen,
 	logsLoading,
-	onChange,
-	onApply,
 	onUpdateRules,
 	onDiagnose,
 	onLoadLogs,
@@ -63,25 +53,15 @@ export function MaintenanceTab({
 	onClearRuntimeLogs,
 }: MaintenanceTabProps) {
 	const updating = streamStatus === 'running';
+	const hasPanel =
+		diagChecks.length > 0 || streamStatus !== 'idle' || streamLogs.length > 0 || logsOpen;
+
 	return (
 		<SectionCard
 			title={tr('section.maintenance')}
 			icon={<WrenchIcon />}
 			actions={
 				<div class="flex flex-wrap items-center gap-2">
-					{dirty && (
-						<span class="sight-badge" data-tone="warning">
-							{tr('status.unsaved')}
-						</span>
-					)}
-					<button
-						type="button"
-						disabled={updating || busy}
-						class={BTN_DEFAULT_CLS}
-						onClick={onUpdateRules}
-					>
-						{tr('action.update_rules')}
-					</button>
 					<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiagnose}>
 						{tr('action.diagnose')}
 					</button>
@@ -90,28 +70,17 @@ export function MaintenanceTab({
 					</button>
 					<button
 						type="button"
-						disabled={busy || updating}
+						disabled={updating || busy}
 						class={BTN_PRIMARY_CLS}
-						onClick={onApply}
+						onClick={onUpdateRules}
 					>
-						{tr('action.apply')}
+						{tr('action.update_rules')}
 					</button>
 				</div>
 			}
 		>
 			<div class="space-y-4">
-				<div class="divide-y divide-border-subtle">
-					<SettingRow label={tr('field.proxy_mode')}>
-						<ToggleGroup<ProxyMode>
-							value={cfg.proxy_mode}
-							onChange={proxy_mode => onChange({ ...cfg, proxy_mode })}
-							items={[
-								{ id: 'redirect_tproxy', label: tr('proxy.redirect_tproxy') },
-								{ id: 'tun', label: tr('proxy.tun') },
-							]}
-						/>
-					</SettingRow>
-				</div>
+				{!hasPanel && <p class="text-xs text-muted">{tr('maintenance.hint')}</p>}
 
 				{diagChecks.length > 0 && (
 					<div class="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">

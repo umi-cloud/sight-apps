@@ -98,14 +98,65 @@ export function filterNodes(
 	});
 }
 
-export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
-	if (!Number.isInteger(cfg.server_port) || cfg.server_port < 1 || cfg.server_port > 65535) {
-		return 'error.invalid_port';
+export function validateRoutingConfig(
+	cfg: Pick<HomeProxyConfig, 'dns_domestic' | 'dns_remote'>,
+): { field: 'dns_domestic' | 'dns_remote'; key: string } | null {
+	if (!cfg.dns_domestic.trim() || /\s/.test(cfg.dns_domestic.trim())) {
+		return { field: 'dns_domestic', key: 'error.invalid_dns' };
 	}
-	if (cfg.enabled && cfg.active_node.trim() === '' && cfg.server.trim() === '') {
-		return 'error.server_required';
+	if (!cfg.dns_remote.trim() || /\s/.test(cfg.dns_remote.trim())) {
+		return { field: 'dns_remote', key: 'error.invalid_dns' };
 	}
 	return null;
+}
+
+export function validateDeviceConfig(
+	mode: DeviceMode,
+	rawIps: string,
+): { key: string; invalid?: string } | null {
+	if (mode === 'all') return null;
+	const tokens = rawIps
+		.split(/[\s,;]+/)
+		.map(s => s.trim())
+		.filter(Boolean);
+	if (mode === 'whitelist' && tokens.length === 0) {
+		return { key: 'error.device_ips_required' };
+	}
+	for (const token of tokens) {
+		const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(token);
+		if (!m) return { key: 'error.invalid_device_ip', invalid: token };
+		for (let i = 1; i <= 4; i++) {
+			if (Number(m[i]) > 255) return { key: 'error.invalid_device_ip', invalid: token };
+		}
+		if (m[5] !== undefined) {
+			const pfx = Number(m[5]);
+			if (pfx < 0 || pfx > 32) return { key: 'error.invalid_device_ip', invalid: token };
+		}
+	}
+	return null;
+}
+
+export function validateSubUrl(raw: string): boolean {
+	const s = raw.trim();
+	return /^https?:\/\/[^\s"'<>\\]+$/.test(s);
+}
+
+export function isRoutingDirty(saved: HomeProxyConfig | null, draft: HomeProxyConfig | null): boolean {
+	if (!saved || !draft) return false;
+	return (
+		saved.routing_mode !== draft.routing_mode ||
+		saved.proxy_mode !== draft.proxy_mode ||
+		saved.adblock_ruleset !== draft.adblock_ruleset ||
+		saved.dns_domestic !== draft.dns_domestic ||
+		saved.dns_remote !== draft.dns_remote ||
+		saved.direct_domains !== draft.direct_domains ||
+		saved.proxy_domains !== draft.proxy_domains
+	);
+}
+
+export function isDevicesDirty(saved: HomeProxyConfig | null, draft: HomeProxyConfig | null): boolean {
+	if (!saved || !draft) return false;
+	return saved.device_mode !== draft.device_mode || saved.device_ips !== draft.device_ips;
 }
 
 /** 将秒数格式化为紧凑运行时长（如 45s、12m、2h 15m、3d 4h）。 */

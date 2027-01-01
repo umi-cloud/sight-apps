@@ -33,7 +33,10 @@ import {
 } from './icons';
 import {
 	formatDurationShort,
-	validateHomeProxyConfig,
+	isDevicesDirty,
+	isRoutingDirty,
+	validateDeviceConfig,
+	validateRoutingConfig,
 	type DiagnoseCheck,
 	type HomeProxyConfig,
 	type HomeProxyNode,
@@ -79,9 +82,9 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const {
 		saved: savedCfg,
 		draft: cfg,
-		dirty,
 		syncFromServer,
 		setDraft,
+		resetDraft,
 		markSaved,
 	} = useDraftConfig<HomeProxyConfig>();
 	const [nodes, setNodes] = useState<HomeProxyNode[]>([]);
@@ -170,20 +173,28 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			}
 		});
 
-	const saveAndApply = () =>
+	const routingDirty = isRoutingDirty(savedCfg, cfg);
+	const devicesDirty = isDevicesDirty(savedCfg, cfg);
+	const isActive = Boolean(status?.running || savedCfg?.enabled);
+
+	const commitConfigPatch = (patch: Partial<HomeProxyConfig>, otherDirty: boolean) =>
 		busy.runBusy('apply', async () => {
-			if (!cfg) return;
-			const validationKey = validateHomeProxyConfig(cfg);
-			if (validationKey) {
-				setError(new Error(tr(validationKey)));
-				return;
-			}
 			setError(null);
 			try {
-				await api.action('save_config', cfg);
-				await api.action('apply');
-				markSaved(cfg);
-				pushToast(tr('status.applied'), 'success');
+				await api.action('save_config', patch);
+				if (isActive) {
+					await api.action('apply');
+				}
+				if (savedCfg) {
+					const nextSaved = { ...savedCfg, ...patch };
+					if (otherDirty) {
+						setDraft(prev => ({ ...prev, ...patch }));
+						syncFromServer(nextSaved, false);
+					} else {
+						markSaved(nextSaved);
+					}
+				}
+				pushToast(tr(isActive ? 'status.applied' : 'status.saved'), 'success');
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
@@ -191,12 +202,81 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			}
 		});
 
+	const saveRouting = () => {
+		if (!cfg) return;
+		const err = validateRoutingConfig(cfg);
+		if (err) {
+			setError(new Error(tr(err.key)));
+			return;
+		}
+		return commitConfigPatch(
+			{
+				routing_mode: cfg.routing_mode,
+				proxy_mode: cfg.proxy_mode,
+				adblock_ruleset: cfg.adblock_ruleset,
+				dns_domestic: cfg.dns_domestic.trim(),
+				dns_remote: cfg.dns_remote.trim(),
+				direct_domains: cfg.direct_domains,
+				proxy_domains: cfg.proxy_domains,
+			},
+			devicesDirty,
+		);
+	};
+
+	const saveDevices = () => {
+		if (!cfg) return;
+		const err = validateDeviceConfig(cfg.device_mode, cfg.device_ips);
+		if (err) {
+			const msg = err.invalid ? tr(err.key, { ip: err.invalid }) : tr(err.key);
+			setError(new Error(msg));
+			return;
+		}
+		return commitConfigPatch(
+			{
+				device_mode: cfg.device_mode,
+				device_ips: cfg.device_ips,
+			},
+			routingDirty,
+		);
+	};
+
+	const discardRouting = () => {
+		if (!savedCfg) return;
+		if (!devicesDirty) {
+			resetDraft();
+			return;
+		}
+		setDraft(prev => ({
+			...prev,
+			routing_mode: savedCfg.routing_mode,
+			proxy_mode: savedCfg.proxy_mode,
+			adblock_ruleset: savedCfg.adblock_ruleset,
+			dns_domestic: savedCfg.dns_domestic,
+			dns_remote: savedCfg.dns_remote,
+			direct_domains: savedCfg.direct_domains,
+			proxy_domains: savedCfg.proxy_domains,
+		}));
+	};
+
+	const discardDevices = () => {
+		if (!savedCfg) return;
+		if (!routingDirty) {
+			resetDraft();
+			return;
+		}
+		setDraft(prev => ({
+			...prev,
+			device_mode: savedCfg.device_mode,
+			device_ips: savedCfg.device_ips,
+		}));
+	};
+
 	const handleSaveNode = async (draft: Omit<HomeProxyNode, 'id'>, editingId: string | null) => {
 		await busy.runBusy('save-node', async () => {
 			setError(null);
 			try {
 				await api.action('save_node', editingId ? { ...draft, id: editingId } : draft);
-				if (editingId && savedCfg?.active_node === editingId) {
+				if (editingId && savedCfg?.active_node === editingId && isActive) {
 					await api.action('apply');
 				}
 				setEditingNode(null);
@@ -226,14 +306,16 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const executeDelete = () =>
 		busy.runBusy('delete', async () => {
 			if (!confirmDelete) return;
+			const kind = confirmDelete.kind;
 			setError(null);
 			try {
-				if (confirmDelete.kind === 'node') {
+				if (kind === 'node') {
 					await api.action('delete_node', { id: confirmDelete.id });
 				} else {
 					await api.action('delete_subscription', { id: confirmDelete.id });
 				}
 				setConfirmDelete(null);
+				pushToast(tr(kind === 'sub' ? 'subs.deleted' : 'nodes.deleted'), 'success');
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
@@ -246,10 +328,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			setError(null);
 			try {
 				await api.action('save_sub_schedule', { sub_schedule });
-				if (savedCfg && !dirty) {
-					markSaved({ ...savedCfg, sub_schedule });
-				} else if (cfg) {
-					setDraft({ ...cfg, sub_schedule });
+				if (savedCfg) {
+					const nextSaved = { ...savedCfg, sub_schedule };
+					if (!routingDirty && !devicesDirty) {
+						markSaved(nextSaved);
+					} else {
+						syncFromServer(nextSaved, false);
+						setDraft(prev => ({ ...prev, sub_schedule }));
+					}
 				}
 				pushToast(tr('subs.schedule_saved'), 'success');
 			} catch (err) {
@@ -265,6 +351,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			try {
 				await api.action('save_subscription', { name, url });
 				ok = true;
+				pushToast(tr('subs.added'), 'success');
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
@@ -517,15 +604,27 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						actions={
 							<div class="flex flex-wrap gap-1.5">
 								{status.running ? (
-									<button
-										type="button"
-										disabled={busy.anyBusy}
-										class={BTN_DEFAULT_CLS}
-										onClick={() => void runService('stop')}
-									>
-										<SquareIcon />
-										{tr('action.stop')}
-									</button>
+									<>
+										<button
+											type="button"
+											disabled={busy.anyBusy}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void runService('stop')}
+										>
+											<SquareIcon />
+											{tr('action.stop')}
+										</button>
+										<button
+											type="button"
+											disabled={busy.anyBusy || !canStart}
+											title={!canStart ? tr('status.add_node_first') : undefined}
+											class={BTN_DEFAULT_CLS}
+											onClick={() => void runService('restart')}
+										>
+											<RefreshIcon />
+											{tr('action.restart')}
+										</button>
+									</>
 								) : (
 									<button
 										type="button"
@@ -538,16 +637,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 										{tr('action.start')}
 									</button>
 								)}
-								<button
-									type="button"
-									disabled={busy.anyBusy || !canStart}
-									title={!canStart ? tr('status.add_node_first') : undefined}
-									class={BTN_DEFAULT_CLS}
-									onClick={() => void runService('restart')}
-								>
-									<RefreshIcon />
-									{tr('action.restart')}
-								</button>
 							</div>
 						}
 					/>
@@ -621,7 +710,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						<SubscriptionsTab
 							tr={tr}
 							subs={subs}
-							subSchedule={cfg?.sub_schedule ?? 'off'}
+							subSchedule={savedCfg?.sub_schedule ?? cfg?.sub_schedule ?? 'off'}
 							busy={busy.anyBusy}
 							syncStatus={subSyncStatus}
 							syncPercent={subSyncPercent}
@@ -643,10 +732,12 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						<RoutingTab
 							tr={tr}
 							cfg={cfg}
-							dirty={dirty}
+							dirty={routingDirty}
+							running={isActive}
 							busy={busy.anyBusy}
 							onChange={setDraft}
-							onApply={() => void saveAndApply()}
+							onDiscard={discardRouting}
+							onApply={() => void saveRouting()}
 						/>
 					)}
 
@@ -654,18 +745,18 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						<DevicesTab
 							tr={tr}
 							cfg={cfg}
-							dirty={dirty}
+							dirty={devicesDirty}
+							running={isActive}
 							busy={busy.anyBusy}
 							onChange={setDraft}
-							onApply={() => void saveAndApply()}
+							onDiscard={discardDevices}
+							onApply={() => void saveDevices()}
 						/>
 					)}
 
-					{tab === 'maintenance' && cfg && (
+					{tab === 'maintenance' && (
 						<MaintenanceTab
 							tr={tr}
-							cfg={cfg}
-							dirty={dirty}
 							busy={busy.anyBusy}
 							diagChecks={diagChecks}
 							streamStatus={rulesStatus}
@@ -675,8 +766,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							runtimeLogs={runtimeLogs}
 							logsOpen={logsOpen}
 							logsLoading={busy.isBusy('logs')}
-							onChange={setDraft}
-							onApply={() => void saveAndApply()}
 							onUpdateRules={startUpdateRules}
 							onDiagnose={() => void runDiagnose()}
 							onLoadLogs={() => void loadRuntimeLogs()}

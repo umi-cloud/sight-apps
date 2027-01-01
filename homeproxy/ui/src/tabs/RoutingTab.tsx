@@ -1,4 +1,5 @@
 import {
+	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	INPUT_CLS,
@@ -9,18 +10,31 @@ import {
 	ToggleGroup,
 } from '@sight/sdk';
 import { RouteIcon } from '../icons';
-import type { HomeProxyConfig, RoutingMode } from '../logic';
+import { validateRoutingConfig, type HomeProxyConfig, type ProxyMode, type RoutingMode } from '../logic';
 
 interface RoutingTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	cfg: HomeProxyConfig;
 	dirty: boolean;
+	running: boolean;
 	busy: boolean;
 	onChange: (next: HomeProxyConfig) => void;
+	onDiscard: () => void;
 	onApply: () => void;
 }
 
-export function RoutingTab({ tr, cfg, dirty, busy, onChange, onApply }: RoutingTabProps) {
+export function RoutingTab({
+	tr,
+	cfg,
+	dirty,
+	running,
+	busy,
+	onChange,
+	onDiscard,
+	onApply,
+}: RoutingTabProps) {
+	const err = dirty ? validateRoutingConfig(cfg) : null;
+
 	return (
 		<SectionCard
 			title={tr('section.routing')}
@@ -28,40 +42,56 @@ export function RoutingTab({ tr, cfg, dirty, busy, onChange, onApply }: RoutingT
 			actions={
 				<div class="flex items-center gap-2">
 					{dirty && (
-						<span class="sight-badge" data-tone="warning">
-							{tr('status.unsaved')}
-						</span>
+						<>
+							<span class="sight-badge" data-tone="warning">
+								{tr('status.unsaved')}
+							</span>
+							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
+								{tr('action.discard')}
+							</button>
+						</>
 					)}
-					<button type="button" disabled={busy} class={BTN_PRIMARY_CLS} onClick={onApply}>
-						{tr('action.apply')}
+					<button
+						type="button"
+						disabled={busy || !dirty || err != null}
+						class={BTN_PRIMARY_CLS}
+						onClick={onApply}
+					>
+						{tr(running ? 'action.apply' : 'action.save')}
 					</button>
 				</div>
 			}
 		>
-			<div class="space-y-4">
-				<div class="divide-y divide-border-subtle">
-					<SettingRow label={tr('field.enabled')}>
-						<Switch
-							checked={cfg.enabled}
-							onChange={checked => onChange({ ...cfg, enabled: checked })}
-							ariaLabel={tr('field.enabled')}
-						/>
-					</SettingRow>
-
-					<SettingRow label={tr('field.routing_mode')}>
+			<div class="space-y-5">
+				<div>
+					<SettingRow label={tr('field.routing_mode')} description={tr('field.routing_mode_desc')}>
 						<ToggleGroup<RoutingMode>
 							value={cfg.routing_mode}
 							onChange={routing_mode => onChange({ ...cfg, routing_mode })}
 							items={[
-								{ id: 'gfwlist', label: tr('mode.gfwlist') },
 								{ id: 'bypass_cn', label: tr('mode.bypass_cn') },
+								{ id: 'gfwlist', label: tr('mode.gfwlist') },
 								{ id: 'global', label: tr('mode.global') },
 								{ id: 'direct', label: tr('mode.direct') },
 							]}
 						/>
 					</SettingRow>
 
-					<SettingRow label={tr('field.adblock_ruleset')}>
+					<SettingRow label={tr('field.proxy_mode')} description={tr('field.proxy_mode_desc')}>
+						<ToggleGroup<ProxyMode>
+							value={cfg.proxy_mode}
+							onChange={proxy_mode => onChange({ ...cfg, proxy_mode })}
+							items={[
+								{ id: 'redirect_tproxy', label: tr('proxy.redirect_tproxy') },
+								{ id: 'tun', label: tr('proxy.tun') },
+							]}
+						/>
+					</SettingRow>
+
+					<SettingRow
+						label={tr('field.adblock_ruleset')}
+						description={tr('field.adblock_ruleset_desc')}
+					>
 						<Switch
 							checked={cfg.adblock_ruleset}
 							onChange={checked => onChange({ ...cfg, adblock_ruleset: checked })}
@@ -71,10 +101,14 @@ export function RoutingTab({ tr, cfg, dirty, busy, onChange, onApply }: RoutingT
 				</div>
 
 				<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
-					<FormField label={tr('field.dns_domestic')}>
+					<FormField
+						label={tr('field.dns_domestic')}
+						error={err?.field === 'dns_domestic' ? tr(err.key) : undefined}
+					>
 						<input
 							type="text"
-							class={INPUT_CLS}
+							class={`${INPUT_CLS} font-mono`}
+							placeholder="223.5.5.5"
 							value={cfg.dns_domestic}
 							onInput={e =>
 								onChange({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
@@ -82,19 +116,26 @@ export function RoutingTab({ tr, cfg, dirty, busy, onChange, onApply }: RoutingT
 						/>
 					</FormField>
 
-					<FormField label={tr('field.dns_remote')}>
+					<FormField
+						label={tr('field.dns_remote')}
+						error={err?.field === 'dns_remote' ? tr(err.key) : undefined}
+					>
 						<input
 							type="text"
-							class={INPUT_CLS}
+							class={`${INPUT_CLS} font-mono`}
+							placeholder="https://1.1.1.1/dns-query"
 							value={cfg.dns_remote}
-							onInput={e => onChange({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })}
+							onInput={e =>
+								onChange({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
+							}
 						/>
 					</FormField>
 
-					<FormField label={tr('field.direct_domains')}>
+					<FormField label={tr('field.direct_domains')} hint={tr('field.multiline_hint')}>
 						<textarea
 							rows={3}
-							class={TEXTAREA_CLS}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder="example.com"
 							value={cfg.direct_domains}
 							onInput={e =>
 								onChange({ ...cfg, direct_domains: (e.target as HTMLTextAreaElement).value })
@@ -102,10 +143,11 @@ export function RoutingTab({ tr, cfg, dirty, busy, onChange, onApply }: RoutingT
 						/>
 					</FormField>
 
-					<FormField label={tr('field.proxy_domains')}>
+					<FormField label={tr('field.proxy_domains')} hint={tr('field.multiline_hint')}>
 						<textarea
 							rows={3}
-							class={TEXTAREA_CLS}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder="openai.com"
 							value={cfg.proxy_domains}
 							onInput={e =>
 								onChange({ ...cfg, proxy_domains: (e.target as HTMLTextAreaElement).value })

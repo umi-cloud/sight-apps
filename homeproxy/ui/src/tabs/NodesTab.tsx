@@ -182,18 +182,18 @@ export function NodesTab({
 								return (
 									<tr key={n.id}>
 										<td class="font-medium text-heading">
-											<div class="flex items-center gap-2">
+											<div class="flex max-w-[14rem] items-center gap-2">
 												<span class="truncate" title={n.label}>
 													{n.label}
 												</span>
 												{active && (
-													<span class="sight-badge" data-tone="success">
+													<span class="sight-badge shrink-0" data-tone="success">
 														{tr('nodes.active')}
 													</span>
 												)}
 											</div>
 										</td>
-										<td>
+										<td class="whitespace-nowrap">
 											<div class="flex flex-wrap items-center gap-1">
 												<span class="sight-badge font-mono uppercase">{n.type}</span>
 												{n.security === 'reality' && (
@@ -206,10 +206,13 @@ export function NodesTab({
 												)}
 											</div>
 										</td>
-										<td class="font-mono text-text tabular-nums">
+										<td
+											class="max-w-[15rem] truncate font-mono text-text tabular-nums"
+											title={`${n.server}:${n.server_port}`}
+										>
 											{n.server}:{n.server_port}
 										</td>
-										<td class="text-right tabular-nums">
+										<td class="whitespace-nowrap text-right tabular-nums">
 											{lat ? (
 												<span class="sight-badge" data-tone={latTone}>
 													{lat.ok ? tr('nodes.latency_ms', { ms: lat.ms }) : tr('nodes.timeout')}
@@ -218,7 +221,7 @@ export function NodesTab({
 												<span class="text-xs text-muted">—</span>
 											)}
 										</td>
-										<td class="text-right">
+										<td class="whitespace-nowrap text-right">
 											<div class="inline-flex items-center gap-1.5">
 												<button
 													type="button"

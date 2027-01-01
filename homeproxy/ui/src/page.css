@@ -38,18 +38,6 @@
 	background: var(--surface-muted);
 }
 
-.sight-hp-progress {
-	height: 3px;
-	width: 100%;
-	background: var(--surface-subtle);
-}
-
-.sight-hp-progress-bar {
-	height: 100%;
-	background: var(--primary);
-	transition: width 200ms ease;
-}
-
 .sight-hp-log {
 	background: #0b1220;
 	color: #cbd5e1;

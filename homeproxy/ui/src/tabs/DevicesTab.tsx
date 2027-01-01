@@ -1,4 +1,5 @@
 import {
+	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	SectionCard,
@@ -7,18 +8,36 @@ import {
 	ToggleGroup,
 } from '@sight/sdk';
 import { MonitorIcon } from '../icons';
-import type { DeviceMode, HomeProxyConfig } from '../logic';
+import { validateDeviceConfig, type DeviceMode, type HomeProxyConfig } from '../logic';
 
 interface DevicesTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	cfg: HomeProxyConfig;
 	dirty: boolean;
+	running: boolean;
 	busy: boolean;
 	onChange: (next: HomeProxyConfig) => void;
+	onDiscard: () => void;
 	onApply: () => void;
 }
 
-export function DevicesTab({ tr, cfg, dirty, busy, onChange, onApply }: DevicesTabProps) {
+export function DevicesTab({
+	tr,
+	cfg,
+	dirty,
+	running,
+	busy,
+	onChange,
+	onDiscard,
+	onApply,
+}: DevicesTabProps) {
+	const err = dirty ? validateDeviceConfig(cfg.device_mode, cfg.device_ips) : null;
+	const errorTextMsg = err
+		? err.invalid
+			? tr(err.key, { ip: err.invalid })
+			: tr(err.key)
+		: undefined;
+
 	return (
 		<SectionCard
 			title={tr('section.devices')}
@@ -26,12 +45,22 @@ export function DevicesTab({ tr, cfg, dirty, busy, onChange, onApply }: DevicesT
 			actions={
 				<div class="flex items-center gap-2">
 					{dirty && (
-						<span class="sight-badge" data-tone="warning">
-							{tr('status.unsaved')}
-						</span>
+						<>
+							<span class="sight-badge" data-tone="warning">
+								{tr('status.unsaved')}
+							</span>
+							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
+								{tr('action.discard')}
+							</button>
+						</>
 					)}
-					<button type="button" disabled={busy} class={BTN_PRIMARY_CLS} onClick={onApply}>
-						{tr('action.apply')}
+					<button
+						type="button"
+						disabled={busy || !dirty || err != null}
+						class={BTN_PRIMARY_CLS}
+						onClick={onApply}
+					>
+						{tr(running ? 'action.apply' : 'action.save')}
 					</button>
 				</div>
 			}
@@ -51,10 +80,15 @@ export function DevicesTab({ tr, cfg, dirty, busy, onChange, onApply }: DevicesT
 
 				{cfg.device_mode !== 'all' && (
 					<div class="border-t border-border-subtle pt-4">
-						<FormField label={tr('device.ips')}>
+						<FormField
+							label={tr('device.ips')}
+							hint={tr('device.ips_hint')}
+							error={errorTextMsg}
+						>
 							<textarea
-								rows={3}
-								class={TEXTAREA_CLS}
+								rows={4}
+								class={`${TEXTAREA_CLS} font-mono`}
+								placeholder={'192.168.1.10\n192.168.2.0/24'}
 								value={cfg.device_ips}
 								onInput={e =>
 									onChange({ ...cfg, device_ips: (e.target as HTMLTextAreaElement).value })
