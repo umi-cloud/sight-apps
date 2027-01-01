@@ -16,14 +16,14 @@ import {
 	formatNumber,
 	formatRateBps,
 	pushToast,
+	useBusySet,
+	useDraftConfig,
 	usePageRefresh,
 	useQueryTab,
+	useRequestSeq,
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
-import { useBusySet } from '../../../shared/ui/useBusySet';
-import { useDraftConfig } from '../../../shared/ui/useDraftConfig';
-import { useStableRequestSeq } from '../../../shared/ui/useStableRequestSeq';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
 	ActivityIcon,
@@ -77,7 +77,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<unknown>(null);
 	const busy = useBusySet();
-	const reqSeq = useStableRequestSeq();
+	const reqSeq = useRequestSeq();
 
 	const [showNodeDrawer, setShowNodeDrawer] = useState(false);
 	const [editingNode, setEditingNode] = useState<HomeProxyNode | null>(null);

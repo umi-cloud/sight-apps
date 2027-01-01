@@ -296,6 +296,25 @@ declare module '@sight/sdk' {
 		isCurrent: (seq: number) => boolean;
 	};
 
+	export interface BusySetController {
+		busyKeys: ReadonlySet<string>;
+		anyBusy: boolean;
+		isBusy: (key: string) => boolean;
+		runBusy: <R>(key: string, fn: () => Promise<R>) => Promise<R>;
+	}
+	export function useBusySet(): BusySetController;
+
+	export interface DraftState<T> {
+		saved: T | null;
+		draft: T | null;
+		dirty: boolean;
+		syncFromServer: (next: T, force?: boolean) => void;
+		setDraft: (updater: T | ((prev: T) => T)) => void;
+		resetDraft: () => void;
+		markSaved: (next: T) => void;
+	}
+	export function useDraftConfig<T>(): DraftState<T>;
+
 	export interface AppStreamCallbacks {
 		onFrame: (frame: Record<string, unknown>) => void;
 		onClose?: () => void;

@@ -4,8 +4,8 @@ import {
 	DescriptionList,
 	Drawer,
 	formatBytes,
+	useRequestSeq,
 } from '@sight/sdk';
-import { useStableRequestSeq } from '../../../../shared/ui/useStableRequestSeq';
 import {
 	isRunningState,
 	type DockerContainerDetail,
@@ -46,7 +46,7 @@ export function ContainerDetailDrawer({
 }: ContainerDetailDrawerProps) {
 	const [stats, setStats] = useState<DockerContainerStats | null>(null);
 	const [statsLoading, setStatsLoading] = useState(false);
-	const statsSeq = useStableRequestSeq();
+	const statsSeq = useRequestSeq();
 
 	const loadStats = useCallback(
 		async (id: string) => {
