@@ -259,6 +259,8 @@ function download_file(url, dest_path, opts) {
 			'--max-redirs', '5',
 			'--connect-timeout', '' + connect_timeout_sec,
 			'--max-time', '' + timeout_sec,
+			'--speed-limit', '1024',
+			'--speed-time', '12',
 			'--max-filesize', '' + max_bytes,
 		];
 		if (proxy_url) {

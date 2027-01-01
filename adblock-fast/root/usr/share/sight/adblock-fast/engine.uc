@@ -12,6 +12,21 @@ const LOCAL_PROXY = 'http://127.0.0.1:7890';
 const ALLOWED_MODES = { auto: true, dnsmasq: true, singbox_ruleset: true };
 const ALLOWED_SCHEDULES = { off: true, daily: true, weekly: true };
 
+// 预编译热路径正则，避免十万行级规则源逐行重复编译开销
+const RE_PURE_DOM = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const RE_NUM_TLD = /\.[0-9]+$/;
+const RE_AB = /^\|\|([a-zA-Z0-9._-]+)\^(.*)$/;
+const RE_AB_SKIP = /(dnsrewrite|denyallow|important=false)/i;
+const RE_DM_ALLOW = /^(local|server|address)=\/[^\/]+\/#/i;
+const RE_DM = /^(local|server|address)=\/\.?([a-zA-Z0-9._-]+)\//i;
+const RE_HOSTS = /^(0\.0\.0\.0|127\.0\.0\.1|::1?|0:0:0:0:0:0:0:0)[[:space:]]+([^[:space:]]+)/;
+const SKIP_DOM = {
+	'localhost': true,
+	'localhost.localdomain': true,
+	'localdomain': true,
+	'broadcasthost': true,
+};
+
 function create_engine(c) {
 	const CONF_DIR = getenv('SIGHT_ADBLOCK_DIR') || '/etc/sight-adblock';
 	const CONF_FILE = CONF_DIR + '/config.json';
@@ -47,14 +62,14 @@ function create_engine(c) {
 			'https://testingcf.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
 			'https://fastly.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
 			'https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt',
-			'https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt',
 			'https://anti-ad.net/domains.txt',
+			'https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt',
 		]),
 		'oisd-small': resolve_preset_urls(getenv('SIGHT_ADBLOCK_URL_OISD_SMALL'), [
 			'https://testingcf.jsdelivr.net/gh/sjhgvr/oisd@main/domainswild2_small.txt',
 			'https://fastly.jsdelivr.net/gh/sjhgvr/oisd@main/domainswild2_small.txt',
-			'https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt',
 			'https://small.oisd.nl/domainswild2',
+			'https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt',
 		]),
 		'adguard-dns': resolve_preset_urls(getenv('SIGHT_ADBLOCK_URL_ADGUARD'), [
 			'https://testingcf.jsdelivr.net/gh/AdguardTeam/AdguardSDNSFilter@gh-pages/Filters/filter.txt',
@@ -208,57 +223,54 @@ function create_engine(c) {
 		return false;
 	}
 
-	// 严格解析 hosts / AdGuard(||domain^) / dnsmasq(local=/server=/address=) / 纯域名行
+	// 严格解析 hosts / AdGuard(||domain^) / dnsmasq(local=/server=/address=) / 纯域名行；
+	// 常见纯小写域名走单次正则热路径，十万行级列表可在嵌入式 CPU 上数秒内完成
 	function extract_domain_from_line(raw_line) {
 		let line = trim(raw_line);
-		if (length(line) == 0)
+		let len = length(line);
+		if (len < 3)
 			return null;
 		let first = substr(line, 0, 1);
 		if (first == '#' || first == '!')
 			return null;
-		// 跳过 AdGuard 例外规则 @@||...
-		if (substr(line, 0, 2) == '@@')
+		if (len <= 253 && match(line, RE_PURE_DOM)) {
+			if (!match(line, RE_NUM_TLD) && !SKIP_DOM[line])
+				return line;
 			return null;
-		// 跳过 dnsmasq 放行规则 local=/domain/# 或 server=/domain/#
-		if (match(line, /^(local|server|address)=\/[^\/]+\/#/i))
+		}
+		// 跳过 AdGuard 例外规则 @@||...
+		if (first == '@' && substr(line, 0, 2) == '@@')
 			return null;
 
 		let candidate = null;
-		// 1. AdGuard / Adblock 格式: ||example.com^ 或 ||example.com^$third-party
-		let m_ab = match(line, /^\|\|([a-zA-Z0-9._-]+)\^(.*)$/);
-		if (m_ab) {
-			let mods = m_ab[2] || '';
-			// 跳过带复杂改写/反例修饰符的规则，避免误杀整域
-			if (match(mods, /(dnsrewrite|denyallow|important=false)/i))
+		if (first == '|') {
+			let m_ab = match(line, RE_AB);
+			if (!m_ab || (m_ab[2] && match(m_ab[2], RE_AB_SKIP)))
 				return null;
 			candidate = m_ab[1];
-		}
-
-		// 2. dnsmasq 格式: local=/example.com/ | server=/example.com/ | address=/example.com/0.0.0.0
-		if (!candidate) {
-			let m_dm = match(line, /^(local|server|address)=\/\.?([a-zA-Z0-9._-]+)\//i);
+		} else if (index(line, '=/') > 0) {
+			// 跳过 dnsmasq 放行规则 local=/domain/# 或 server=/domain/#
+			if (match(line, RE_DM_ALLOW))
+				return null;
+			let m_dm = match(line, RE_DM);
 			if (m_dm)
 				candidate = m_dm[2];
-		}
-
-		// 3. hosts 格式: 仅剥离 0.0.0.0 / 127.0.0.1 / :: / ::1 前缀
-		if (!candidate) {
+		} else {
 			let no_comment = trim(split(line, '#')[0]);
-			let m_hosts = match(no_comment, /^(0\.0\.0\.0|127\.0\.0\.1|::1?|0:0:0:0:0:0:0:0)[[:space:]]+([^[:space:]]+)/);
+			let m_hosts = match(no_comment, RE_HOSTS);
 			if (m_hosts) {
 				candidate = m_hosts[2];
 			} else if (index(no_comment, ' ') < 0 && index(no_comment, '\t') < 0 && index(no_comment, '/') < 0) {
-				// 4. 纯域名行（含 *.example.com 通配前缀）
-				candidate = replace(no_comment, /^\*\./, '');
+				candidate = (substr(no_comment, 0, 2) == '*.') ? substr(no_comment, 2) : no_comment;
 			}
 		}
 
 		if (!candidate)
 			return null;
-		let dom = c.normalize_domain(candidate);
-		if (!dom)
-			return null;
-		if (dom == 'localhost' || dom == 'localhost.localdomain' || dom == 'localdomain' || dom == 'broadcasthost')
+		let dom = lc(trim(candidate));
+		if (substr(dom, length(dom) - 1) == '.')
+			dom = replace(dom, /\.+$/, '');
+		if (length(dom) < 3 || length(dom) > 253 || !match(dom, RE_PURE_DOM) || match(dom, RE_NUM_TLD) || SKIP_DOM[dom])
 			return null;
 		return dom;
 	}
@@ -408,12 +420,21 @@ function create_engine(c) {
 				}
 
 				let first = true;
-				let write_entry = (d) => {
+				let batch = [];
+				let flush_batch = () => {
+					if (length(batch) == 0)
+						return;
 					if (!first)
 						out.write(',\n');
 					first = false;
-					out.write(sprintf('            %J', d));
+					out.write('            ' + join(',\n            ', batch));
+					batch = [];
+				};
+				let write_entry = (d) => {
+					push(batch, '"' + d + '"');
 					count += 1;
+					if (length(batch) >= 512)
+						flush_batch();
 				};
 
 				let src_fp = fs.open(DOMAINS_FILE, 'r');
@@ -432,6 +453,7 @@ function create_engine(c) {
 						continue;
 					write_entry(b);
 				}
+				flush_batch();
 
 				if (length(allowed_list) > 0) {
 					out.write('\n          ]\n        },\n        {\n          "domain_suffix": ');
@@ -490,6 +512,13 @@ function create_engine(c) {
 			let caught = null;
 			try {
 				out.write('# Generated by sight-adblock-fast\n');
+				let dm_batch = [];
+				let flush_dm = () => {
+					if (length(dm_batch) == 0)
+						return;
+					out.write(join('\n', dm_batch) + '\n');
+					dm_batch = [];
+				};
 				let src_fp = fs.open(DOMAINS_FILE, 'r');
 				if (src_fp) {
 					let line;
@@ -497,17 +526,22 @@ function create_engine(c) {
 						let d = trim(line);
 						if (length(d) == 0 || allowed_set[d] || custom_seen[d])
 							continue;
-						out.write('local=/' + d + '/\n');
+						push(dm_batch, 'local=/' + d + '/');
 						count += 1;
+						if (length(dm_batch) >= 512)
+							flush_dm();
 					}
 					src_fp.close();
 				}
 				for (let b in custom_blocked) {
 					if (allowed_set[b])
 						continue;
-					out.write('local=/' + b + '/\n');
+					push(dm_batch, 'local=/' + b + '/');
 					count += 1;
+					if (length(dm_batch) >= 512)
+						flush_dm();
 				}
+				flush_dm();
 				// 白名单子域名显式放行回上游 DNS（例如拦截 tracker.com 时仍放行 api.tracker.com）
 				for (let a in allowed_list)
 					out.write('server=/' + a + '/#\n');
@@ -864,10 +898,10 @@ function create_engine(c) {
 					exit(1);
 				}
 
-				let try_fetch_source = (url, proxy) => {
+				let try_fetch_source = (label, url, proxy) => {
 					let dl = c.download_file(url, tmp_raw, {
-						connect_timeout_sec: 10,
-						timeout_sec: 45,
+						connect_timeout_sec: 8,
+						timeout_sec: 25,
 						max_bytes: MAX_DOWNLOAD_BYTES,
 						proxy,
 					});
@@ -877,6 +911,11 @@ function create_engine(c) {
 						c.safe_unlink(tmp_raw);
 						return { ok: false, error: 'Downloaded file looks like HTML instead of a blocklist' };
 					}
+					c.emit_ndjson({
+						type: 'log',
+						level: 'info',
+						line: sprintf('Downloaded %s (%d KB), parsing domains...', label, int((dl.size + 1023) / 1024)),
+					});
 					let rf = fs.open(tmp_raw, 'r');
 					let sf = fs.open(tmp_src_parsed, 'w', 0o644);
 					if (!rf || !sf) {
@@ -887,14 +926,21 @@ function create_engine(c) {
 						return { ok: false, error: 'Failed to parse downloaded blocklist' };
 					}
 					let added = 0;
+					let buf = [];
 					let line;
 					while ((line = rf.read('line')) != null) {
 						let dom = extract_domain_from_line(line);
 						if (dom) {
-							sf.write(dom + '\n');
+							push(buf, dom);
 							added += 1;
+							if (length(buf) >= 512) {
+								sf.write(join('\n', buf) + '\n');
+								buf = [];
+							}
 						}
 					}
+					if (length(buf) > 0)
+						sf.write(join('\n', buf) + '\n');
 					rf.close();
 					sf.flush();
 					sf.close();
@@ -925,14 +971,14 @@ function create_engine(c) {
 					// HomeProxy 在运行时优先经本地代理拉取官方源，失败后再按序回落国内镜像与直连
 					if (hp_active) {
 						let upstream = src.urls[length(src.urls) - 1];
-						c.emit_ndjson({ type: 'log', level: 'info', line: 'Fetching ' + src.label + ' via local proxy' });
-						res = try_fetch_source(upstream, LOCAL_PROXY);
+						c.emit_ndjson({ type: 'log', level: 'info', line: sprintf('Fetching %s via local proxy (%s)', src.label, upstream) });
+						res = try_fetch_source(src.label, upstream, LOCAL_PROXY);
 						if (!res.ok)
 							c.emit_ndjson({ type: 'log', level: 'warn', line: 'Proxy fetch failed, falling back to direct mirrors: ' + res.error });
 					}
 					if (!res.ok) {
 						for (let u in src.urls) {
-							res = try_fetch_source(u, null);
+							res = try_fetch_source(src.label, u, null);
 							if (res.ok)
 								break;
 							c.emit_ndjson({ type: 'log', level: 'warn', line: sprintf('Mirror failed (%s): %s', u, res.error) });
