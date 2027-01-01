@@ -376,6 +376,14 @@ generate_artifacts() {
 	outbound_block="$(build_outbound_json "$outbound_type" "$server" "$server_port" "$uuid" "$ss_method" "$sni")"
 	dns_remote_block="$(build_dns_server_json "dns-remote" "$dns_remote" "proxy")"
 	dns_domestic_block="$(build_dns_server_json "dns-domestic" "$dns_domestic" "")"
+	proxy_mode="$(json_str "$cfg" proxy_mode)"
+	[ -n "$proxy_mode" ] || proxy_mode="redirect_tproxy"
+
+	if [ "$proxy_mode" = "tun" ]; then
+		main_inbound='    { "type": "tun", "tag": "tun-in", "interface_name": "singtun0", "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true }'
+	else
+		main_inbound='    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893 }'
+	fi
 
 	cat > "$SINGBOX_CFG" <<EOF
 {
@@ -393,7 +401,8 @@ $dns_domestic_block
     "final": "dns-remote"
   },
   "inbounds": [
-    { "type": "tproxy", "tag": "tproxy-in", "listen": "::", "listen_port": 7893 }
+$main_inbound,
+    { "type": "direct", "tag": "dns-in", "listen": "127.0.0.1", "listen_port": 5353 }
   ],
   "outbounds": [
 $outbound_block,
@@ -402,37 +411,50 @@ $outbound_block,
   "route": {
     "rules": [
       { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
 ${extra_rules}      { "ip_is_private": true, "outbound": "direct" }
     ],
     "final": "$( [ "$routing_mode" = "direct" ] && printf 'direct' || printf 'proxy' )",
     "auto_detect_interface": true,
+    "default_mark": 256,
     "default_domain_resolver": "dns-domestic"
   }
 }
 EOF
 
-	nft_device_rule=""
-	clean_ips="$(printf '%s' "$device_ips" | tr ',' ' ' | sed 's/[^0-9. ]//g' | awk '{for(i=1;i<=NF;i++) printf "%s%s",(i>1?", ":""),$i}')"
-	if [ -n "$clean_ips" ]; then
-		if [ "$device_mode" = "blacklist" ]; then
-			nft_device_rule="    ip saddr { $clean_ips } return"
-		elif [ "$device_mode" = "whitelist" ]; then
-			nft_device_rule="    ip saddr != { $clean_ips } return"
+	if [ "$proxy_mode" = "tun" ]; then
+		rm -f "$NFT_FILE"
+	else
+		nft_device_rule=""
+		clean_ips="$(printf '%s' "$device_ips" | tr ',' ' ' | sed 's/[^0-9. ]//g' | awk '{for(i=1;i<=NF;i++) printf "%s%s",(i>1?", ":""),$i}')"
+		if [ -n "$clean_ips" ]; then
+			if [ "$device_mode" = "blacklist" ]; then
+				nft_device_rule="    ip saddr { $clean_ips } return"
+			elif [ "$device_mode" = "whitelist" ]; then
+				nft_device_rule="    ip saddr != { $clean_ips } return"
+			fi
 		fi
-	fi
 
-	cat > "$NFT_FILE" <<EOF
+		nft_server_bypass=""
+		if printf '%s\n' "$server" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+			nft_server_bypass="    ip daddr $server return"
+		fi
+
+		cat > "$NFT_FILE" <<EOF
 #!/usr/sbin/nft -f
 table inet sight_homeproxy {
   chain prerouting {
     type filter hook prerouting priority mangle; policy accept;
     meta mark 0x100 return
-    ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+    iifname "lo" return
+    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+$nft_server_bypass
 $nft_device_rule
-    meta l4proto { tcp, udp } tproxy to :7893 meta mark set 0x1 accept
+    meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept
   }
 }
 EOF
+	fi
 
 	printf '%s' "$enabled"
 }

@@ -383,8 +383,13 @@ describe('sight-homeproxy logic & mode-1 exec fixture', () => {
 				server: '223.5.5.5',
 			});
 			expect(sbCfg.inbounds[0].sniff).toBeUndefined();
+			expect(sbCfg.inbounds[1]).toMatchObject({ type: 'direct', tag: 'dns-in', listen_port: 5353 });
 			expect(sbCfg.route.rules[0]).toEqual({ action: 'sniff' });
+			expect(sbCfg.route.rules[1]).toEqual({ protocol: 'dns', action: 'hijack-dns' });
+			expect(sbCfg.route.default_mark).toBe(256);
 			expect(sbCfg.outbounds.some((o: { type: string }) => o.type === 'block')).toBe(false);
+			const nftText = fs.readFileSync(path.join(tmp, 'run/homeproxy.nft'), 'utf8');
+			expect(nftText).toContain('tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 		} finally {
 			server.close();
 			fs.rmSync(tmp, { recursive: true, force: true });
