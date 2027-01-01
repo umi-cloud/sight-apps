@@ -1004,11 +1004,21 @@ function create_engine(c) {
 				}
 
 				c.emit_ndjson({ type: 'progress', percent: 78, message: 'Deduplicating blocklist domains' });
-				let sort_cmd = c.exec_capture(['env', 'LC_ALL=C', 'sort', '-u', '-o', tmp_sorted, tmp_parsed], { merge_stderr: true });
+				// 使用标准输出重定向替代 sort -o，兼容 OpenWrt 未启用 FEATURE_SORT_BIG 的精简 BusyBox sort
+				let sort_cmd = c.exec_capture(
+					['sh', '-c', 'LC_ALL=C sort -u "$1" > "$2"', '_', tmp_parsed, tmp_sorted],
+					{ merge_stderr: true }
+				);
 				c.safe_unlink(tmp_parsed);
 				if (sort_cmd.code != 0) {
 					cleanup_upd();
 					c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to sort domains: ' + trim(sort_cmd.stdout) });
+					exit(1);
+				}
+				let sorted_st = fs.stat(tmp_sorted);
+				if (!sorted_st || sorted_st.size <= 0) {
+					cleanup_upd();
+					c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Sorted domains file is missing or empty' });
 					exit(1);
 				}
 				prepared_file = tmp_sorted;
@@ -1023,33 +1033,55 @@ function create_engine(c) {
 
 		// 短锁原子落盘与物化规则
 		let done_res = c.with_lock(LOCK_FILE, () => {
+			c.mkdir_p(CONF_DIR);
 			if (prepared_empty) {
 				c.write_file_atomic(DOMAINS_FILE, '');
 			} else if (prepared_file) {
 				if (!fs.rename(prepared_file, DOMAINS_FILE)) {
 					let dest_tmp = sprintf('%s/.domains.tmp.%d', CONF_DIR, c.now_sec());
 					let rf = fs.open(prepared_file, 'r');
-					let wf = fs.open(dest_tmp, 'w', 0o644);
-					if (!rf || !wf) {
-						if (rf) rf.close();
-						if (wf) wf.close();
+					if (!rf) {
+						let err = fs.error() || 'open failed';
+						c.safe_unlink(prepared_file);
+						if (tmp_dir) fs.rmdir(tmp_dir);
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: sprintf('Failed to read sorted domains (%s): %s', prepared_file, err) });
+						exit(1);
+					}
+					let wf = fs.open(dest_tmp, 'we', 0o644);
+					if (!wf) {
+						let err = fs.error() || 'open failed';
+						rf.close();
 						c.safe_unlink(dest_tmp);
 						c.safe_unlink(prepared_file);
 						if (tmp_dir) fs.rmdir(tmp_dir);
-						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to persist domains list' });
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: sprintf('Failed to create temp domains (%s): %s', dest_tmp, err) });
 						exit(1);
 					}
+					let write_err = null;
 					let chunk;
-					while ((chunk = rf.read(65536)) != null && length(chunk) > 0)
-						wf.write(chunk);
+					while ((chunk = rf.read(65536)) != null && length(chunk) > 0) {
+						let written = wf.write(chunk);
+						if (written != length(chunk)) {
+							write_err = fs.error() || 'short write';
+							break;
+						}
+					}
 					rf.close();
-					wf.flush();
+					if (!write_err)
+						wf.flush();
 					wf.close();
 					c.safe_unlink(prepared_file);
-					if (!fs.rename(dest_tmp, DOMAINS_FILE)) {
+					if (write_err) {
 						c.safe_unlink(dest_tmp);
 						if (tmp_dir) fs.rmdir(tmp_dir);
-						c.emit_ndjson({ type: 'error', code: 'internal_error', message: 'Failed to finalize domains list' });
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: sprintf('Failed to write domains list (%s): %s', dest_tmp, write_err) });
+						exit(1);
+					}
+					if (!fs.rename(dest_tmp, DOMAINS_FILE)) {
+						let err = fs.error() || 'rename failed';
+						c.safe_unlink(dest_tmp);
+						if (tmp_dir) fs.rmdir(tmp_dir);
+						c.emit_ndjson({ type: 'error', code: 'internal_error', message: sprintf('Failed to finalize domains list (%s): %s', DOMAINS_FILE, err) });
 						exit(1);
 					}
 				}

@@ -13,14 +13,9 @@
 	word-break: break-all;
 }
 
-.sight-docker-terminal-logs {
+.sight-stream-log.sight-docker-log-fill {
+	max-height: none;
 	height: max(20rem, calc(100dvh - 10.5rem));
-}
-
-.sight-docker-terminal-compact {
-	height: auto;
-	max-height: 16rem;
-	border-radius: 0;
 }
 
 .sight-input.sight-docker-shell-select {

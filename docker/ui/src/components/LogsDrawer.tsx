@@ -105,9 +105,15 @@ export function LogsDrawer({ tr, target, wsUrl, onClose }: LogsDrawerProps) {
 				</div>
 			}
 		>
-			<pre ref={preRef} class="sight-docker-terminal sight-docker-terminal-logs">
-				{logLines.length > 0 ? logLines.join('\n') : disconnected ? tr('logs.disconnected') : tr('logs.empty')}
-			</pre>
+			<div class="sight-stream-wrap">
+				<pre ref={preRef} class="sight-stream-log sight-docker-log-fill">
+					{logLines.length > 0
+						? logLines.join('\n')
+						: disconnected
+							? tr('logs.disconnected')
+							: tr('logs.empty')}
+				</pre>
+			</div>
 		</Drawer>
 	);
 }

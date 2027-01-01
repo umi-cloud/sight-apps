@@ -21,38 +21,13 @@
 	border-color: var(--border-danger);
 }
 
-.sight-hp-log-wrap {
-	border: 1px solid var(--border);
-	border-radius: 0.625rem;
-	overflow: hidden;
-	background: var(--surface);
-}
-
-.sight-hp-log-bar {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 0.5rem;
-	padding: 0.5rem 0.875rem;
-	border-bottom: 1px solid var(--border-subtle);
-	background: var(--surface-muted);
-}
-
-.sight-hp-log {
-	background: #0b1220;
-	color: #cbd5e1;
-	font-family: var(--font-mono);
-	font-size: 0.75rem;
-	line-height: 1.5;
-	padding: 0.75rem 0.875rem;
-	margin: 0;
+.sight-stream-log.sight-hp-log-fill {
+	max-height: none;
 	height: max(20rem, calc(100dvh - 26.5rem));
-	overflow: auto;
-	white-space: pre-wrap;
 	word-break: break-word;
 }
 
-.sight-hp-log-empty {
-	height: auto;
+.sight-stream-log.sight-hp-log-empty {
+	max-height: none;
 	min-height: 8rem;
 }

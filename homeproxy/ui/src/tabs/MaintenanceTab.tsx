@@ -246,10 +246,12 @@ export function MaintenanceTab({
 					)}
 
 					{logsOpen && (
-						<div class="sight-hp-log-wrap">
-							<div class="sight-hp-log-bar">
-								<span class="text-xs font-medium text-heading">{tr('action.load_logs')}</span>
-								<div class="flex items-center gap-1.5">
+						<div class="sight-stream-wrap">
+							<div class="sight-stream-bar">
+								<div class="sight-stream-bar-main">
+									<span class="sight-stream-title">{tr('action.load_logs')}</span>
+								</div>
+								<div class="sight-stream-bar-actions">
 									{runtimeLogs.length > 0 && <CopyButton text={runtimeLogs.join('\n')} />}
 									<button
 										type="button"
@@ -266,7 +268,7 @@ export function MaintenanceTab({
 							</div>
 							<pre
 								ref={logPreRef}
-								class={`sight-hp-log ${runtimeLogs.length === 0 ? 'sight-hp-log-empty' : ''}`}
+								class={`sight-stream-log ${runtimeLogs.length === 0 ? 'sight-hp-log-empty' : 'sight-hp-log-fill'}`}
 							>
 								{runtimeLogs.length > 0 ? runtimeLogs.join('\n') : tr('logs.empty')}
 							</pre>

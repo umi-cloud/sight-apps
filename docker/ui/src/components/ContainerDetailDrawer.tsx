@@ -165,9 +165,9 @@ export function ContainerDetailDrawer({
 					/>
 					<div>
 						<div class="mb-1 text-muted">{tr('detail.env')}</div>
-						<pre class="sight-docker-terminal sight-docker-terminal-compact">
-							{detail.env.join('\n') || '—'}
-						</pre>
+						<div class="sight-stream-wrap">
+							<pre class="sight-stream-log">{detail.env.join('\n') || '—'}</pre>
+						</div>
 					</div>
 				</div>
 			)}
