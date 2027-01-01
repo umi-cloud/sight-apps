@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -23,8 +23,10 @@ export function runUcodeScriptSync(
 	env?: Record<string, string>,
 ): string {
 	const bin = resolveUcodeBin();
-	return execFileSync(bin, ['-L', `${SHARED_UCODE_DIR}/*.uc`, scriptPath, ...args], {
-		input: payload !== undefined ? JSON.stringify(payload) : '{}',
+	const hasPayload = payload !== undefined;
+	const res = spawnSync(bin, ['-L', `${SHARED_UCODE_DIR}/*.uc`, scriptPath, ...args], {
+		input: hasPayload ? JSON.stringify(payload) : undefined,
+		stdio: [hasPayload ? 'pipe' : 'ignore', 'pipe', 'pipe'],
 		encoding: 'utf8',
 		env: {
 			...process.env,
@@ -32,6 +34,17 @@ export function runUcodeScriptSync(
 			...env,
 		},
 	});
+	// 与 sightd exec.rs 一致：无参命令可能不读取 stdin 即返回 0，忽略管道写端 EPIPE
+	const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+	if (res.error && !(errCode === 'EPIPE' && res.status === 0)) {
+		throw res.error;
+	}
+	if (res.status !== 0) {
+		throw new Error(
+			`ucode exited with code ${res.status ?? 'null'}: ${res.stdout || res.stderr}`,
+		);
+	}
+	return res.stdout || '';
 }
 
 export function runUcodeScriptAsync(
@@ -41,6 +54,7 @@ export function runUcodeScriptAsync(
 	env?: Record<string, string>,
 ): Promise<{ stdout: string; stderr: string }> {
 	const bin = resolveUcodeBin();
+	const hasPayload = payload !== undefined;
 	return new Promise((resolve, reject) => {
 		const child = spawn(bin, ['-L', `${SHARED_UCODE_DIR}/*.uc`, scriptPath, ...args], {
 			env: {
@@ -48,16 +62,16 @@ export function runUcodeScriptAsync(
 				SIGHT_UCODE_SHARED_DIR: SHARED_UCODE_DIR,
 				...env,
 			},
-			stdio: ['pipe', 'pipe', 'pipe'],
+			stdio: [hasPayload ? 'pipe' : 'ignore', 'pipe', 'pipe'],
 		});
 		let stdout = '';
 		let stderr = '';
-		child.stdout.setEncoding('utf8');
-		child.stderr.setEncoding('utf8');
-		child.stdout.on('data', chunk => {
+		child.stdout?.setEncoding('utf8');
+		child.stderr?.setEncoding('utf8');
+		child.stdout?.on('data', chunk => {
 			stdout += chunk;
 		});
-		child.stderr.on('data', chunk => {
+		child.stderr?.on('data', chunk => {
 			stderr += chunk;
 		});
 		child.on('error', reject);
@@ -68,7 +82,12 @@ export function runUcodeScriptAsync(
 				reject(new Error(`ucode exited with code ${code}: ${stdout || stderr}`));
 			}
 		});
-		child.stdin.end(payload !== undefined ? JSON.stringify(payload) : '{}');
+		if (hasPayload && child.stdin) {
+			child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+				if (err.code !== 'EPIPE') reject(err);
+			});
+			child.stdin.end(JSON.stringify(payload));
+		}
 	});
 }
 
