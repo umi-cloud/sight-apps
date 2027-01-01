@@ -7,9 +7,10 @@ import {
 	FormField,
 	INPUT_CLS,
 	SectionCard,
+	StreamTaskPanel,
 	TEXTAREA_CLS,
+	type StreamTaskStatus,
 } from '@sight/sdk';
-import { StreamTaskPanel, type StreamTaskStatus } from '../../../../shared/ui/StreamTaskPanel';
 import { StackIcon } from '../icons';
 import type { ContainerAction, DockerComposeFile, DockerComposeStack } from '../logic';
 

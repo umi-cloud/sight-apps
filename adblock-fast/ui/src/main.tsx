@@ -8,6 +8,7 @@ import {
 	PageHeader,
 	PageSkeleton,
 	StatusHero,
+	StreamTaskPanel,
 	Tabs,
 	createAppApi,
 	createTranslator,
@@ -18,8 +19,8 @@ import {
 	usePageRefresh,
 	useQueryTab,
 	type AppMountProps,
+	type StreamTaskStatus,
 } from '@sight/sdk';
-import { StreamTaskPanel, type StreamTaskStatus } from '../../../shared/ui/StreamTaskPanel';
 import { useBusySet } from '../../../shared/ui/useBusySet';
 import { useDraftConfig } from '../../../shared/ui/useDraftConfig';
 import { useStableRequestSeq } from '../../../shared/ui/useStableRequestSeq';

@@ -257,6 +257,24 @@ declare module '@sight/sdk' {
 		onConfirm: () => void;
 	}): JSX.Element | null;
 
+	export type StreamTaskStatus = 'idle' | 'running' | 'done' | 'error';
+
+	export interface StreamTaskPanelProps {
+		status: StreamTaskStatus;
+		percent?: number;
+		titleRunning: string;
+		titleDone: string;
+		titleError: string;
+		logs: readonly string[];
+		errorMessage?: string | null;
+		onClose?: () => void;
+		closeLabel?: string;
+		extraHeader?: ComponentChildren;
+		copyable?: boolean;
+	}
+
+	export function StreamTaskPanel(props: StreamTaskPanelProps): JSX.Element | null;
+
 	export const locale: Signal<Locale>;
 	export function getLocale(): Locale;
 	export function t(key: string, params?: Record<string, string | number>): string;

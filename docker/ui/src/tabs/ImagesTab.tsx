@@ -9,14 +9,15 @@ import {
 	INPUT_CLS,
 	SectionCard,
 	SortableTh,
+	StreamTaskPanel,
 	Toolbar,
 	formatBytes,
 	formatNumber,
 	sortCollator,
 	toggleSort,
 	type SortState,
+	type StreamTaskStatus,
 } from '@sight/sdk';
-import { StreamTaskPanel, type StreamTaskStatus } from '../../../../shared/ui/StreamTaskPanel';
 import { DiscIcon, SearchIcon } from '../icons';
 import {
 	isImagePulled,

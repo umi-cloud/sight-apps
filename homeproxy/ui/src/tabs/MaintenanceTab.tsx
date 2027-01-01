@@ -5,9 +5,10 @@ import {
 	INPUT_CLS,
 	SectionCard,
 	SettingRow,
+	StreamTaskPanel,
 	ToggleGroup,
+	type StreamTaskStatus,
 } from '@sight/sdk';
-import { StreamTaskPanel, type StreamTaskStatus } from '../../../../shared/ui/StreamTaskPanel';
 import { WrenchIcon } from '../icons';
 import type { DiagnoseCheck, HomeProxyConfig, ProxyMode } from '../logic';
 

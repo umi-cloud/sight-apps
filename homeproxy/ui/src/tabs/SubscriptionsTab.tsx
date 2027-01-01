@@ -9,10 +9,11 @@ import {
 	INPUT_CLS,
 	SectionCard,
 	SettingRow,
+	StreamTaskPanel,
 	ToggleGroup,
 	formatDateTime,
+	type StreamTaskStatus,
 } from '@sight/sdk';
-import { StreamTaskPanel, type StreamTaskStatus } from '../../../../shared/ui/StreamTaskPanel';
 import { RssIcon } from '../icons';
 import type { HomeProxySubscription, SubSchedule } from '../logic';
 
