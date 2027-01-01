@@ -33,7 +33,8 @@ tsv_clean() {
 }
 
 url_decode() {
-	printf '%s' "$1" | awk '
+	# 强制 LC_ALL=C 使 gawk/mawk/busybox awk 的 sprintf("%c", v) 均输出原始字节，避免 UTF-8 中文节点名被二次编码
+	printf '%s' "$1" | LC_ALL=C awk '
 	BEGIN {
 		for (i = 0; i < 16; i++) {
 			hex[sprintf("%X", i)] = i
