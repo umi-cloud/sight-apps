@@ -50,6 +50,7 @@ switch (cmd) {
 	case 'cleanup-runtime':
 		c.emit_json(eng.cmd_cleanup_runtime());
 		break;
+	case 'cleanup':
 	case 'cleanup-uninstall':
 		c.emit_json(eng.cmd_cleanup_uninstall());
 		break;

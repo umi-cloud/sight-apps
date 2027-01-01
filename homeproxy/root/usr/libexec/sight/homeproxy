@@ -122,6 +122,7 @@ switch (cmd) {
 	case 'update-rules':
 		rt.cmd_update_rules();
 		break;
+	case 'cleanup':
 	case 'cleanup-uninstall':
 		c.emit_json(rt.cmd_cleanup_uninstall());
 		break;

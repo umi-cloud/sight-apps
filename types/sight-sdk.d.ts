@@ -27,6 +27,7 @@ declare module '@sight/sdk' {
 		};
 		stream_actions: string[];
 		capabilities: string[];
+		provides?: string[];
 	}
 
 	export interface AppMountProps {

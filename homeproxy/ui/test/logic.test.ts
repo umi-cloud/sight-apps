@@ -346,11 +346,32 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				stRules.rulesets.filter((r: { required: boolean; exists: boolean }) => r.required && r.exists),
 			).toHaveLength(3);
 
-			// 卸载清理移除 cron 与运行产物
-			runExec('cleanup-uninstall', {}, env);
+			// 卸载清理钩子（sightd 卸载前调用 cleanup）：停止服务、禁用配置、清除 cron 与运行产物，且重复调用幂等
+			runExec('save-node', { id: 'cleanup-node', label: 'Cleanup', type: 'vless', server: '1.2.3.4', server_port: 443, secret: 'u' }, env);
+			runExec('select-node', { id: 'cleanup-node' }, env);
+			expect(JSON.parse(runExec('status', {}, env)).running).toBe(true);
+			const clean1 = JSON.parse(
+				runExec('cleanup', { event: 'uninstall', package: 'sight-homeproxy' }, env),
+			);
+			expect(clean1).toEqual({ ok: true });
+			expect(JSON.parse(runExec('status', {}, env)).running).toBe(false);
+			expect(JSON.parse(runExec('get-config', {}, env)).enabled).toBe(false);
+			expect(fs.existsSync(path.join(tmp, 'run/sing-box.json'))).toBe(false);
+			expect(fs.existsSync(path.join(tmp, 'run/homeproxy.nft'))).toBe(false);
+			expect(fs.existsSync(path.join(tmp, 'etc/ruleset/cn_ipv4.txt'))).toBe(false);
 			const cronAfter = fs.readFileSync(path.join(tmp, 'crontabs/root'), 'utf8');
 			expect(cronAfter).not.toContain('sight-homeproxy-sub');
 			expect(cronAfter).not.toContain('sight-homeproxy-rules');
+			// 幂等校验：prerm 再次触发 cleanup / cleanup-uninstall 不报错
+			expect(JSON.parse(runExec('cleanup', {}, env))).toEqual({ ok: true });
+			expect(JSON.parse(runExec('cleanup-uninstall', {}, env))).toEqual({ ok: true });
+
+			// 校验 manifest 声明 provides 与 backend.cleanup 契约
+			const manifest = JSON.parse(
+				fs.readFileSync(path.resolve(__dirname, '../../manifest.json'), 'utf8'),
+			);
+			expect(manifest.provides).toEqual(['dns', 'proxy']);
+			expect(manifest.backend.cleanup).toEqual(['/usr/libexec/sight/homeproxy', 'cleanup']);
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}
@@ -562,6 +583,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				SIGHT_HOMEPROXY_LIB_DIR: LIB_DIR,
 				SIGHT_HOMEPROXY_DIR: path.join(tmp, 'etc'),
 				SIGHT_HOMEPROXY_RUN_DIR: path.join(tmp, 'run'),
+				SIGHT_HOMEPROXY_CRON_FILE: path.join(tmp, 'crontabs/root'),
 				SIGHT_SINGBOX_BIN: fakeSingbox,
 				SIGHT_HOMEPROXY_INIT_SCRIPT: fakeInit,
 				SIGHT_HOMEPROXY_LAN_DEVS: 'br-lan',
@@ -626,6 +648,50 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(logsRes.lines).toEqual([
 				'Fri Jan 1 20:00:11 2027 daemon.err sing-box[4486]: ERROR dial failed',
 				'Fri Jan 1 20:00:12 2027 daemon.err sight-homeproxy: started ok',
+			]);
+
+			// 实机链路 cleanup 钩子应停服、清 nft/策略路由并通知 adblock-fast 切回 dnsmasq
+			const cleanupLog = path.join(tmp, 'cleanup.log');
+			fs.writeFileSync(
+				fakeNft,
+				`#!/bin/sh\necho "nft $*" >> "${cleanupLog}"\nexit 0\n`,
+				{ mode: 0o755 },
+			);
+			const fakeIp = path.join(binDir, 'ip');
+			fs.writeFileSync(
+				fakeIp,
+				`#!/bin/sh\necho "ip $*" >> "${cleanupLog}"\n[ "$1" = "rule" ] && exit 1\nexit 0\n`,
+				{ mode: 0o755 },
+			);
+			const fakeAdblock = path.join(binDir, 'adblock-fast');
+			fs.writeFileSync(
+				fakeAdblock,
+				`#!/bin/sh\necho "adblock $*" >> "${cleanupLog}"\nexit 0\n`,
+				{ mode: 0o755 },
+			);
+			const cleanupRes = JSON.parse(
+				(
+					await runUcodeScriptAsync(
+						SCRIPT,
+						['cleanup'],
+						{ event: 'uninstall', package: 'sight-homeproxy' },
+						{
+							...env,
+							SIGHT_SKIP_ADBLOCK_NOTIFY: '0',
+							SIGHT_ADBLOCK_BIN: fakeAdblock,
+						},
+					)
+				).stdout,
+			);
+			expect(cleanupRes).toEqual({ ok: true });
+			const initAfterCleanup = fs.readFileSync(initLog, 'utf8').trim().split('\n');
+			expect(initAfterCleanup[initAfterCleanup.length - 1]).toBe('op=stop skip=0');
+			const cleanEvents = fs.readFileSync(cleanupLog, 'utf8').trim().split('\n');
+			expect(cleanEvents).toEqual([
+				'nft delete table inet sight_homeproxy',
+				'ip rule del fwmark 0x1 table 100',
+				'ip route flush table 100',
+				'adblock sync',
 			]);
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });

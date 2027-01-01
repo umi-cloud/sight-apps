@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-homeproxy
 PKG_VERSION:=2.5.0
-PKG_RELEASE:=20
+PKG_RELEASE:=21
 
 SIGHT_APP_ID:=homeproxy
 SIGHT_APP_TITLE:=HomeProxy (sing-box) for Sight
@@ -15,7 +15,7 @@ SIGHT_APP_DEPENDS:=+sing-box +firewall4 +kmod-nft-tproxy +kmod-tun +curl +ca-bun
 SIGHT_APP_LICENSE:=GPL-2.0-only
 SIGHT_APP_SHARED_UCODE:=1
 SIGHT_APP_INIT_SCRIPT:=homeproxy
-SIGHT_APP_PRERM_EXTRA:=/usr/libexec/sight/homeproxy cleanup-uninstall </dev/null >/dev/null 2>&1 || true
+SIGHT_APP_PRERM_EXTRA:=/usr/libexec/sight/homeproxy cleanup </dev/null >/dev/null 2>&1 || true
 
 define Package/sight-homeproxy/description
   Lightweight HomeProxy orchestrator and Preact UI for Sight. Directly generates

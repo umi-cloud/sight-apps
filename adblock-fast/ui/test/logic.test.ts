@@ -200,11 +200,27 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 			runExec('apply', { sources: '' }, env);
 			expect(JSON.parse(runExec('config', {}, env)).sources).toBe('');
 
-			// 卸载清理彻底删除所有运行文件与 cron
-			runExec('cleanup-uninstall', {}, env);
+			// 卸载清理钩子（sightd 卸载前调用 cleanup）：禁用配置并删除所有运行文件与 cron，且重复调用幂等
+			const clean1 = JSON.parse(
+				runExec('cleanup', { event: 'uninstall', package: 'sight-adblock-fast' }, env),
+			);
+			expect(clean1).toEqual({ ok: true });
+			expect(JSON.parse(runExec('config', {}, env)).enabled).toBe(false);
 			expect(fs.existsSync(path.join(dnsmasqDir, 'sight-adblock.conf'))).toBe(false);
 			expect(fs.existsSync(nftFile)).toBe(false);
+			expect(fs.existsSync(path.join(tmp, 'etc', 'blocked_domains.txt'))).toBe(false);
+			expect(fs.existsSync(path.join(tmp, 'etc', 'state.json'))).toBe(false);
 			expect(fs.readFileSync(cronFile, 'utf8')).not.toContain('sight-adblock-fast');
+			expect(fs.readFileSync(cronFile, 'utf8')).not.toContain('sight-adblock-resume');
+			expect(JSON.parse(runExec('cleanup', {}, env))).toEqual({ ok: true });
+			expect(JSON.parse(runExec('cleanup-uninstall', {}, env))).toEqual({ ok: true });
+
+			// 校验 manifest 声明 provides 与 backend.cleanup 契约
+			const manifest = JSON.parse(
+				fs.readFileSync(path.resolve(__dirname, '../../manifest.json'), 'utf8'),
+			);
+			expect(manifest.provides).toEqual(['dns']);
+			expect(manifest.backend.cleanup).toEqual(['/usr/libexec/sight/adblock-fast', 'cleanup']);
 		} finally {
 			fs.rmSync(tmp, { recursive: true, force: true });
 		}

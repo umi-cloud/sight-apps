@@ -976,14 +976,36 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	}
 
 	function cmd_cleanup_uninstall() {
-		return c.with_lock(paths.LOCK_FILE, () => {
+		c.with_lock(paths.LOCK_FILE, () => {
 			c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-sub', null, !paths.MOCK_MODE);
 			c.sync_cron_entry(paths.CRON_FILE, 'sight-homeproxy-rules', null, !paths.MOCK_MODE);
+			if (fs.stat(paths.CONF_FILE) != null) {
+				let cfg = storage.load_config();
+				if (cfg.enabled) {
+					cfg.enabled = false;
+					storage.save_config(cfg);
+				}
+			}
 			c.safe_unlink(paths.SINGBOX_CFG);
 			c.safe_unlink(paths.NFT_FILE);
 			c.safe_unlink(paths.CN_IPV4_FILE);
-			return { ok: true };
 		});
+		// 释放配置锁后停止服务并清理内核 nftables/策略路由，最后通知 adblock-fast 切回 dnsmasq
+		apply_service_state(false);
+		if (!paths.MOCK_MODE) {
+			if (c.find_bin('nft'))
+				c.exec_capture(['nft', 'delete', 'table', 'inet', 'sight_homeproxy'], { quiet_stderr: true });
+			if (c.find_bin('ip')) {
+				for (let i = 0; i < 16; i++) {
+					let r = c.exec_capture(['ip', 'rule', 'del', 'fwmark', '0x1', 'table', '100'], { quiet_stderr: true });
+					if (r.code != 0)
+						break;
+				}
+				c.exec_capture(['ip', 'route', 'flush', 'table', '100'], { quiet_stderr: true });
+			}
+		}
+		notify_adblock_sync();
+		return { ok: true };
 	}
 
 	return {

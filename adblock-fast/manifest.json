@@ -3,6 +3,7 @@
   "version": "2.5.0",
   "sdk": 1,
   "minSdkMinor": 0,
+  "provides": ["dns"],
   "description": {
     "en": "DNS ad blocker supporting standalone dnsmasq filtering, HomeProxy sing-box ruleset coordination, scheduled updates, and timed pause.",
     "zh-CN": "支持独立 dnsmasq 与 HomeProxy sing-box 规则集协同过滤，提供订阅源管理、定时更新与限时暂停。"
@@ -36,6 +37,7 @@
       "update_lists": ["/usr/libexec/sight/adblock-fast", "update-lists"]
     },
     "streamActions": ["update_lists"],
-    "services": ["dnsmasq"]
+    "services": ["dnsmasq"],
+    "cleanup": ["/usr/libexec/sight/adblock-fast", "cleanup"]
   }
 }

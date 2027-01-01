@@ -810,27 +810,33 @@ function create_engine(c) {
 	}
 
 	function cmd_cleanup_uninstall() {
-		let had_sb = c.with_lock(LOCK_FILE, () => {
+		let state = c.with_lock(LOCK_FILE, () => {
 			c.sync_cron_entry(CRON_FILE, 'sight-adblock-fast', null, !MOCK_MODE);
 			c.sync_cron_entry(CRON_FILE, 'sight-adblock-resume', null, !MOCK_MODE);
+			if (fs.stat(CONF_FILE) != null) {
+				let cfg = load_config();
+				if (cfg.enabled) {
+					cfg.enabled = false;
+					save_config(cfg);
+				}
+			}
 			let dm_conf = dnsmasq_conf_path();
 			let had_dm = fs.stat(dm_conf) != null;
-			let sb_existed = (fs.stat(SINGBOX_RULESET_JSON) != null) || (fs.stat(SINGBOX_RULESET_BIN) != null);
+			let had_sb = (fs.stat(SINGBOX_RULESET_JSON) != null) || (fs.stat(SINGBOX_RULESET_BIN) != null);
+			let had_nft = fs.stat(FORCE_DNS_NFT) != null;
 			c.safe_unlink(dm_conf);
 			c.safe_unlink(SINGBOX_RULESET_JSON);
 			c.safe_unlink(SINGBOX_RULESET_BIN);
 			c.safe_unlink(DOMAINS_FILE);
 			c.safe_unlink(STATE_FILE);
-			if (fs.stat(FORCE_DNS_NFT) != null) {
-				c.safe_unlink(FORCE_DNS_NFT);
-				if (!MOCK_MODE && c.is_executable('/etc/init.d/firewall'))
-					c.exec_capture(['/etc/init.d/firewall', 'reload'], { quiet_stderr: true });
-			}
-			if (had_dm)
-				restart_dnsmasq();
-			return sb_existed;
+			c.safe_unlink(FORCE_DNS_NFT);
+			return { had_dm, had_sb, had_nft };
 		});
-		if (had_sb)
+		if (state.had_nft && !MOCK_MODE && c.is_executable('/etc/init.d/firewall'))
+			c.exec_capture(['/etc/init.d/firewall', 'reload'], { quiet_stderr: true });
+		if (state.had_dm)
+			restart_dnsmasq();
+		if (state.had_sb)
 			notify_homeproxy_reload();
 		return { ok: true };
 	}
