@@ -129,6 +129,8 @@
   "status.rules_missing_desc": "尚未下载分流规则集，当前按代理兜底运行以保证海外访问。点击更新规则集后即可按国内外规则精准分流。",
   "status.rules_missing_title": "尚未下载分流规则集",
   "status.saved": "配置已保存",
+  "status.singbox_running": "sing-box 运行中",
+  "status.singbox_stopped": "sing-box 已停止",
   "status.singbox_version": "sing-box {version}",
   "status.stopped": "已停止",
   "status.unsaved": "有未保存更改",
