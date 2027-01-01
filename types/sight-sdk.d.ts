@@ -101,6 +101,7 @@ declare module '@sight/sdk' {
 
 	export function EmptyState(props: {
 		message: string;
+		icon?: ComponentChildren;
 		action?: ComponentChildren;
 	}): JSX.Element;
 
@@ -286,7 +287,11 @@ declare module '@sight/sdk' {
 	export interface AppApiClient {
 		request: <T = unknown>(
 			subPath: string,
-			init?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown },
+			init?: {
+				method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+				body?: unknown;
+				signal?: AbortSignal;
+			},
 		) => Promise<T>;
 		wsUrl: (subPath: string) => string;
 		action: <T = unknown>(action: string, payload?: unknown) => Promise<T>;
@@ -305,10 +310,12 @@ declare module '@sight/sdk' {
 
 	export interface TerminalSocketOptions {
 		issueTicket: () => Promise<{ ticket: string; expires_in_secs: number }>;
+		cols?: number;
+		rows?: number;
 		onData: (chunk: string) => void;
 		onStatus?: (status: WsStatus) => void;
 		onExit?: (code: number) => void;
-		onError?: (message: string) => void;
+		onError?: (message: string, code?: string) => void;
 		onUnauthorized?: () => void;
 	}
 
@@ -317,6 +324,61 @@ declare module '@sight/sdk' {
 		resize: (cols: number, rows: number) => void;
 		close: () => void;
 	}
+
+	export interface SessionResponse {
+		username: string;
+		csrf_token: string;
+		expires_in_secs: number;
+		password_empty: boolean;
+	}
+
+	export interface PendingChange {
+		package: string;
+		summary: string;
+	}
+
+	export interface ActiveTransaction {
+		id: string;
+		deadline_ts: number;
+		remaining_secs: number;
+		packages: string[];
+	}
+
+	export interface PendingState {
+		changes: PendingChange[];
+		revisions: Record<string, string>;
+		active_tx: ActiveTransaction | null;
+	}
+
+	export interface UploadResult {
+		target: string;
+		size_bytes: number;
+		sha256: string;
+		file_count?: number;
+		files?: string[];
+	}
+
+	export const session: Signal<SessionResponse | null>;
+	export const pendingState: Signal<PendingState>;
+	export const hasChanges: Signal<boolean>;
+	export function syncPending(view: PendingState): void;
+	export function refreshPending(): Promise<void>;
+	export function applyPending(opts?: {
+		rollbackSecs?: number;
+		noRollback?: boolean;
+	}): Promise<boolean>;
+	export function upload(
+		target: 'firmware' | 'backup' | 'apk',
+		file: File,
+		onProgress?: (pct: number) => void,
+	): Promise<UploadResult>;
+	export const hostApi: {
+		issueWsTicket: (
+			kind: 'events' | 'terminal' | 'app_stream',
+			meta?: { app_id?: string; action?: string },
+		) => Promise<{ ticket: string; expires_in_secs: number }>;
+		uploadFile: typeof upload;
+	};
 
 	export function subscribe(opts: EventsSocketOptions): { close: () => void };
 	export function openTerminal(opts: TerminalSocketOptions): TerminalConnection;
