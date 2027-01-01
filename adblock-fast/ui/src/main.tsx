@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import './page.css';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,

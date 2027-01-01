@@ -1,4 +1,7 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect, useRef } from 'preact/hooks';
+import { BTN_DEFAULT_SM_CLS } from '@sight/sdk';
+import './stream-task-panel.css';
 
 export type StreamTaskStatus = 'idle' | 'running' | 'done' | 'error';
 
@@ -15,7 +18,7 @@ export interface StreamTaskPanelProps {
 	extraHeader?: ComponentChildren;
 }
 
-/** 统一流式任务进度与日志面板：明确区分 running / done / error，避免失败或断连仍显示完成。 */
+/** 统一流式任务进度与日志面板：明确区分 running / done / error，并使用宿主设计 token 自包含样式。 */
 export function StreamTaskPanel({
 	status,
 	percent,
@@ -28,48 +31,50 @@ export function StreamTaskPanel({
 	closeLabel,
 	extraHeader,
 }: StreamTaskPanelProps) {
+	const logRef = useRef<HTMLPreElement | null>(null);
+
+	useEffect(() => {
+		if (logRef.current) {
+			logRef.current.scrollTop = logRef.current.scrollHeight;
+		}
+	}, [logs.length]);
+
 	if (status === 'idle' && logs.length === 0) return null;
 
 	const title =
 		status === 'running' ? titleRunning : status === 'error' ? titleError : titleDone;
-	const toneClass =
-		status === 'error'
-			? 'text-[var(--danger)]'
-			: status === 'done'
-				? 'text-[var(--success)]'
-				: 'text-[var(--text-1)]';
 
 	return (
-		<div class="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-2)] p-4 mb-4">
-			<div class="flex items-center justify-between gap-2 mb-2">
-				<div class="flex items-center gap-2 min-w-0">
-					<span class={`text-sm font-medium truncate ${toneClass}`}>{title}</span>
-					{status === 'running' && (
-						<span class="text-xs font-mono text-[var(--text-3)]">{Math.round(percent)}%</span>
+		<div class="sight-stream-wrap">
+			<div class="sight-stream-bar">
+				<div class="sight-stream-bar-main">
+					<span class="sight-stream-title" data-status={status}>
+						{title}
+					</span>
+					{status === 'running' && !title.includes('%') && percent > 0 && (
+						<span class="sight-stream-pct">{Math.round(percent)}%</span>
 					)}
 				</div>
-				<div class="flex items-center gap-2 shrink-0">
+				<div class="sight-stream-bar-actions">
 					{extraHeader}
 					{status !== 'running' && onClose && (
-						<button type="button" class="btn-compact" onClick={onClose}>
+						<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={onClose}>
 							{closeLabel ?? '×'}
 						</button>
 					)}
 				</div>
 			</div>
 			{status === 'running' && (
-				<div class="h-1.5 w-full rounded-full bg-[var(--surface-3)] overflow-hidden mb-3">
+				<div class="sight-stream-progress">
 					<div
-						class="h-full bg-[var(--accent)] transition-all duration-200"
+						class="sight-stream-progress-bar"
 						style={{ width: `${Math.max(4, Math.min(100, percent))}%` }}
 					/>
 				</div>
 			)}
-			{errorMessage && (
-				<div class="text-xs text-[var(--danger)] mb-2 break-all">{errorMessage}</div>
-			)}
+			{errorMessage && <div class="sight-stream-error">{errorMessage}</div>}
 			{logs.length > 0 && (
-				<pre class="max-h-48 overflow-auto rounded-[var(--radius-sm)] bg-[var(--surface-1)] border border-[var(--border)] p-2.5 text-xs font-mono text-[var(--text-2)] whitespace-pre-wrap break-all">
+				<pre ref={logRef} class="sight-stream-log">
 					{logs.join('\n')}
 				</pre>
 			)}
