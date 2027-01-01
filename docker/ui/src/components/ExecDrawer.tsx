@@ -94,7 +94,7 @@ export function ExecDrawer({ tr, target, wsUrl, onClose }: ExecDrawerProps) {
 			}
 			onClose={onClose}
 			footer={
-				<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex w-full flex-wrap items-center justify-between gap-2">
 					<label class="flex items-center gap-1.5 text-xs text-muted">
 						<span>{tr('exec.shell')}</span>
 						<select

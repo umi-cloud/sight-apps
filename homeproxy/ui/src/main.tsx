@@ -99,6 +99,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 	const [confirmDelete, setConfirmDelete] = useState<
 		{ kind: 'node'; id: string; label: string } | { kind: 'sub'; id: string; label: string } | null
 	>(null);
+	const [confirmError, setConfirmError] = useState<string | null>(null);
 
 	const [rulesStatus, setRulesStatus] = useState<StreamTaskStatus>('idle');
 	const [rulesPercent, setRulesPercent] = useState(0);
@@ -273,20 +274,14 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 	const handleSaveNode = async (draft: Omit<HomeProxyNode, 'id'>, editingId: string | null) => {
 		await busy.runBusy('save-node', async () => {
-			setError(null);
-			try {
-				await api.action('save_node', editingId ? { ...draft, id: editingId } : draft);
-				if (editingId && savedCfg?.active_node === editingId && isActive) {
-					await api.action('apply');
-				}
-				setEditingNode(null);
-				setShowNodeDrawer(false);
-				pushToast(tr(editingId ? 'nodes.updated' : 'nodes.added'), 'success');
-				await loadAll(false);
-			} catch (err) {
-				setError(err);
-				pushToast(errorText(err), 'danger');
+			await api.action('save_node', editingId ? { ...draft, id: editingId } : draft);
+			if (editingId && savedCfg?.active_node === editingId && isActive) {
+				await api.action('apply');
 			}
+			setEditingNode(null);
+			setShowNodeDrawer(false);
+			pushToast(tr(editingId ? 'nodes.updated' : 'nodes.added'), 'success');
+			await loadAll(false);
 		});
 	};
 
@@ -307,7 +302,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		busy.runBusy('delete', async () => {
 			if (!confirmDelete) return;
 			const kind = confirmDelete.kind;
-			setError(null);
+			setConfirmError(null);
 			try {
 				if (kind === 'node') {
 					await api.action('delete_node', { id: confirmDelete.id });
@@ -318,8 +313,9 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr(kind === 'sub' ? 'subs.deleted' : 'nodes.deleted'), 'success');
 				await loadAll(false);
 			} catch (err) {
-				setError(err);
-				pushToast(errorText(err), 'danger');
+				const msg = errorText(err);
+				setConfirmError(msg);
+				pushToast(msg, 'danger');
 			}
 		});
 
@@ -729,7 +725,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							onSelect={id => void handleSelectNode(id)}
 							onTestNode={id => void handleTestNode(id)}
 							onTestAll={() => void handleTestAllNodes()}
-							onDelete={node => setConfirmDelete({ kind: 'node', id: node.id, label: node.label })}
+							onDelete={node => {
+								setConfirmError(null);
+								setConfirmDelete({ kind: 'node', id: node.id, label: node.label });
+							}}
 						/>
 					)}
 
@@ -751,7 +750,10 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							onChangeSchedule={sched => void handleChangeSubSchedule(sched)}
 							onAddSub={handleAddSub}
 							onSyncSubs={startSyncSubsStream}
-							onDeleteSub={sub => setConfirmDelete({ kind: 'sub', id: sub.id, label: sub.name })}
+							onDeleteSub={sub => {
+								setConfirmError(null);
+								setConfirmDelete({ kind: 'sub', id: sub.id, label: sub.name });
+							}}
 						/>
 					)}
 
@@ -839,7 +841,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				}
 				confirmLabel={tr('action.delete')}
 				busy={busy.isBusy('delete')}
-				onCancel={() => setConfirmDelete(null)}
+				error={confirmError}
+				onCancel={() => {
+					setConfirmError(null);
+					setConfirmDelete(null);
+				}}
 				onConfirm={() => void executeDelete()}
 			/>
 		</div>

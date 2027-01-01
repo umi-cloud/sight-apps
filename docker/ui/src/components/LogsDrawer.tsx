@@ -78,7 +78,7 @@ export function LogsDrawer({ tr, target, wsUrl, onClose }: LogsDrawerProps) {
 			}
 			onClose={onClose}
 			footer={
-				<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex w-full flex-wrap items-center justify-between gap-2">
 					<button
 						type="button"
 						class={BTN_DEFAULT_CLS}

@@ -7,6 +7,8 @@ import {
 	INPUT_CLS,
 	SecretInput,
 	Switch,
+	errorText,
+	isValidPort,
 	pushToast,
 } from '@sight/sdk';
 import {
@@ -82,6 +84,7 @@ export function NodeDrawer({
 	const [shareLink, setShareLink] = useState('');
 	const [importError, setImportError] = useState<string | null>(null);
 	const [portError, setPortError] = useState<string | null>(null);
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
@@ -91,6 +94,7 @@ export function NodeDrawer({
 		setShareLink('');
 		setImportError(null);
 		setPortError(null);
+		setSubmitError(null);
 	}, [open, editingNode]);
 
 	const dirty = useMemo(() => {
@@ -155,32 +159,46 @@ export function NodeDrawer({
 			return;
 		}
 		setImportError(null);
-		await onSave(parsed, null);
+		setSubmitError(null);
+		try {
+			await onSave(parsed, null);
+		} catch (err) {
+			const msg = errorText(err);
+			setSubmitError(msg);
+			pushToast(msg, 'danger');
+		}
 	};
 
 	const handleSubmit = async () => {
-		const portNum = Number(portText.trim());
-		if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+		if (!isValidPort(portText)) {
 			setPortError(tr('error.invalid_port'));
 			return;
 		}
+		const portNum = Number(portText.trim());
 		setPortError(null);
-		await onSave(
-			{
-				...draft,
-				label: draft.label.trim(),
-				server: draft.server.trim(),
-				server_port: portNum,
-				sni: draft.sni.trim(),
-				flow: (draft.flow ?? '').trim(),
-				pbk: (draft.pbk ?? '').trim(),
-				sid: (draft.sid ?? '').trim(),
-				fp: (draft.fp ?? '').trim(),
-				path: (draft.path ?? '').trim(),
-				host: (draft.host ?? '').trim(),
-			},
-			editingNode?.id ?? null,
-		);
+		setSubmitError(null);
+		try {
+			await onSave(
+				{
+					...draft,
+					label: draft.label.trim(),
+					server: draft.server.trim(),
+					server_port: portNum,
+					sni: draft.sni.trim(),
+					flow: (draft.flow ?? '').trim(),
+					pbk: (draft.pbk ?? '').trim(),
+					sid: (draft.sid ?? '').trim(),
+					fp: (draft.fp ?? '').trim(),
+					path: (draft.path ?? '').trim(),
+					host: (draft.host ?? '').trim(),
+				},
+				editingNode?.id ?? null,
+			);
+		} catch (err) {
+			const msg = errorText(err);
+			setSubmitError(msg);
+			pushToast(msg, 'danger');
+		}
 	};
 
 	return (
@@ -188,10 +206,12 @@ export function NodeDrawer({
 			open={open}
 			title={editingNode ? tr('action.edit_node') : tr('action.add_node')}
 			dirty={dirty}
+			error={submitError}
+			onClearError={() => setSubmitError(null)}
 			onClose={onClose}
-			footer={
-				<div class="flex justify-end gap-2">
-					<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
+			footer={({ requestClose }) => (
+				<>
+					<button type="button" class={BTN_DEFAULT_CLS} onClick={requestClose}>
 						{tr('common.close')}
 					</button>
 					<button
@@ -202,8 +222,8 @@ export function NodeDrawer({
 					>
 						{editingNode ? tr('action.save') : tr('action.add_node')}
 					</button>
-				</div>
-			}
+				</>
+			)}
 		>
 			<div class="space-y-4">
 				{!editingNode && (

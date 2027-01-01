@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { isValidCidr, isValidIpv4 } from '@sight/sdk/lib';
 import {
+	containerStateTone,
 	detailToCreateDraft,
 	filterContainers,
 	formatShellArgs,
@@ -7,8 +9,6 @@ import {
 	isRunningState,
 	isValidComposeProject,
 	isValidImageInput,
-	isValidIpv4,
-	isValidIpv4Cidr,
 	isValidMirrorUrl,
 	parseShellArgs,
 	primaryImageTag,
@@ -131,10 +131,15 @@ describe('sight-docker logic', () => {
 			key: 'error.invalid_data_root',
 		});
 
+		expect(containerStateTone('running')).toBe('success');
+		expect(containerStateTone('paused')).toBe('warning');
+		expect(containerStateTone('dead')).toBe('danger');
+		expect(containerStateTone('exited')).toBeUndefined();
+
 		expect(isValidIpv4('172.28.0.1')).toBe(true);
 		expect(isValidIpv4('172.28.0.256')).toBe(false);
-		expect(isValidIpv4Cidr('172.28.0.0/16')).toBe(true);
-		expect(isValidIpv4Cidr('172.28.0.0/33')).toBe(false);
+		expect(isValidCidr('172.28.0.0/16', 'ipv4')).toBe(true);
+		expect(isValidCidr('172.28.0.0/33', 'ipv4')).toBe(false);
 		expect(validateNetworkDraft('', '')).toBeNull();
 		expect(validateNetworkDraft('172.28.0.0/16', '172.28.0.1')).toBeNull();
 		expect(validateNetworkDraft('172.28.0.1', '')).toEqual({

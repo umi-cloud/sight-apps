@@ -1,33 +1,19 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
+	CopyButton,
 	DescriptionList,
 	Drawer,
 	formatBytes,
 	useRequestSeq,
 } from '@sight/sdk';
 import {
+	CONTAINER_STATE_KEYS,
+	containerStateTone,
 	isRunningState,
 	type DockerContainerDetail,
 	type DockerContainerStats,
 } from '../logic';
-
-const CONTAINER_STATE_KEYS: Record<string, string> = {
-	running: 'state.running',
-	exited: 'state.exited',
-	paused: 'state.paused',
-	restarting: 'state.restarting',
-	created: 'state.created',
-	dead: 'state.dead',
-};
-
-function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
-	const s = state.toLowerCase();
-	if (s === 'running') return 'success';
-	if (s === 'restarting' || s === 'paused') return 'warning';
-	if (s === 'dead') return 'danger';
-	return undefined;
-}
 
 interface ContainerDetailDrawerProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -86,7 +72,7 @@ export function ContainerDetailDrawer({
 			}
 			onClose={onClose}
 			footer={
-				<div class="flex flex-wrap justify-end gap-2">
+				<>
 					{detail && (
 						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => onClone(detail)}>
 							{tr('action.clone_container')}
@@ -105,35 +91,32 @@ export function ContainerDetailDrawer({
 					<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
 						{tr('common.close')}
 					</button>
-				</div>
+				</>
 			}
 		>
 			{detail && (
 				<div class="space-y-4 text-xs">
 					{stats && (
-						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-							<div class="sight-card p-3">
-								<div class="text-xs text-muted">{tr('stats.cpu')}</div>
-								<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
-									{stats.cpu_percent.toFixed(1)}%
-								</div>
-							</div>
-							<div class="sight-card p-3">
-								<div class="text-xs text-muted">{tr('stats.memory')}</div>
-								<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
-									{formatBytes(stats.mem_usage_bytes)}
-								</div>
-								<div class="text-xs tabular-nums text-muted">
-									{stats.mem_percent.toFixed(1)}% · {tr('stats.pids', { count: stats.pids })}
-								</div>
-							</div>
-							<div class="sight-card p-3">
-								<div class="text-xs text-muted">{tr('stats.net_io')}</div>
-								<div class="mt-0.5 font-mono text-xs tabular-nums text-heading">
-									↓ {formatBytes(stats.rx_bytes)} / ↑ {formatBytes(stats.tx_bytes)}
-								</div>
-							</div>
-						</div>
+						<DescriptionList
+							cols={2}
+							items={[
+								{
+									label: tr('stats.cpu'),
+									value: `${stats.cpu_percent.toFixed(1)}%`,
+									mono: true,
+								},
+								{
+									label: tr('stats.memory'),
+									value: `${formatBytes(stats.mem_usage_bytes)} · ${stats.mem_percent.toFixed(1)}% · ${tr('stats.pids', { count: stats.pids })}`,
+									mono: true,
+								},
+								{
+									label: tr('stats.net_io'),
+									value: `↓ ${formatBytes(stats.rx_bytes)} / ↑ ${formatBytes(stats.tx_bytes)}`,
+									mono: true,
+								},
+							]}
+						/>
 					)}
 					<DescriptionList
 						cols={2}
@@ -163,11 +146,16 @@ export function ContainerDetailDrawer({
 							},
 						]}
 					/>
-					<div>
-						<div class="mb-1 text-muted">{tr('detail.env')}</div>
-						<pre class="sight-docker-terminal sight-docker-terminal-compact">
-							{detail.env.join('\n') || '—'}
-						</pre>
+					<div class="sight-stream-wrap">
+						<div class="sight-stream-bar">
+							<span class="sight-stream-title">{tr('detail.env')}</span>
+							{detail.env.length > 0 && (
+								<div class="sight-stream-bar-actions">
+									<CopyButton text={detail.env.join('\n')} />
+								</div>
+							)}
+						</div>
+						<pre class="sight-stream-log">{detail.env.join('\n') || '—'}</pre>
 					</div>
 				</div>
 			)}

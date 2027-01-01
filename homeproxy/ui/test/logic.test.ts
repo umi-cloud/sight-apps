@@ -77,6 +77,10 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			key: 'error.invalid_device_ip',
 			invalid: '10.0.0.0/33',
 		});
+		expect(validateDeviceConfig('whitelist', '!192.168.1.10')).toEqual({
+			key: 'error.invalid_device_ip',
+			invalid: '!192.168.1.10',
+		});
 
 		expect(validateSubUrl('https://sub.example.com/list')).toBe(true);
 		expect(validateSubUrl('ftp://sub.example.com/list')).toBe(false);

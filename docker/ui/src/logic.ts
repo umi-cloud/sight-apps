@@ -1,3 +1,5 @@
+import { isValidCidr, isValidIpv4 } from '@sight/sdk/lib';
+
 export interface DockerStatus {
 	running: boolean;
 	compose_available?: boolean;
@@ -127,6 +129,23 @@ export function stripAnsi(text: string): string {
 	return text.replace(ANSI_ESC_RE, '').replace(/\r\n/g, '\n');
 }
 
+export const CONTAINER_STATE_KEYS: Record<string, string> = {
+	running: 'state.running',
+	exited: 'state.exited',
+	paused: 'state.paused',
+	restarting: 'state.restarting',
+	created: 'state.created',
+	dead: 'state.dead',
+};
+
+export function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
+	const s = state.toLowerCase();
+	if (s === 'running') return 'success';
+	if (s === 'restarting' || s === 'paused') return 'warning';
+	if (s === 'dead') return 'danger';
+	return undefined;
+}
+
 export function isRunningState(state: string): boolean {
 	return state.toLowerCase() === 'running';
 }
@@ -188,30 +207,11 @@ export function validateSettingsDraft(
 	return null;
 }
 
-function isValidIpv4Parts(a: string, b: string, c: string, d: string): boolean {
-	return [a, b, c, d].every(p => {
-		const n = Number(p);
-		return Number.isInteger(n) && n >= 0 && n <= 255;
-	});
-}
-
-export function isValidIpv4(raw: string): boolean {
-	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw.trim());
-	return m != null && isValidIpv4Parts(m[1]!, m[2]!, m[3]!, m[4]!);
-}
-
-export function isValidIpv4Cidr(raw: string): boolean {
-	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw.trim());
-	if (!m || !isValidIpv4Parts(m[1]!, m[2]!, m[3]!, m[4]!)) return false;
-	const pfx = Number(m[5]);
-	return Number.isInteger(pfx) && pfx >= 0 && pfx <= 32;
-}
-
 export function validateNetworkDraft(
 	subnet: string,
 	gateway: string,
 ): { field: 'subnet' | 'gateway'; key: string } | null {
-	if (subnet.trim() && !isValidIpv4Cidr(subnet)) {
+	if (subnet.trim() && !isValidCidr(subnet, 'ipv4')) {
 		return { field: 'subnet', key: 'error.invalid_subnet' };
 	}
 	if (gateway.trim() && !isValidIpv4(gateway)) {

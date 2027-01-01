@@ -111,6 +111,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		| { kind: 'compose_file'; id: string; label: string }
 		| null
 	>(null);
+	const [confirmError, setConfirmError] = useState<string | null>(null);
 
 	const [detail, setDetail] = useState<DockerContainerDetail | null>(null);
 	const [showCreate, setShowCreate] = useState(false);
@@ -135,7 +136,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const composeWsRef = useRef<WebSocket | null>(null);
 	const composeTerminalRef = useRef(false);
 
-	const wsUrl = useCallback((subPath: string) => api.wsUrl(subPath), []);
+	const requestConfirmRemove = (next: typeof confirmRemove) => {
+		setConfirmError(null);
+		setConfirmRemove(next);
+	};
 
 	// 按当前激活 Tab 按需拉取数据，消除旧版每次操作触发 8 个 HTTP 瀑布请求的问题
 	const loadTabData = useCallback(
@@ -335,7 +339,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		setPullError(null);
 		setPullLogs([]);
 
-		const ws = new WebSocket(wsUrl(`/images/pull?image=${encodeURIComponent(imageRef)}`));
+		const ws = new WebSocket(api.wsUrl(`/images/pull?image=${encodeURIComponent(imageRef)}`));
 		pullWsRef.current = ws;
 
 		ws.onmessage = ev => {
@@ -386,7 +390,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		setComposeStreamLogs([]);
 
 		const ws = new WebSocket(
-			wsUrl(`/compose/${encodeURIComponent(project)}/${action}/stream`),
+			api.wsUrl(`/compose/${encodeURIComponent(project)}/${action}/stream`),
 		);
 		composeWsRef.current = ws;
 
@@ -502,61 +506,40 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		driver: string;
 		subnet: string;
 		gateway: string;
-	}): Promise<boolean> => {
-		let ok = false;
+	}) => {
 		await busy.runBusy('create-network', async () => {
-			setError(null);
-			try {
-				await api.request('/networks', {
-					method: 'POST',
-					body: {
-						name: payload.name.trim(),
-						driver: payload.driver.trim() || 'bridge',
-						subnet: payload.subnet.trim(),
-						gateway: payload.gateway.trim(),
-					},
-				});
-				pushToast(tr('networks.created'), 'success');
-				ok = true;
-				await loadCurrent(false);
-			} catch (err) {
-				setError(err);
-				pushToast(errorText(err), 'danger');
-			}
+			await api.request('/networks', {
+				method: 'POST',
+				body: {
+					name: payload.name.trim(),
+					driver: payload.driver.trim() || 'bridge',
+					subnet: payload.subnet.trim(),
+					gateway: payload.gateway.trim(),
+				},
+			});
+			pushToast(tr('networks.created'), 'success');
+			await loadCurrent(false);
 		});
-		return ok;
 	};
 
-	const handleCreateVolume = async (payload: {
-		name: string;
-		driver: string;
-	}): Promise<boolean> => {
-		let ok = false;
+	const handleCreateVolume = async (payload: { name: string; driver: string }) => {
 		await busy.runBusy('create-volume', async () => {
-			setError(null);
-			try {
-				await api.request('/volumes', {
-					method: 'POST',
-					body: {
-						name: payload.name.trim(),
-						driver: payload.driver.trim() || 'local',
-					},
-				});
-				pushToast(tr('volumes.created'), 'success');
-				ok = true;
-				await loadCurrent(false);
-			} catch (err) {
-				setError(err);
-				pushToast(errorText(err), 'danger');
-			}
+			await api.request('/volumes', {
+				method: 'POST',
+				body: {
+					name: payload.name.trim(),
+					driver: payload.driver.trim() || 'local',
+				},
+			});
+			pushToast(tr('volumes.created'), 'success');
+			await loadCurrent(false);
 		});
-		return ok;
 	};
 
 	const executeRemove = () =>
 		busy.runBusy('remove', async () => {
 			if (!confirmRemove) return;
-			setError(null);
+			setConfirmError(null);
 			try {
 				if (confirmRemove.kind === 'container') {
 					await api.request(`/containers/${encodeURIComponent(confirmRemove.id)}?force=true`, {
@@ -596,8 +579,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				pushToast(tr('action.done'), 'success');
 				await loadCurrent(false);
 			} catch (err) {
-				setError(err);
-				pushToast(errorText(err), 'danger');
+				const msg = errorText(err);
+				setConfirmError(msg);
+				pushToast(msg, 'danger');
 			}
 		});
 
@@ -728,7 +712,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							onInspect={id => void handleInspect(id)}
 							onLogs={setLogsTarget}
 							onExec={setExecTarget}
-							onRemove={c => setConfirmRemove({ kind: 'container', id: c.id, label: c.name })}
+							onRemove={c => requestConfirmRemove({ kind: 'container', id: c.id, label: c.name })}
 						/>
 					)}
 
@@ -755,7 +739,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								setShowCreate(true);
 							}}
 							onRemoveImage={img =>
-								setConfirmRemove({ kind: 'image', id: img.id, label: primaryImageTag(img) })
+								requestConfirmRemove({ kind: 'image', id: img.id, label: primaryImageTag(img) })
 							}
 						/>
 					)}
@@ -766,7 +750,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							volumes={volumes}
 							isBusy={busy.isBusy}
 							onCreate={() => setShowCreateVolume(true)}
-							onRemove={vol => setConfirmRemove({ kind: 'volume', id: vol.name, label: vol.name })}
+							onRemove={vol =>
+								requestConfirmRemove({ kind: 'volume', id: vol.name, label: vol.name })
+							}
 						/>
 					)}
 
@@ -776,7 +762,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							networks={networks}
 							isBusy={busy.isBusy}
 							onCreate={() => setShowCreateNetwork(true)}
-							onRemove={net => setConfirmRemove({ kind: 'network', id: net.id, label: net.name })}
+							onRemove={net =>
+								requestConfirmRemove({ kind: 'network', id: net.id, label: net.name })
+							}
 						/>
 					)}
 
@@ -802,11 +790,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							}}
 							onStackAction={(proj, act) => void handleComposeAction(proj, act)}
 							onStackDown={(proj, hasLocalFile) =>
-								setConfirmRemove({ kind: 'compose_down', id: proj, label: proj, hasLocalFile })
+								requestConfirmRemove({ kind: 'compose_down', id: proj, label: proj, hasLocalFile })
 							}
 							onSaveFile={deploy => void handleSaveCompose(deploy)}
 							onDeleteFile={proj =>
-								setConfirmRemove({ kind: 'compose_file', id: proj, label: proj })
+								requestConfirmRemove({ kind: 'compose_file', id: proj, label: proj })
 							}
 						/>
 					)}
@@ -847,9 +835,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				}}
 			/>
 
-			<LogsDrawer tr={tr} target={logsTarget} wsUrl={wsUrl} onClose={() => setLogsTarget(null)} />
+			<LogsDrawer tr={tr} target={logsTarget} wsUrl={api.wsUrl} onClose={() => setLogsTarget(null)} />
 
-			<ExecDrawer tr={tr} target={execTarget} wsUrl={wsUrl} onClose={() => setExecTarget(null)} />
+			<ExecDrawer tr={tr} target={execTarget} wsUrl={api.wsUrl} onClose={() => setExecTarget(null)} />
 
 			<CreateNetworkDrawer
 				tr={tr}
@@ -899,7 +887,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					confirmRemove?.kind === 'compose_down' ? tr('action.down') : tr('action.remove')
 				}
 				busy={busy.isBusy('remove')}
-				onCancel={() => setConfirmRemove(null)}
+				error={confirmError}
+				onCancel={() => {
+					setConfirmError(null);
+					setConfirmRemove(null);
+				}}
 				onConfirm={() => void executeRemove()}
 			/>
 		</div>

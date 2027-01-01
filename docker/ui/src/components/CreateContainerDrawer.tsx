@@ -2,7 +2,6 @@ import { useEffect, useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
-	Callout,
 	Drawer,
 	FormField,
 	INPUT_CLS,
@@ -113,10 +112,12 @@ export function CreateContainerDrawer({
 			open={open}
 			title={tr('create.title')}
 			dirty={dirty}
+			error={submitError}
+			onClearError={() => setSubmitError(null)}
 			onClose={onClose}
-			footer={
-				<div class="flex justify-end gap-2">
-					<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
+			footer={({ requestClose }) => (
+				<>
+					<button type="button" class={BTN_DEFAULT_CLS} onClick={requestClose}>
 						{tr('common.close')}
 					</button>
 					<button
@@ -127,8 +128,8 @@ export function CreateContainerDrawer({
 					>
 						{tr('create.submit')}
 					</button>
-				</div>
-			}
+				</>
+			)}
 		>
 			<form
 				id="docker-create-container-form"
@@ -138,8 +139,6 @@ export function CreateContainerDrawer({
 				}}
 				class="space-y-4"
 			>
-				{submitError && <Callout tone="danger">{submitError}</Callout>}
-
 				<div class="space-y-3">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_basic')}</h3>
 					<FormField label={tr('create.image')} error={imageError ?? undefined}>

@@ -15,29 +15,14 @@ import {
 } from '@sight/sdk';
 import { BoxIcon } from '../icons';
 import {
+	CONTAINER_STATE_KEYS,
+	containerStateTone,
 	filterContainers,
 	isRunningState,
 	type ContainerAction,
 	type ContainerStateFilter,
 	type DockerContainer,
 } from '../logic';
-
-const CONTAINER_STATE_KEYS: Record<string, string> = {
-	running: 'state.running',
-	exited: 'state.exited',
-	paused: 'state.paused',
-	restarting: 'state.restarting',
-	created: 'state.created',
-	dead: 'state.dead',
-};
-
-function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
-	const s = state.toLowerCase();
-	if (s === 'running') return 'success';
-	if (s === 'restarting' || s === 'paused') return 'warning';
-	if (s === 'dead') return 'danger';
-	return undefined;
-}
 
 interface ContainersTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;

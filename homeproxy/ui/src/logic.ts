@@ -1,3 +1,5 @@
+import { isValidIpOrCidr } from '@sight/sdk/lib';
+
 export type RoutingMode = 'gfwlist' | 'global' | 'bypass_cn' | 'direct';
 export type ProxyMode = 'redirect_tproxy' | 'tun';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
@@ -136,14 +138,8 @@ export function validateDeviceConfig(
 		return { key: 'error.device_ips_required' };
 	}
 	for (const token of tokens) {
-		const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(token);
-		if (!m) return { key: 'error.invalid_device_ip', invalid: token };
-		for (let i = 1; i <= 4; i++) {
-			if (Number(m[i]) > 255) return { key: 'error.invalid_device_ip', invalid: token };
-		}
-		if (m[5] !== undefined) {
-			const pfx = Number(m[5]);
-			if (pfx < 0 || pfx > 32) return { key: 'error.invalid_device_ip', invalid: token };
+		if (token.startsWith('!') || !isValidIpOrCidr(token, 'ipv4')) {
+			return { key: 'error.invalid_device_ip', invalid: token };
 		}
 	}
 	return null;

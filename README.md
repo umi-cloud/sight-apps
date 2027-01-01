@@ -15,7 +15,7 @@ Sight v1.0.0 官方外部应用仓库，遵循 Sight 宿主应用体系规范（
 | 包名 | 应用 ID | 后端形态 | 架构 | 定位 |
 | --- | --- | --- | --- | --- |
 | `sight-docker` | `docker` | 形态 2（`uds`，按需 Socket Activation Rust 微应用） | 按架构（首期 `aarch64`） | 容器、镜像、网络、Compose 栈、WS 实时日志与 `docker exec` 终端 |
-| `sight-homeproxy` | `homeproxy` | 形态 1（`exec`，0 常驻） | `all` | 自有配置直出 `sing-box` JSON 与 `nftables` 规则、Clash API 状态与 NDJSON 规则/内核更新流 |
+| `sight-homeproxy` | `homeproxy` | 形态 1（`exec`，0 常驻） | `all` | 自有配置直出 `sing-box` JSON 与 `nftables` 规则，支持订阅/规则集流式同步与设备分流 |
 | `sight-adblock-fast` | `adblock-fast` | 形态 1（`exec`，0 常驻） | `all` | 独立 `dnsmasq` 过滤与 HomeProxy `sing-box` 规则集自动协同防冲突 |
 
 > 注：终端与 DDNS 已内置于 `sightd` 宿主，不再作为外部应用维护。

@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'preact/hooks';
-import { BTN_DEFAULT_CLS, BTN_PRIMARY_CLS, Drawer, FormField, INPUT_CLS } from '@sight/sdk';
+import {
+	BTN_DEFAULT_CLS,
+	BTN_PRIMARY_CLS,
+	Drawer,
+	FormField,
+	INPUT_CLS,
+	errorText,
+	pushToast,
+} from '@sight/sdk';
 import { validateNetworkDraft } from '../logic';
 
 interface CreateNetworkDrawerProps {
@@ -12,7 +20,7 @@ interface CreateNetworkDrawerProps {
 		driver: string;
 		subnet: string;
 		gateway: string;
-	}) => Promise<boolean>;
+	}) => Promise<void>;
 }
 
 export function CreateNetworkDrawer({
@@ -26,6 +34,7 @@ export function CreateNetworkDrawer({
 	const [driver, setDriver] = useState('bridge');
 	const [subnet, setSubnet] = useState('');
 	const [gateway, setGateway] = useState('');
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
@@ -33,14 +42,22 @@ export function CreateNetworkDrawer({
 		setDriver('bridge');
 		setSubnet('');
 		setGateway('');
+		setSubmitError(null);
 	}, [open]);
 
 	const netErr = validateNetworkDraft(subnet, gateway);
 
 	const handleSubmit = async () => {
 		if (name.trim() === '' || netErr != null) return;
-		const ok = await onSubmit({ name, driver, subnet, gateway });
-		if (ok) onClose();
+		setSubmitError(null);
+		try {
+			await onSubmit({ name, driver, subnet, gateway });
+			onClose();
+		} catch (err) {
+			const msg = errorText(err);
+			setSubmitError(msg);
+			pushToast(msg, 'danger');
+		}
 	};
 
 	return (
@@ -48,10 +65,12 @@ export function CreateNetworkDrawer({
 			open={open}
 			title={tr('networks.create')}
 			dirty={Boolean(name.trim() || subnet.trim() || gateway.trim())}
+			error={submitError}
+			onClearError={() => setSubmitError(null)}
 			onClose={onClose}
-			footer={
-				<div class="flex justify-end gap-2">
-					<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
+			footer={({ requestClose }) => (
+				<>
+					<button type="button" class={BTN_DEFAULT_CLS} onClick={requestClose}>
 						{tr('common.close')}
 					</button>
 					<button
@@ -62,8 +81,8 @@ export function CreateNetworkDrawer({
 					>
 						{tr('networks.create')}
 					</button>
-				</div>
-			}
+				</>
+			)}
 		>
 			<form
 				id="docker-create-network-form"
@@ -127,7 +146,7 @@ interface CreateVolumeDrawerProps {
 	open: boolean;
 	busy: boolean;
 	onClose: () => void;
-	onSubmit: (payload: { name: string; driver: string }) => Promise<boolean>;
+	onSubmit: (payload: { name: string; driver: string }) => Promise<void>;
 }
 
 export function CreateVolumeDrawer({
@@ -139,17 +158,26 @@ export function CreateVolumeDrawer({
 }: CreateVolumeDrawerProps) {
 	const [name, setName] = useState('');
 	const [driver, setDriver] = useState('local');
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
 		setName('');
 		setDriver('local');
+		setSubmitError(null);
 	}, [open]);
 
 	const handleSubmit = async () => {
 		if (name.trim() === '') return;
-		const ok = await onSubmit({ name, driver });
-		if (ok) onClose();
+		setSubmitError(null);
+		try {
+			await onSubmit({ name, driver });
+			onClose();
+		} catch (err) {
+			const msg = errorText(err);
+			setSubmitError(msg);
+			pushToast(msg, 'danger');
+		}
 	};
 
 	return (
@@ -157,10 +185,12 @@ export function CreateVolumeDrawer({
 			open={open}
 			title={tr('volumes.create')}
 			dirty={Boolean(name.trim())}
+			error={submitError}
+			onClearError={() => setSubmitError(null)}
 			onClose={onClose}
-			footer={
-				<div class="flex justify-end gap-2">
-					<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
+			footer={({ requestClose }) => (
+				<>
+					<button type="button" class={BTN_DEFAULT_CLS} onClick={requestClose}>
 						{tr('common.close')}
 					</button>
 					<button
@@ -171,8 +201,8 @@ export function CreateVolumeDrawer({
 					>
 						{tr('volumes.create')}
 					</button>
-				</div>
-			}
+				</>
+			)}
 		>
 			<form
 				id="docker-create-volume-form"
