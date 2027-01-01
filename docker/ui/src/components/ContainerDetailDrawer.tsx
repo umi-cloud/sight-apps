@@ -4,6 +4,7 @@ import {
 	CopyButton,
 	DescriptionList,
 	Drawer,
+	Switch,
 	formatBytes,
 	useRequestSeq,
 } from '@sight/sdk';
@@ -32,6 +33,7 @@ export function ContainerDetailDrawer({
 }: ContainerDetailDrawerProps) {
 	const [stats, setStats] = useState<DockerContainerStats | null>(null);
 	const [statsLoading, setStatsLoading] = useState(false);
+	const [autoRefresh, setAutoRefresh] = useState(false);
 	const statsSeq = useRequestSeq();
 
 	const loadStats = useCallback(
@@ -52,10 +54,29 @@ export function ContainerDetailDrawer({
 
 	useEffect(() => {
 		setStats(null);
+		setAutoRefresh(false);
 		if (detail && isRunningState(detail.state)) {
 			void loadStats(detail.id);
 		}
 	}, [detail, loadStats]);
+
+	// 仅在抽屉打开、容器运行中且用户主动开启实时刷新时，在每次请求结束后再排下一次 3s 定时，避免重叠请求拖高路由 CPU
+	useEffect(() => {
+		if (!autoRefresh || !detail || !isRunningState(detail.state)) return;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const tick = async () => {
+			await loadStats(detail.id);
+			if (!cancelled) {
+				timer = setTimeout(() => void tick(), 3000);
+			}
+		};
+		timer = setTimeout(() => void tick(), 3000);
+		return () => {
+			cancelled = true;
+			if (timer != null) clearTimeout(timer);
+		};
+	}, [autoRefresh, detail, loadStats]);
 
 	return (
 		<Drawer
@@ -96,27 +117,39 @@ export function ContainerDetailDrawer({
 		>
 			{detail && (
 				<div class="space-y-4 text-xs">
-					{stats && (
-						<DescriptionList
-							cols={2}
-							items={[
-								{
-									label: tr('stats.cpu'),
-									value: `${stats.cpu_percent.toFixed(1)}%`,
-									mono: true,
-								},
-								{
-									label: tr('stats.memory'),
-									value: `${formatBytes(stats.mem_usage_bytes)} · ${stats.mem_percent.toFixed(1)}% · ${tr('stats.pids', { count: stats.pids })}`,
-									mono: true,
-								},
-								{
-									label: tr('stats.net_io'),
-									value: `↓ ${formatBytes(stats.rx_bytes)} / ↑ ${formatBytes(stats.tx_bytes)}`,
-									mono: true,
-								},
-							]}
-						/>
+					{isRunningState(detail.state) && (
+						<div class="space-y-2">
+							<div class="flex items-center justify-between">
+								<span class="text-xs font-medium text-muted">{tr('stats.live_title')}</span>
+								<Switch
+									checked={autoRefresh}
+									onChange={setAutoRefresh}
+									label={tr('stats.auto_refresh')}
+								/>
+							</div>
+							{stats && (
+								<DescriptionList
+									cols={2}
+									items={[
+										{
+											label: tr('stats.cpu'),
+											value: `${stats.cpu_percent.toFixed(1)}%`,
+											mono: true,
+										},
+										{
+											label: tr('stats.memory'),
+											value: `${formatBytes(stats.mem_usage_bytes)} · ${stats.mem_percent.toFixed(1)}% · ${tr('stats.pids', { count: stats.pids })}`,
+											mono: true,
+										},
+										{
+											label: tr('stats.net_io'),
+											value: `↓ ${formatBytes(stats.rx_bytes)} / ↑ ${formatBytes(stats.tx_bytes)}`,
+											mono: true,
+										},
+									]}
+								/>
+							)}
+						</div>
 					)}
 					<DescriptionList
 						cols={2}
@@ -125,6 +158,23 @@ export function ContainerDetailDrawer({
 								label: tr('detail.restart_policy'),
 								value: detail.restart_policy || '—',
 								mono: true,
+							},
+							{
+								label: tr('detail.limits'),
+								value:
+									[
+										detail.memory_mb ? `${detail.memory_mb} MiB` : '',
+										detail.cpus ? `${detail.cpus} CPU` : '',
+									]
+										.filter(Boolean)
+										.join(' · ') || tr('detail.limits_none'),
+								mono: true,
+							},
+							{
+								label: tr('detail.ports'),
+								value: (detail.ports ?? []).join(', ') || '—',
+								mono: true,
+								copyText: (detail.ports ?? []).join('\n') || undefined,
 							},
 							{
 								label: tr('detail.networks'),
@@ -144,6 +194,16 @@ export function ContainerDetailDrawer({
 								mono: true,
 								copyText: detail.mounts.join('\n') || undefined,
 							},
+							...((detail.devices ?? []).length > 0
+								? [
+										{
+											label: tr('detail.devices'),
+											value: detail.devices!.join(', '),
+											mono: true,
+											copyText: detail.devices!.join('\n'),
+										},
+									]
+								: []),
 						]}
 					/>
 					<div class="sight-stream-wrap">

@@ -1,7 +1,7 @@
 use super::{api_error, DockerState};
-use crate::docker::is_valid_mirror_url;
+use crate::docker::{is_valid_log_max_file, is_valid_log_max_size, is_valid_mirror_url};
 use crate::store;
-use axum::extract::State;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -9,11 +9,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::process::Command;
 
 const DEFAULT_DAEMON_JSON: &str = "/etc/docker/daemon.json";
 const OPENWRT_RUNTIME_DAEMON_JSON: &str = "/tmp/dockerd/daemon.json";
 const OPENWRT_DOCKERD_UCI: &str = "/etc/config/dockerd";
+const DAEMON_SYNC_WAIT: Duration = Duration::from_secs(6);
+const DAEMON_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 pub struct SaveSettingsReq {
@@ -21,6 +24,10 @@ pub struct SaveSettingsReq {
     pub registry_mirrors: Vec<String>,
     #[serde(default)]
     pub data_root: String,
+    #[serde(default)]
+    pub log_max_size: String,
+    #[serde(default)]
+    pub log_max_file: String,
 }
 
 /// 读取 daemon.json；在 OpenWrt 尚未创建 `/etc/docker/daemon.json` 时，
@@ -121,9 +128,22 @@ pub async fn get_settings(State(state): State<Arc<DockerState>>) -> Response {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let log_opts = parsed.get("log-opts").and_then(Value::as_object);
+    let log_max_size = log_opts
+        .and_then(|o| o.get("max-size"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let log_max_file = log_opts
+        .and_then(|o| o.get("max-file"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     Json(json!({
         "registry_mirrors": mirrors,
         "data_root": data_root,
+        "log_max_size": log_max_size,
+        "log_max_file": log_max_file,
     }))
     .into_response()
 }
@@ -157,6 +177,22 @@ pub async fn save_settings(
             StatusCode::BAD_REQUEST,
             "invalid_input",
             "data_root must be an absolute path without '..'",
+        );
+    }
+    let log_max_size = req.log_max_size.trim().to_ascii_lowercase();
+    if !log_max_size.is_empty() && !is_valid_log_max_size(&log_max_size) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "log_max_size must be a positive size with unit k/m/g (e.g. 10m)",
+        );
+    }
+    let log_max_file = req.log_max_file.trim().to_string();
+    if !log_max_file.is_empty() && !is_valid_log_max_file(&log_max_file) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "log_max_file must be an integer between 1 and 100",
         );
     }
 
@@ -202,6 +238,30 @@ pub async fn save_settings(
         doc.insert("data-root".into(), json!(data_root));
     }
 
+    let mut log_opts = doc
+        .get("log-opts")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if log_max_size.is_empty() {
+        log_opts.remove("max-size");
+    } else {
+        log_opts.insert("max-size".into(), json!(log_max_size));
+    }
+    if log_max_file.is_empty() {
+        log_opts.remove("max-file");
+    } else {
+        log_opts.insert("max-file".into(), json!(log_max_file));
+    }
+    if log_opts.is_empty() {
+        doc.remove("log-opts");
+    } else {
+        if !doc.contains_key("log-driver") {
+            doc.insert("log-driver".into(), json!("json-file"));
+        }
+        doc.insert("log-opts".into(), Value::Object(log_opts));
+    }
+
     let serialized = match serde_json::to_string_pretty(&Value::Object(doc)) {
         Ok(s) => format!("{s}\n"),
         Err(e) => {
@@ -229,5 +289,123 @@ pub async fn save_settings(
         );
     }
 
-    Json(json!({ "ok": true, "registry_mirrors": mirrors, "data_root": data_root })).into_response()
+    Json(json!({
+        "ok": true,
+        "registry_mirrors": mirrors,
+        "data_root": data_root,
+        "log_max_size": log_max_size,
+        "log_max_file": log_max_file,
+    }))
+    .into_response()
+}
+
+/// 启动或重启本地 `dockerd` 服务；短时间内完成直接返回 200，若仍在优雅停止容器则返回 202 由前端轮询状态，
+/// 避免触发宿主 UDS 10 秒反代超时，同时用互斥锁防止重复并发重启。
+pub async fn daemon_action(
+    State(state): State<Arc<DockerState>>,
+    AxumPath(action): AxumPath<String>,
+) -> Response {
+    if action != "start" && action != "restart" {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Unsupported daemon action (allowed: start, restart)",
+        );
+    }
+
+    let script = state.daemon_init_script.clone();
+    let script_ok = tokio::task::spawn_blocking({
+        let p = script.clone();
+        move || p.is_file()
+    })
+    .await
+    .unwrap_or(false);
+    if !script_ok {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_capability",
+            format!("Docker init script not found: {}", script.display()),
+        );
+    }
+
+    let Ok(guard) = state.daemon_lock.clone().try_lock_owned() else {
+        return api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "Docker daemon operation is already in progress",
+        );
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let action_cmd = action.clone();
+    tokio::spawn(async move {
+        let _hold = guard;
+        let child = match Command::new(&script)
+            .arg(&action_cmd)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(Err(format!("Failed to run {}: {e}", script.display())));
+                return;
+            }
+        };
+        let res = match tokio::time::timeout(DAEMON_CMD_TIMEOUT, child.wait_with_output()).await {
+            Ok(Ok(out)) if out.status.success() => Ok(()),
+            Ok(Ok(out)) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    format!("exit status {}", out.status)
+                };
+                Err(format!("dockerd {action_cmd} failed: {detail}"))
+            }
+            Ok(Err(e)) => Err(format!("dockerd {action_cmd} failed: {e}")),
+            Err(_) => Err(format!("dockerd {action_cmd} timed out")),
+        };
+        let _ = tx.send(res);
+    });
+
+    match tokio::time::timeout(DAEMON_SYNC_WAIT, rx).await {
+        Ok(Ok(Ok(()))) => {
+            let mut running = false;
+            for _ in 0..4 {
+                if state.client.get_json("/info").await.is_ok() {
+                    running = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            Json(json!({
+                "ok": true,
+                "pending": !running,
+                "running": running,
+                "action": action,
+            }))
+            .into_response()
+        }
+        Ok(Ok(Err(msg))) => api_error(StatusCode::BAD_GATEWAY, "bad_gateway", msg),
+        Ok(Err(_)) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "Daemon task terminated unexpectedly",
+        ),
+        Err(_) => (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "ok": true,
+                "pending": true,
+                "running": false,
+                "action": action,
+            })),
+        )
+            .into_response(),
+    }
 }

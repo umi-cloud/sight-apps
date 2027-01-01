@@ -11,8 +11,8 @@ import {
 } from '@sight/sdk';
 import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
-	isValidImageInput,
 	parseShellArgs,
+	validateCreateContainerDraft,
 	type CreateContainerDraft,
 	type DockerNetwork,
 } from '../logic';
@@ -23,6 +23,9 @@ export const EMPTY_CREATE_DRAFT: CreateContainerDraft = {
 	restart_policy: 'unless-stopped',
 	network_mode: 'bridge',
 	privileged: false,
+	memory_mb: '',
+	cpus: '',
+	devices: '',
 	cmd: '',
 	ports: '',
 	binds: '',
@@ -42,6 +45,9 @@ interface CreateContainerDrawerProps {
 		restart_policy: string;
 		network_mode: string;
 		privileged: boolean;
+		memory_mb?: number;
+		cpus?: number;
+		devices: string[];
 		cmd: string[];
 		ports: string[];
 		binds: string[];
@@ -59,33 +65,45 @@ export function CreateContainerDrawer({
 	onSubmit,
 }: CreateContainerDrawerProps) {
 	const [draft, setDraft] = useState<CreateContainerDraft>(initialDraft);
-	const [imageError, setImageError] = useState<string | null>(null);
+	const [fieldError, setFieldError] = useState<{
+		field: 'image' | 'memory_mb' | 'cpus' | 'devices';
+		message: string;
+	} | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
 		setDraft(initialDraft);
-		setImageError(null);
+		setFieldError(null);
 		setSubmitError(null);
 	}, [open, initialDraft]);
 
 	const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
 
 	const handleSubmit = async () => {
-		const image = draft.image.trim();
-		if (!isValidImageInput(image)) {
-			setImageError(tr('images.pull_invalid'));
+		const err = validateCreateContainerDraft(draft);
+		if (err) {
+			const msg = err.invalid ? tr(err.key, { device: err.invalid }) : tr(err.key);
+			setFieldError({ field: err.field, message: msg });
 			return;
 		}
-		setImageError(null);
+		setFieldError(null);
 		setSubmitError(null);
+		const memTrim = draft.memory_mb.trim();
+		const cpuTrim = draft.cpus.trim();
 		try {
 			await onSubmit({
-				image,
+				image: draft.image.trim(),
 				name: draft.name.trim(),
 				restart_policy: draft.restart_policy,
 				network_mode: draft.network_mode.trim(),
 				privileged: draft.privileged,
+				memory_mb: memTrim ? Number(memTrim) : undefined,
+				cpus: cpuTrim ? Number(cpuTrim) : undefined,
+				devices: draft.devices
+					.split('\n')
+					.map(s => s.trim())
+					.filter(Boolean),
 				cmd: parseShellArgs(draft.cmd.trim()),
 				ports: draft.ports
 					.split('\n')
@@ -141,7 +159,10 @@ export function CreateContainerDrawer({
 			>
 				<div class="space-y-3">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_basic')}</h3>
-					<FormField label={tr('create.image')} error={imageError ?? undefined}>
+					<FormField
+						label={tr('create.image')}
+						error={fieldError?.field === 'image' ? fieldError.message : undefined}
+					>
 						<input
 							type="text"
 							class={`${INPUT_CLS} font-mono`}
@@ -149,7 +170,7 @@ export function CreateContainerDrawer({
 							value={draft.image}
 							onInput={e => {
 								setDraft({ ...draft, image: (e.target as HTMLInputElement).value });
-								if (imageError) setImageError(null);
+								if (fieldError?.field === 'image') setFieldError(null);
 							}}
 						/>
 					</FormField>
@@ -213,6 +234,44 @@ export function CreateContainerDrawer({
 							/>
 						</FormField>
 					</div>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<FormField
+							label={tr('create.memory_mb')}
+							hint={tr('create.memory_mb_hint')}
+							error={fieldError?.field === 'memory_mb' ? fieldError.message : undefined}
+						>
+							<input
+								type="number"
+								min={4}
+								step={16}
+								class={`${INPUT_CLS} font-mono`}
+								placeholder="256"
+								value={draft.memory_mb}
+								onInput={e => {
+									setDraft({ ...draft, memory_mb: (e.target as HTMLInputElement).value });
+									if (fieldError?.field === 'memory_mb') setFieldError(null);
+								}}
+							/>
+						</FormField>
+						<FormField
+							label={tr('create.cpus')}
+							hint={tr('create.cpus_hint')}
+							error={fieldError?.field === 'cpus' ? fieldError.message : undefined}
+						>
+							<input
+								type="number"
+								min={0.1}
+								step={0.5}
+								class={`${INPUT_CLS} font-mono`}
+								placeholder="1"
+								value={draft.cpus}
+								onInput={e => {
+									setDraft({ ...draft, cpus: (e.target as HTMLInputElement).value });
+									if (fieldError?.field === 'cpus') setFieldError(null);
+								}}
+							/>
+						</FormField>
+					</div>
 					<Switch
 						checked={draft.privileged}
 						onChange={privileged => setDraft({ ...draft, privileged })}
@@ -238,6 +297,22 @@ export function CreateContainerDrawer({
 							placeholder="/mnt/data:/data"
 							value={draft.binds}
 							onInput={e => setDraft({ ...draft, binds: (e.target as HTMLTextAreaElement).value })}
+						/>
+					</FormField>
+					<FormField
+						label={tr('create.devices')}
+						hint={tr('create.devices_hint')}
+						error={fieldError?.field === 'devices' ? fieldError.message : undefined}
+					>
+						<textarea
+							rows={2}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder="/dev/net/tun"
+							value={draft.devices}
+							onInput={e => {
+								setDraft({ ...draft, devices: (e.target as HTMLTextAreaElement).value });
+								if (fieldError?.field === 'devices') setFieldError(null);
+							}}
 						/>
 					</FormField>
 					<FormField label={tr('create.env')} hint={tr('create.multiline_hint')}>

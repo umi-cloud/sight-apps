@@ -8,11 +8,15 @@ import {
 	isImagePulled,
 	isRunningState,
 	isValidComposeProject,
+	isValidDeviceMapping,
 	isValidImageInput,
+	isValidLogMaxFile,
+	isValidLogMaxSize,
 	isValidMirrorUrl,
 	parseShellArgs,
 	primaryImageTag,
 	stripAnsi,
+	validateCreateContainerDraft,
 	validateNetworkDraft,
 	validateSettingsDraft,
 	type DockerContainer,
@@ -32,6 +36,11 @@ describe('sight-docker logic', () => {
 			privileged: false,
 			cmd: ['nginx', '-g', 'daemon off;'],
 			env: ['TZ=Asia/Shanghai', 'DB_PASSWORD=***'],
+			ports: ['8080->80/tcp', '443/tcp'],
+			port_specs: ['8080:80/tcp'],
+			memory_mb: 256,
+			cpus: 1.5,
+			devices: ['/dev/net/tun'],
 			mounts: ['/opt/web:/usr/share/nginx/html (ro)'],
 			mount_specs: ['/opt/web:/usr/share/nginx/html:ro'],
 			networks: ['bridge (172.17.0.2)'],
@@ -39,6 +48,10 @@ describe('sight-docker logic', () => {
 		};
 		const draft = detailToCreateDraft(detail);
 		expect(draft.network_mode).toBe('bridge');
+		expect(draft.ports).toBe('8080:80/tcp');
+		expect(draft.memory_mb).toBe('256');
+		expect(draft.cpus).toBe('1.5');
+		expect(draft.devices).toBe('/dev/net/tun');
 		expect(draft.binds).toBe('/opt/web:/usr/share/nginx/html:ro');
 		expect(draft.env).toBe('TZ=Asia/Shanghai');
 		expect(draft.cmd).toBe('nginx -g "daemon off;"');
@@ -116,7 +129,58 @@ describe('sight-docker logic', () => {
 		expect(isValidMirrorUrl('https://docker.1ms.run')).toBe(true);
 		expect(isValidMirrorUrl('ftp://mirror.test')).toBe(false);
 
-		expect(validateSettingsDraft('https://docker.1ms.run\n', '/mnt/disk/docker')).toBeNull();
+		expect(validateSettingsDraft('https://docker.1ms.run\n', '/mnt/disk/docker', '10m', '3')).toBeNull();
+		expect(validateSettingsDraft('', '', 'bad', '3')).toEqual({
+			field: 'logMaxSize',
+			key: 'error.invalid_log_max_size',
+		});
+		expect(validateSettingsDraft('', '', '10m', '0')).toEqual({
+			field: 'logMaxFile',
+			key: 'error.invalid_log_max_file',
+		});
+		expect(isValidLogMaxSize('512k')).toBe(true);
+		expect(isValidLogMaxSize('0m')).toBe(false);
+		expect(isValidLogMaxFile('3')).toBe(true);
+		expect(isValidLogMaxFile('101')).toBe(false);
+		expect(isValidDeviceMapping('/dev/net/tun')).toBe(true);
+		expect(isValidDeviceMapping('/dev/sda:/dev/disk0:r')).toBe(true);
+		expect(isValidDeviceMapping('/etc/passwd')).toBe(false);
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				memory_mb: '256',
+				cpus: '0.5',
+				devices: '/dev/net/tun\n/dev/sda:/dev/sda:r',
+			}),
+		).toBeNull();
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				memory_mb: '2',
+				cpus: '',
+				devices: '',
+			}),
+		).toEqual({ field: 'memory_mb', key: 'error.invalid_memory_mb' });
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				memory_mb: '',
+				cpus: '0',
+				devices: '',
+			}),
+		).toEqual({ field: 'cpus', key: 'error.invalid_cpus' });
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				memory_mb: '',
+				cpus: '',
+				devices: '/etc/shadow',
+			}),
+		).toEqual({
+			field: 'devices',
+			key: 'error.invalid_device_mapping',
+			invalid: '/etc/shadow',
+		});
 		expect(validateSettingsDraft('bad-mirror', '/mnt/disk/docker')).toEqual({
 			field: 'mirrorsText',
 			key: 'error.invalid_mirror_url',

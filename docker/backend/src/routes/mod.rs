@@ -24,8 +24,10 @@ pub struct DockerState {
     pub client: DockerClient,
     pub daemon_json_path: PathBuf,
     pub compose_dir: PathBuf,
+    pub daemon_init_script: PathBuf,
     pub settings_lock: Mutex<()>,
     pub compose_lock: Mutex<()>,
+    pub daemon_lock: Arc<Mutex<()>>,
 }
 
 impl DockerState {
@@ -36,20 +38,31 @@ impl DockerState {
         let compose_dir = std::env::var("SIGHT_DOCKER_COMPOSE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/etc/sight-docker"));
-        Self::with_paths(docker_socket, daemon_json_path, compose_dir)
+        let daemon_init_script = std::env::var("SIGHT_DOCKER_INIT_SCRIPT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/etc/init.d/dockerd"));
+        Self::with_all_paths(
+            docker_socket,
+            daemon_json_path,
+            compose_dir,
+            daemon_init_script,
+        )
     }
 
-    pub fn with_paths(
+    pub fn with_all_paths(
         docker_socket: PathBuf,
         daemon_json_path: PathBuf,
         compose_dir: PathBuf,
+        daemon_init_script: PathBuf,
     ) -> Self {
         Self {
             client: DockerClient::new(docker_socket),
             daemon_json_path,
             compose_dir,
+            daemon_init_script,
             settings_lock: Mutex::new(()),
             compose_lock: Mutex::new(()),
+            daemon_lock: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -122,6 +135,7 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
             "/settings",
             get(settings::get_settings).put(settings::save_settings),
         )
+        .route("/daemon/{action}", post(settings::daemon_action))
         .route("/prune", post(prune_unused))
         .layer(middleware::from_fn(require_sight_context))
         .with_state(state)
@@ -266,8 +280,9 @@ async fn prune_unused(State(state): State<Arc<DockerState>>) -> Response {
 mod tests {
     use super::*;
     use crate::docker::{
-        is_valid_docker_id, is_valid_mirror_url, is_valid_project_name, mask_sensitive_env,
-        normalize_pull_image_ref, normalize_search_term, parse_container_stats, parse_image_search,
+        is_valid_docker_id, is_valid_log_max_file, is_valid_log_max_size, is_valid_mirror_url,
+        is_valid_project_name, mask_sensitive_env, normalize_pull_image_ref, normalize_search_term,
+        parse_container_stats, parse_device_mapping, parse_image_search, DeviceMapping,
     };
     use axum::http::Method;
     use bytes::Bytes;
@@ -347,10 +362,25 @@ mod tests {
                         "HostConfig": {
                             "RestartPolicy": { "Name": "unless-stopped" },
                             "NetworkMode": "bridge",
-                            "Privileged": false
+                            "Privileged": false,
+                            "Memory": 268435456,
+                            "NanoCpus": 1500000000,
+                            "Devices": [
+                                { "PathOnHost": "/dev/net/tun", "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rwm" },
+                                { "PathOnHost": "/dev/sda", "PathInContainer": "/dev/disk0", "CgroupPermissions": "r" }
+                            ],
+                            "PortBindings": {
+                                "80/tcp": [{ "HostPort": "8080" }]
+                            }
                         },
                         "Mounts": [{ "Source": "/opt/web", "Destination": "/usr/share/nginx/html", "RW": false }],
-                        "NetworkSettings": { "Networks": { "bridge": { "IPAddress": "172.17.0.2" } } }
+                        "NetworkSettings": {
+                            "Ports": {
+                                "80/tcp": [{ "HostPort": "8080" }],
+                                "443/tcp": null
+                            },
+                            "Networks": { "bridge": { "IPAddress": "172.17.0.2" } }
+                        }
                     }))
                 }),
             )
@@ -525,6 +555,39 @@ mod tests {
         assert!(!is_valid_mirror_url("https://"));
         assert!(!is_valid_mirror_url("https://a.com\n"));
 
+        assert!(is_valid_log_max_size("10m"));
+        assert!(is_valid_log_max_size("512K"));
+        assert!(is_valid_log_max_size("1g"));
+        assert!(!is_valid_log_max_size("0m"));
+        assert!(!is_valid_log_max_size("10mb"));
+        assert!(!is_valid_log_max_size("-5m"));
+
+        assert!(is_valid_log_max_file("3"));
+        assert!(is_valid_log_max_file("100"));
+        assert!(!is_valid_log_max_file("0"));
+        assert!(!is_valid_log_max_file("101"));
+        assert!(!is_valid_log_max_file("abc"));
+
+        assert_eq!(
+            parse_device_mapping("/dev/net/tun"),
+            Some(DeviceMapping {
+                host: "/dev/net/tun".into(),
+                container: "/dev/net/tun".into(),
+                permissions: "rwm".into(),
+            })
+        );
+        assert_eq!(
+            parse_device_mapping("/dev/sda:/dev/disk0:r"),
+            Some(DeviceMapping {
+                host: "/dev/sda".into(),
+                container: "/dev/disk0".into(),
+                permissions: "r".into(),
+            })
+        );
+        assert_eq!(parse_device_mapping("/etc/passwd"), None);
+        assert_eq!(parse_device_mapping("/dev/../etc/shadow"), None);
+        assert_eq!(parse_device_mapping("/dev/sda:/dev/sda:xyz"), None);
+
         assert_eq!(mask_sensitive_env("JWT_BEARER=abc"), "JWT_BEARER=***");
         assert_eq!(
             mask_sensitive_env("DATABASE_URL=postgres://u:p@host/db"),
@@ -608,10 +671,18 @@ mod tests {
         let tmp = sock.parent().unwrap().to_path_buf();
         let daemon_json = tmp.join("daemon.json");
         let compose_dir = tmp.join("compose");
-        let app = build_router(Arc::new(DockerState::with_paths(
+        let fake_init = tmp.join("init-dockerd");
+        std::fs::write(&fake_init, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_init, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let app = build_router(Arc::new(DockerState::with_all_paths(
             sock.clone(),
             daemon_json.clone(),
             compose_dir.clone(),
+            fake_init.clone(),
         )));
 
         let (status, st) = send_req_with_body(&app, Method::GET, "/status", true, None).await;
@@ -631,6 +702,13 @@ mod tests {
         assert_eq!(detail["restart_policy"], "unless-stopped");
         assert_eq!(detail["network_mode"], "bridge");
         assert_eq!(detail["network_names"][0], "bridge");
+        assert_eq!(detail["ports"][0], "8080->80/tcp");
+        assert_eq!(detail["ports"][1], "443/tcp");
+        assert_eq!(detail["port_specs"][0], "8080:80/tcp");
+        assert_eq!(detail["memory_mb"], 256);
+        assert_eq!(detail["cpus"], 1.5);
+        assert_eq!(detail["devices"][0], "/dev/net/tun");
+        assert_eq!(detail["devices"][1], "/dev/sda:/dev/disk0:r");
         assert_eq!(
             detail["mount_specs"][0],
             "/opt/web:/usr/share/nginx/html:ro"
@@ -638,7 +716,7 @@ mod tests {
         assert_eq!(detail["env"][1], "DB_PASSWORD=***");
         assert_eq!(detail["env"][2], "DATABASE_URL=***");
 
-        // 拒绝端口 0
+        // 拒绝端口 0、越界资源限额与非法设备路径
         let (status, _) = send_req_with_body(
             &app,
             Method::POST,
@@ -648,6 +726,48 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = send_req_with_body(
+            &app,
+            Method::POST,
+            "/containers",
+            true,
+            Some(json!({ "image": "nginx:alpine", "memory_mb": 2 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = send_req_with_body(
+            &app,
+            Method::POST,
+            "/containers",
+            true,
+            Some(json!({ "image": "nginx:alpine", "cpus": 0.0 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = send_req_with_body(
+            &app,
+            Method::POST,
+            "/containers",
+            true,
+            Some(json!({ "image": "nginx:alpine", "devices": ["/etc/passwd"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, created) = send_req_with_body(
+            &app,
+            Method::POST,
+            "/containers",
+            true,
+            Some(json!({
+                "image": "nginx:alpine",
+                "memory_mb": 256,
+                "cpus": 0.5,
+                "devices": ["/dev/net/tun"]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(created["ok"], true);
 
         // 拒绝删除内置网络（即使传入 hex ID）
         let (status, _) = send_req_with_body(
@@ -693,7 +813,12 @@ mod tests {
             Method::PUT,
             "/settings",
             true,
-            Some(json!({ "registry_mirrors": ["https://mirror.example.com"], "data_root": "/opt/docker" })),
+            Some(json!({
+                "registry_mirrors": ["https://mirror.example.com"],
+                "data_root": "/opt/docker",
+                "log_max_size": "10M",
+                "log_max_file": "3"
+            })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -701,6 +826,35 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&daemon_json).unwrap()).unwrap();
         assert_eq!(saved["storage-driver"], "overlay2");
         assert_eq!(saved["data-root"], "/opt/docker");
+        assert_eq!(saved["log-driver"], "json-file");
+        assert_eq!(saved["log-opts"]["max-size"], "10m");
+        assert_eq!(saved["log-opts"]["max-file"], "3");
+
+        let (status, loaded_settings) =
+            send_req_with_body(&app, Method::GET, "/settings", true, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(loaded_settings["log_max_size"], "10m");
+        assert_eq!(loaded_settings["log_max_file"], "3");
+
+        let (status, _) = send_req_with_body(
+            &app,
+            Method::PUT,
+            "/settings",
+            true,
+            Some(json!({ "log_max_size": "bad", "log_max_file": "3" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // 引擎启停/重启端点
+        let (status, _) =
+            send_req_with_body(&app, Method::POST, "/daemon/invalid", true, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, restart_res) =
+            send_req_with_body(&app, Method::POST, "/daemon/restart", true, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(restart_res["ok"], true);
+        assert_eq!(restart_res["running"], true);
 
         let (status, pruned) = send_req_with_body(&app, Method::POST, "/prune", true, None).await;
         assert_eq!(status, StatusCode::OK);

@@ -108,6 +108,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		| { kind: 'network'; id: string; label: string }
 		| { kind: 'compose_down'; id: string; label: string; hasLocalFile: boolean }
 		| { kind: 'compose_file'; id: string; label: string }
+		| { kind: 'daemon_restart'; id: string; label: string }
 		| null
 	>(null);
 	const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -135,6 +136,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const [composeStreamError, setComposeStreamError] = useState<string | null>(null);
 	const composeWsRef = useRef<WebSocket | null>(null);
 	const composeTerminalRef = useRef(false);
+	const mountedRef = useRef(true);
 
 	const requestConfirmRemove = (next: typeof confirmRemove) => {
 		setConfirmError(null);
@@ -153,6 +155,8 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					{
 						mirrorsText: (setRes.registry_mirrors ?? []).join('\n'),
 						dataRoot: setRes.data_root ?? '',
+						logMaxSize: setRes.log_max_size ?? '',
+						logMaxFile: setRes.log_max_file ?? '',
 					},
 					forceSettings,
 				);
@@ -233,7 +237,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	}, [loadCurrent]);
 
 	useEffect(() => {
+		mountedRef.current = true;
 		return () => {
+			mountedRef.current = false;
 			pullWsRef.current?.close();
 			composeWsRef.current?.close();
 		};
@@ -279,6 +285,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		restart_policy: string;
 		network_mode: string;
 		privileged: boolean;
+		memory_mb?: number;
+		cpus?: number;
+		devices: string[];
 		cmd: string[];
 		ports: string[];
 		binds: string[];
@@ -478,8 +487,8 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 	const handleSaveSettings = () =>
 		busy.runBusy('settings', async () => {
-			const cur = settingsDraft ?? { mirrorsText: '', dataRoot: '' };
-			const err = validateSettingsDraft(cur.mirrorsText, cur.dataRoot);
+			const cur = settingsDraft ?? { mirrorsText: '', dataRoot: '', logMaxSize: '', logMaxFile: '' };
+			const err = validateSettingsDraft(cur.mirrorsText, cur.dataRoot, cur.logMaxSize, cur.logMaxFile);
 			if (err) {
 				const msg = err.invalid ? tr(err.key, { url: err.invalid }) : tr(err.key);
 				setError(new Error(msg));
@@ -489,19 +498,87 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				.split('\n')
 				.map(s => s.trim())
 				.filter(Boolean);
+			const logMaxSize = cur.logMaxSize.trim().toLowerCase();
+			const logMaxFile = cur.logMaxFile.trim();
 			setError(null);
 			try {
 				await api.request('/settings', {
 					method: 'PUT',
-					body: { registry_mirrors: mirrors, data_root: cur.dataRoot.trim() },
+					body: {
+						registry_mirrors: mirrors,
+						data_root: cur.dataRoot.trim(),
+						log_max_size: logMaxSize,
+						log_max_file: logMaxFile,
+					},
 				});
-				markSettingsSaved({ mirrorsText: mirrors.join('\n'), dataRoot: cur.dataRoot.trim() });
+				markSettingsSaved({
+					mirrorsText: mirrors.join('\n'),
+					dataRoot: cur.dataRoot.trim(),
+					logMaxSize,
+					logMaxFile,
+				});
 				pushToast(tr('settings.saved'), 'success');
 			} catch (err) {
 				setError(err);
 				pushToast(formatAppError(err), 'danger');
 			}
 		});
+
+	const runDaemonAction = (action: 'start' | 'restart') =>
+		busy.runBusy('daemon', async () => {
+			setError(null);
+			try {
+				const res = await api.request<{ ok: boolean; pending?: boolean; running?: boolean }>(
+					`/daemon/${action}`,
+					{ method: 'POST' },
+				);
+				if (res.pending || !res.running) {
+					pushToast(
+						tr(action === 'restart' ? 'daemon.restarting' : 'daemon.starting'),
+						'info',
+					);
+					for (let i = 0; i < 10 && mountedRef.current; i += 1) {
+						await new Promise(resolve => setTimeout(resolve, 1500));
+						if (!mountedRef.current) return;
+						try {
+							const st = await api.request<DockerStatus>('/status');
+							if (st.running) {
+								if (mountedRef.current) {
+									pushToast(
+										tr(action === 'restart' ? 'daemon.restarted' : 'daemon.started'),
+										'success',
+									);
+									await loadCurrent(false);
+								}
+								return;
+							}
+						} catch {
+							// 重启窗口内短暂不可达，继续轮询
+						}
+					}
+					if (mountedRef.current) {
+						await loadCurrent(false);
+					}
+					return;
+				}
+				pushToast(
+					tr(action === 'restart' ? 'daemon.restarted' : 'daemon.started'),
+					'success',
+				);
+				await loadCurrent(false);
+			} catch (err) {
+				setError(err);
+				pushToast(formatAppError(err), 'danger');
+			}
+		});
+
+	const requestDaemonAction = (action: 'start' | 'restart') => {
+		if (action === 'restart') {
+			requestConfirmRemove({ kind: 'daemon_restart', id: 'dockerd', label: 'dockerd' });
+			return;
+		}
+		void runDaemonAction('start');
+	};
 
 	const handleCreateNetwork = async (payload: {
 		name: string;
@@ -576,6 +653,10 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						setComposeName('');
 						setComposeYaml('');
 					}
+				} else if (confirmRemove.kind === 'daemon_restart') {
+					setConfirmRemove(null);
+					await runDaemonAction('restart');
+					return;
 				}
 				setConfirmRemove(null);
 				pushToast(tr('action.done'), 'success');
@@ -670,6 +751,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					icon={<BoxIcon />}
 					title={tr('daemon.offline_title')}
 					subtitle={status.reason || tr('daemon.offline')}
+					actions={
+						<button
+							type="button"
+							class={BTN_PRIMARY_CLS}
+							disabled={busy.isBusy('daemon')}
+							onClick={() => requestDaemonAction('start')}
+						>
+							{tr('action.start_daemon')}
+						</button>
+					}
 				/>
 			)}
 
@@ -812,12 +903,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					{activeTab === 'settings' && (
 						<SettingsTab
 							tr={tr}
-							draft={settingsDraft ?? { mirrorsText: '', dataRoot: '' }}
+							draft={settingsDraft ?? { mirrorsText: '', dataRoot: '', logMaxSize: '', logMaxFile: '' }}
 							dirty={settingsDirty}
 							busy={busy.isBusy('settings')}
+							daemonRunning={daemonRunning}
+							daemonBusy={busy.isBusy('daemon')}
 							onChange={setSettingsDraft}
 							onDiscard={resetSettingsDraft}
 							onSave={() => void handleSaveSettings()}
+							onDaemonAction={requestDaemonAction}
 						/>
 					)}
 				</>
@@ -867,6 +961,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 			<ConfirmModal
 				open={confirmRemove != null}
+				tone={confirmRemove?.kind === 'daemon_restart' ? 'warning' : 'danger'}
 				title={
 					confirmRemove?.kind === 'image'
 						? tr('images.remove_title')
@@ -878,7 +973,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									? tr('compose.down_title')
 									: confirmRemove?.kind === 'compose_file'
 										? tr('compose.delete_file_title')
-										: tr('containers.remove_title')
+										: confirmRemove?.kind === 'daemon_restart'
+											? tr('daemon.restart_title')
+											: tr('containers.remove_title')
 				}
 				description={
 					confirmRemove?.kind === 'image'
@@ -891,10 +988,16 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									? tr('compose.down_confirm', { project: confirmRemove.label })
 									: confirmRemove?.kind === 'compose_file'
 										? tr('compose.delete_file_confirm', { project: confirmRemove.label })
-										: tr('containers.remove_confirm', { name: confirmRemove?.label ?? '' })
+										: confirmRemove?.kind === 'daemon_restart'
+											? tr('daemon.restart_confirm')
+											: tr('containers.remove_confirm', { name: confirmRemove?.label ?? '' })
 				}
 				confirmLabel={
-					confirmRemove?.kind === 'compose_down' ? tr('action.down') : tr('action.remove')
+					confirmRemove?.kind === 'compose_down'
+						? tr('action.down')
+						: confirmRemove?.kind === 'daemon_restart'
+							? tr('action.restart_daemon')
+							: tr('action.remove')
 				}
 				busy={busy.isBusy('remove')}
 				error={confirmError}

@@ -63,6 +63,11 @@ export interface DockerContainerDetail {
 	privileged?: boolean;
 	cmd: string[];
 	env: string[];
+	ports?: string[];
+	port_specs?: string[];
+	memory_mb?: number;
+	cpus?: number;
+	devices?: string[];
 	mounts: string[];
 	mount_specs?: string[];
 	networks: string[];
@@ -78,6 +83,8 @@ export interface DockerComposeFile {
 export interface DockerSettings {
 	registry_mirrors: string[];
 	data_root: string;
+	log_max_size?: string;
+	log_max_file?: string;
 }
 
 export interface DockerVolume {
@@ -112,6 +119,9 @@ export interface CreateContainerDraft {
 	restart_policy: string;
 	network_mode: string;
 	privileged: boolean;
+	memory_mb: string;
+	cpus: string;
+	devices: string;
 	cmd: string;
 	ports: string;
 	binds: string;
@@ -189,10 +199,69 @@ export function isValidMirrorUrl(raw: string): boolean {
 	return /^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed) && !/[\x00-\x1f\x7f]/.test(trimmed);
 }
 
+export function isValidLogMaxSize(raw: string): boolean {
+	const s = raw.trim();
+	return /^[1-9]\d*[kmgKMG]$/.test(s) && s.length <= 12;
+}
+
+export function isValidLogMaxFile(raw: string): boolean {
+	const s = raw.trim();
+	if (!/^\d{1,3}$/.test(s)) return false;
+	const n = Number(s);
+	return Number.isInteger(n) && n >= 1 && n <= 100;
+}
+
+export function isValidDeviceMapping(raw: string): boolean {
+	const s = raw.trim();
+	if (!s || /[\s\x00-\x1f\x7f]/.test(s)) return false;
+	const parts = s.split(':');
+	if (parts.length < 1 || parts.length > 3) return false;
+	const isDevPath = (p: string) => p.startsWith('/dev/') && p.length > 5 && p.length <= 256 && !p.includes('..');
+	if (!isDevPath(parts[0]!)) return false;
+	if (parts.length >= 2 && !isDevPath(parts[1]!)) return false;
+	if (parts.length === 3 && !/^[rwm]{1,3}$/.test(parts[2]!)) return false;
+	return true;
+}
+
+export function validateCreateContainerDraft(
+	draft: Pick<CreateContainerDraft, 'image' | 'memory_mb' | 'cpus' | 'devices'>,
+): { field: 'image' | 'memory_mb' | 'cpus' | 'devices'; key: string; invalid?: string } | null {
+	if (!isValidImageInput(draft.image)) {
+		return { field: 'image', key: 'images.pull_invalid' };
+	}
+	const memStr = draft.memory_mb.trim();
+	if (memStr) {
+		if (!/^\d+$/.test(memStr)) {
+			return { field: 'memory_mb', key: 'error.invalid_memory_mb' };
+		}
+		const mem = Number(memStr);
+		if (!Number.isInteger(mem) || mem < 4 || mem > 1_048_576) {
+			return { field: 'memory_mb', key: 'error.invalid_memory_mb' };
+		}
+	}
+	const cpuStr = draft.cpus.trim();
+	if (cpuStr) {
+		const cpu = Number(cpuStr);
+		if (!Number.isFinite(cpu) || cpu <= 0 || cpu > 128) {
+			return { field: 'cpus', key: 'error.invalid_cpus' };
+		}
+	}
+	for (const line of draft.devices.split('\n')) {
+		const dev = line.trim();
+		if (!dev) continue;
+		if (!isValidDeviceMapping(dev)) {
+			return { field: 'devices', key: 'error.invalid_device_mapping', invalid: dev };
+		}
+	}
+	return null;
+}
+
 export function validateSettingsDraft(
 	mirrorsText: string,
 	dataRoot: string,
-): { field: 'mirrorsText' | 'dataRoot'; key: string; invalid?: string } | null {
+	logMaxSize = '',
+	logMaxFile = '',
+): { field: 'mirrorsText' | 'dataRoot' | 'logMaxSize' | 'logMaxFile'; key: string; invalid?: string } | null {
 	for (const line of mirrorsText.split('\n')) {
 		const url = line.trim();
 		if (!url) continue;
@@ -203,6 +272,12 @@ export function validateSettingsDraft(
 	const root = dataRoot.trim();
 	if (root && (!root.startsWith('/') || root.includes('..') || /[\x00-\x1f\x7f]/.test(root))) {
 		return { field: 'dataRoot', key: 'error.invalid_data_root' };
+	}
+	if (logMaxSize.trim() && !isValidLogMaxSize(logMaxSize)) {
+		return { field: 'logMaxSize', key: 'error.invalid_log_max_size' };
+	}
+	if (logMaxFile.trim() && !isValidLogMaxFile(logMaxFile)) {
+		return { field: 'logMaxFile', key: 'error.invalid_log_max_file' };
 	}
 	return null;
 }
@@ -284,8 +359,11 @@ export function detailToCreateDraft(d: DockerContainerDetail): CreateContainerDr
 		restart_policy: d.restart_policy || 'unless-stopped',
 		network_mode: netName,
 		privileged: Boolean(d.privileged),
+		memory_mb: d.memory_mb != null && d.memory_mb > 0 ? String(d.memory_mb) : '',
+		cpus: d.cpus != null && d.cpus > 0 ? String(d.cpus) : '',
+		devices: (d.devices ?? []).join('\n'),
 		cmd: formatShellArgs(d.cmd),
-		ports: '',
+		ports: (d.port_specs ?? []).join('\n'),
 		binds: bindLines.join('\n'),
 		env: d.env.filter(e => !e.endsWith('=***')).join('\n'),
 	};

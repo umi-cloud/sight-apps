@@ -206,7 +206,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 		if (!cfg) return;
 		const err = validateRoutingConfig(cfg);
 		if (err) {
-			setError(new Error(tr(err.key)));
+			const msg = err.invalid ? tr(err.key, { ip: err.invalid }) : tr(err.key);
+			setError(new Error(msg));
 			return;
 		}
 		return commitConfigPatch(
@@ -215,11 +216,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				routing_mode: cfg.routing_mode,
 				proxy_mode: cfg.proxy_mode,
 				proxy_router: cfg.proxy_router,
+				allow_lan: cfg.allow_lan,
+				ipv6_dns_mode: cfg.ipv6_dns_mode,
 				block_quic: cfg.block_quic,
 				dns_domestic: cfg.dns_domestic.trim(),
 				dns_remote: cfg.dns_remote.trim(),
 				direct_domains: cfg.direct_domains,
 				proxy_domains: cfg.proxy_domains,
+				direct_ips: cfg.direct_ips,
+				proxy_ips: cfg.proxy_ips,
 			},
 			devicesDirty,
 		);
@@ -254,11 +259,15 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			routing_mode: savedCfg.routing_mode,
 			proxy_mode: savedCfg.proxy_mode,
 			proxy_router: savedCfg.proxy_router,
+			allow_lan: savedCfg.allow_lan,
+			ipv6_dns_mode: savedCfg.ipv6_dns_mode,
 			block_quic: savedCfg.block_quic,
 			dns_domestic: savedCfg.dns_domestic,
 			dns_remote: savedCfg.dns_remote,
 			direct_domains: savedCfg.direct_domains,
 			proxy_domains: savedCfg.proxy_domains,
+			direct_ips: savedCfg.direct_ips,
+			proxy_ips: savedCfg.proxy_ips,
 		}));
 	};
 

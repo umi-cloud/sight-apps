@@ -3,6 +3,7 @@ import { isValidIpOrCidr } from '@sight/sdk/lib';
 export type RoutingMode = 'gfwlist' | 'global' | 'bypass_cn' | 'direct';
 export type ProxyMode = 'redirect_tproxy' | 'tun';
 export type OutboundMode = 'manual' | 'urltest';
+export type Ipv6DnsMode = 'proxy_ipv4_only' | 'ipv4_only' | 'dual_stack';
 export type OutboundType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2';
 export type NodeSecurity = '' | 'tls' | 'reality' | 'none';
 export type NodeTransport = 'tcp' | 'ws' | 'grpc' | 'httpupgrade';
@@ -48,6 +49,8 @@ export interface HomeProxyConfig {
 	routing_mode: RoutingMode;
 	proxy_mode: ProxyMode;
 	proxy_router: boolean;
+	allow_lan: boolean;
+	ipv6_dns_mode: Ipv6DnsMode;
 	block_quic: boolean;
 	outbound_type: OutboundType;
 	server: string;
@@ -59,6 +62,8 @@ export interface HomeProxyConfig {
 	dns_remote: string;
 	direct_domains: string;
 	proxy_domains: string;
+	direct_ips: string;
+	proxy_ips: string;
 	device_mode: DeviceMode;
 	device_ips: string;
 	sub_schedule?: SubSchedule;
@@ -121,14 +126,35 @@ export function filterNodes(
 	});
 }
 
+export function findInvalidIpOrCidr(raw: string): string | null {
+	const tokens = raw
+		.split(/[\s,;]+/)
+		.map(s => s.trim())
+		.filter(Boolean);
+	for (const token of tokens) {
+		if (token.startsWith('!') || !isValidIpOrCidr(token, 'any')) {
+			return token;
+		}
+	}
+	return null;
+}
+
 export function validateRoutingConfig(
-	cfg: Pick<HomeProxyConfig, 'dns_domestic' | 'dns_remote'>,
-): { field: 'dns_domestic' | 'dns_remote'; key: string } | null {
+	cfg: Pick<HomeProxyConfig, 'dns_domestic' | 'dns_remote' | 'direct_ips' | 'proxy_ips'>,
+): { field: 'dns_domestic' | 'dns_remote' | 'direct_ips' | 'proxy_ips'; key: string; invalid?: string } | null {
 	if (!cfg.dns_domestic.trim() || /\s/.test(cfg.dns_domestic.trim())) {
 		return { field: 'dns_domestic', key: 'error.invalid_dns' };
 	}
 	if (!cfg.dns_remote.trim() || /\s/.test(cfg.dns_remote.trim())) {
 		return { field: 'dns_remote', key: 'error.invalid_dns' };
+	}
+	const badDirectIp = findInvalidIpOrCidr(cfg.direct_ips ?? '');
+	if (badDirectIp) {
+		return { field: 'direct_ips', key: 'error.invalid_rule_ip', invalid: badDirectIp };
+	}
+	const badProxyIp = findInvalidIpOrCidr(cfg.proxy_ips ?? '');
+	if (badProxyIp) {
+		return { field: 'proxy_ips', key: 'error.invalid_rule_ip', invalid: badProxyIp };
 	}
 	return null;
 }
@@ -165,11 +191,15 @@ export function isRoutingDirty(saved: HomeProxyConfig | null, draft: HomeProxyCo
 		saved.routing_mode !== draft.routing_mode ||
 		saved.proxy_mode !== draft.proxy_mode ||
 		saved.proxy_router !== draft.proxy_router ||
+		saved.allow_lan !== draft.allow_lan ||
+		saved.ipv6_dns_mode !== draft.ipv6_dns_mode ||
 		saved.block_quic !== draft.block_quic ||
 		saved.dns_domestic !== draft.dns_domestic ||
 		saved.dns_remote !== draft.dns_remote ||
 		saved.direct_domains !== draft.direct_domains ||
-		saved.proxy_domains !== draft.proxy_domains
+		saved.proxy_domains !== draft.proxy_domains ||
+		saved.direct_ips !== draft.direct_ips ||
+		saved.proxy_ips !== draft.proxy_ips
 	);
 }
 

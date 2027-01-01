@@ -43,6 +43,8 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			routing_mode: 'gfwlist',
 			proxy_mode: 'redirect_tproxy',
 			proxy_router: true,
+			allow_lan: false,
+			ipv6_dns_mode: 'proxy_ipv4_only',
 			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
@@ -54,10 +56,29 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			dns_remote: 'https://1.1.1.1/dns-query',
 			direct_domains: '',
 			proxy_domains: '',
+			direct_ips: '',
+			proxy_ips: '',
 			device_mode: 'all',
 			device_ips: '',
 		};
 		expect(validateRoutingConfig(base)).toBeNull();
+		expect(
+			validateRoutingConfig({
+				...base,
+				direct_ips: '223.5.5.5\n114.114.114.0/24\n2400:3200::1',
+				proxy_ips: '1.1.1.1, 149.154.160.0/20, 2606:4700::/32',
+			}),
+		).toBeNull();
+		expect(validateRoutingConfig({ ...base, direct_ips: '999.1.1.1' })).toEqual({
+			field: 'direct_ips',
+			key: 'error.invalid_rule_ip',
+			invalid: '999.1.1.1',
+		});
+		expect(validateRoutingConfig({ ...base, proxy_ips: '!1.1.1.1' })).toEqual({
+			field: 'proxy_ips',
+			key: 'error.invalid_rule_ip',
+			invalid: '!1.1.1.1',
+		});
 		expect(validateRoutingConfig({ ...base, dns_domestic: '  ' })).toEqual({
 			field: 'dns_domestic',
 			key: 'error.invalid_dns',
@@ -93,6 +114,10 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		expect(isDevicesDirty(base, { ...base, device_mode: 'whitelist' })).toBe(true);
 		expect(isRoutingDirty(base, { ...base, proxy_mode: 'tun' })).toBe(true);
 		expect(isRoutingDirty(base, { ...base, proxy_router: false })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, allow_lan: true })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, ipv6_dns_mode: 'dual_stack' })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, direct_ips: '223.5.5.5' })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, proxy_ips: '1.1.1.1' })).toBe(true);
 		expect(isDevicesDirty(base, { ...base, proxy_mode: 'tun' })).toBe(false);
 
 		const sampleNodes: HomeProxyNode[] = [
@@ -248,9 +273,16 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(gfwWithRulesDoc.dns.rules).toEqual(
 				expect.arrayContaining([
 					{ domain_regex: ['^[^.]+$'], server: 'dns-local' },
+					{
+						rule_set: 'geosite-geolocation-!cn',
+						query_type: ['AAAA'],
+						action: 'predefined',
+						rcode: 'NOERROR',
+					},
 					{ rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' },
 				]),
 			);
+			expect(gfwWithRulesDoc.dns.strategy).toBe('prefer_ipv4');
 			expect(gfwWithRulesDoc.route.rules).toEqual(
 				expect.arrayContaining([
 					{ rule_set: 'geosite-geolocation-!cn', protocol: 'quic', action: 'reject' },
@@ -273,11 +305,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 					active_node: 'legacy-1',
 					routing_mode: 'bypass_cn',
 					proxy_mode: 'redirect_tproxy',
+					allow_lan: true,
+					ipv6_dns_mode: 'proxy_ipv4_only',
 					block_quic: true,
 					dns_domestic: 'https://dns.alidns.com/dns-query',
 					dns_remote: 'https://[2606:4700:4700::1111]/dns-query',
 					direct_domains: 'cn1.test\ncn2.test',
 					proxy_domains: 'openai.com\nclaude.ai',
+					direct_ips: '223.5.5.5\n2400:3200::/32',
+					proxy_ips: '114.114.114.114\n149.154.160.0/20\n2606:4700::1111',
 					device_mode: 'whitelist',
 					device_ips: '192.168.1.10\n192.168.2.0/24',
 				},
@@ -303,6 +339,31 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				listen_port: 7893,
 				network: 'udp',
 			});
+			// allow_lan=true 时 mixed-in 监听 :: 并仅对回环直走 proxy，LAN 客户端走常规分流
+			expect(sbCfg.inbounds.find((i: { tag: string }) => i.tag === 'mixed-in')).toMatchObject({
+				type: 'mixed',
+				listen: '::',
+				listen_port: 7890,
+			});
+			expect(sbCfg.route.rules).toEqual(
+				expect.arrayContaining([
+					{ inbound: 'mixed-in', source_ip_cidr: ['127.0.0.0/8', '::1/128'], outbound: 'proxy' },
+					{ ip_cidr: ['223.5.5.5/32', '2400:3200::/32'], outbound: 'direct' },
+					{
+						ip_cidr: ['114.114.114.114/32', '149.154.160.0/20', '2606:4700::1111/128'],
+						outbound: 'proxy',
+					},
+				]),
+			);
+			// bypass_cn + proxy_ipv4_only：geosite-cn 走国内保留双栈，随后统一屏蔽走远程的 AAAA
+			expect(sbCfg.dns.strategy).toBe('prefer_ipv4');
+			const cnDnsIdx = sbCfg.dns.rules.findIndex((r: { rule_set?: string }) => r.rule_set === 'geosite-cn');
+			const tailAaaaIdx = sbCfg.dns.rules.findIndex(
+				(r: { query_type?: string[]; domain_suffix?: string[] }) =>
+					Array.isArray(r.query_type) && r.query_type.includes('AAAA') && !r.domain_suffix,
+			);
+			expect(cnDnsIdx).toBeGreaterThanOrEqual(0);
+			expect(tailAaaaIdx).toBeGreaterThan(cnDnsIdx);
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
 			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载，DNS 层返回 NXDOMAIN 避免客户端重试风暴
@@ -341,7 +402,13 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('meta pkttype { broadcast, multicast } return');
 			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
 			expect(nftText).toContain('set cn_ipv4');
+			expect(nftText).toContain('set direct_ipv4');
+			expect(nftText).toContain('set proxy_ipv4');
+			expect(nftText).toContain('ip daddr @direct_ipv4 return');
+			expect(nftText).toContain('ip daddr @proxy_ipv4 meta nfproto ipv4 meta l4proto tcp redirect to :7892');
 			expect(nftText).toContain('ip daddr @cn_ipv4 return');
+			// @proxy_ipv4 必须在 @cn_ipv4 return 之前命中，确保强制代理的 CN IP 不被绕过
+			expect(nftText.indexOf('ip daddr @proxy_ipv4')).toBeLessThan(nftText.indexOf('ip daddr @cn_ipv4 return'));
 			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
 			expect(nftText).toContain('meta nfproto != ipv4 return');
 			// TCP 走 dstnat redirect :7892，路由器本机 TCP 出站走 output_redirect :7892，UDP 走 mangle tproxy :7893
@@ -357,11 +424,18 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
 			expect(cidrMatches.length).toBe(3);
 
-			// 关闭 proxy_router 后不再生成 output_redirect 链
-			runExec('save-config', { proxy_router: false }, env);
+			// 关闭 proxy_router / allow_lan 并切换 ipv6_dns_mode=ipv4_only 与 dual_stack
+			runExec('save-config', { proxy_router: false, allow_lan: false, ipv6_dns_mode: 'ipv4_only' }, env);
 			const noRouterOut = JSON.parse(runExec('render', {}, env));
 			expect(fs.readFileSync(noRouterOut.nft_path, 'utf8')).not.toContain('chain output_redirect');
-			runExec('save-config', { proxy_router: true }, env);
+			const ipv4OnlyDoc = JSON.parse(fs.readFileSync(noRouterOut.config_path, 'utf8'));
+			expect(ipv4OnlyDoc.dns.strategy).toBe('ipv4_only');
+			expect(ipv4OnlyDoc.inbounds.find((i: { tag: string }) => i.tag === 'mixed-in').listen).toBe('127.0.0.1');
+			runExec('save-config', { ipv6_dns_mode: 'dual_stack' }, env);
+			const dualDoc = JSON.parse(fs.readFileSync(JSON.parse(runExec('render', {}, env)).config_path, 'utf8'));
+			expect(dualDoc.dns.strategy).toBe('prefer_ipv4');
+			expect(dualDoc.dns.rules.some((r: { query_type?: string[] }) => Array.isArray(r.query_type))).toBe(false);
+			runExec('save-config', { proxy_router: true, ipv6_dns_mode: 'proxy_ipv4_only' }, env);
 
 			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + 关闭 QUIC 阻断
 			runExec('save-config', { proxy_mode: 'tun', block_quic: false }, env);
@@ -452,6 +526,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			).toThrow();
 			expect(() =>
 				runExec('save-config', { dns_domestic: '223.5.5.5 8.8.8.8' }, env),
+			).toThrow();
+			expect(() =>
+				runExec('save-config', { direct_ips: 'not-an-ip' }, env),
+			).toThrow();
+			expect(() =>
+				runExec('save-config', { proxy_ips: '2001:db8::/129' }, env),
+			).toThrow();
+			expect(() =>
+				runExec('save-config', { ipv6_dns_mode: 'bad_mode' }, env),
 			).toThrow();
 
 			// 删除当前活跃节点应自动清理 config.active_node、停用并停止服务

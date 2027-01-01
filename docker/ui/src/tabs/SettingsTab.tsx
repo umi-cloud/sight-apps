@@ -12,6 +12,8 @@ import { validateSettingsDraft } from '../logic';
 export interface SettingsDraft {
 	mirrorsText: string;
 	dataRoot: string;
+	logMaxSize: string;
+	logMaxFile: string;
 }
 
 interface SettingsTabProps {
@@ -19,9 +21,12 @@ interface SettingsTabProps {
 	draft: SettingsDraft;
 	dirty: boolean;
 	busy: boolean;
+	daemonRunning: boolean;
+	daemonBusy: boolean;
 	onChange: (next: SettingsDraft) => void;
 	onDiscard: () => void;
 	onSave: () => void;
+	onDaemonAction: (action: 'start' | 'restart') => void;
 }
 
 export function SettingsTab({
@@ -29,16 +34,23 @@ export function SettingsTab({
 	draft,
 	dirty,
 	busy,
+	daemonRunning,
+	daemonBusy,
 	onChange,
 	onDiscard,
 	onSave,
+	onDaemonAction,
 }: SettingsTabProps) {
-	const err = dirty ? validateSettingsDraft(draft.mirrorsText, draft.dataRoot) : null;
+	const err = dirty
+		? validateSettingsDraft(draft.mirrorsText, draft.dataRoot, draft.logMaxSize, draft.logMaxFile)
+		: null;
 	const mirrorError =
 		err?.field === 'mirrorsText'
 			? tr(err.key, { url: err.invalid ?? '' })
 			: undefined;
 	const dataRootError = err?.field === 'dataRoot' ? tr(err.key) : undefined;
+	const logMaxSizeError = err?.field === 'logMaxSize' ? tr(err.key) : undefined;
+	const logMaxFileError = err?.field === 'logMaxFile' ? tr(err.key) : undefined;
 
 	return (
 		<SectionCard
@@ -68,6 +80,14 @@ export function SettingsTab({
 						}
 					>
 						{tr('settings.preset_mirrors')}
+					</button>
+					<button
+						type="button"
+						disabled={daemonBusy}
+						class={BTN_DEFAULT_CLS}
+						onClick={() => onDaemonAction(daemonRunning ? 'restart' : 'start')}
+					>
+						{tr(daemonRunning ? 'action.restart_daemon' : 'action.start_daemon')}
 					</button>
 					<button
 						type="button"
@@ -109,6 +129,40 @@ export function SettingsTab({
 						onInput={e => onChange({ ...draft, dataRoot: (e.target as HTMLInputElement).value })}
 					/>
 				</FormField>
+				<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
+					<FormField
+						label={tr('settings.log_max_size')}
+						hint={tr('settings.log_max_size_hint')}
+						error={logMaxSizeError}
+					>
+						<input
+							type="text"
+							class={`${INPUT_CLS} font-mono`}
+							placeholder="10m"
+							value={draft.logMaxSize}
+							onInput={e =>
+								onChange({ ...draft, logMaxSize: (e.target as HTMLInputElement).value })
+							}
+						/>
+					</FormField>
+					<FormField
+						label={tr('settings.log_max_file')}
+						hint={tr('settings.log_max_file_hint')}
+						error={logMaxFileError}
+					>
+						<input
+							type="number"
+							min={1}
+							max={100}
+							class={`${INPUT_CLS} font-mono`}
+							placeholder="3"
+							value={draft.logMaxFile}
+							onInput={e =>
+								onChange({ ...draft, logMaxFile: (e.target as HTMLInputElement).value })
+							}
+						/>
+					</FormField>
+				</div>
 			</div>
 		</SectionCard>
 	);

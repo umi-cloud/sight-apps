@@ -320,6 +320,76 @@ pub fn is_valid_mirror_url(url: &str) -> bool {
         .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'"' | b'\\'))
 }
 
+pub fn is_valid_log_max_size(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() < 2 || s.len() > 12 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let unit = bytes[bytes.len() - 1].to_ascii_lowercase();
+    if !matches!(unit, b'k' | b'm' | b'g') {
+        return false;
+    }
+    let digits = &s[..s.len() - 1];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    digits.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+pub fn is_valid_log_max_file(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u32>().is_ok_and(|n| (1..=100).contains(&n))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeviceMapping {
+    pub host: String,
+    pub container: String,
+    pub permissions: String,
+}
+
+fn is_valid_device_path(path: &str) -> bool {
+    path.starts_with("/dev/")
+        && path.len() > 5
+        && path.len() <= 256
+        && !path.contains("..")
+        && !path
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+}
+
+/// 解析容器设备透传条目（`/dev/net/tun`、`host:container` 或 `host:container:rwm`）。
+pub fn parse_device_mapping(raw: &str) -> Option<DeviceMapping> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    let (host, container, permissions) = match parts.as_slice() {
+        [h] => (*h, *h, "rwm"),
+        [h, c] => (*h, *c, "rwm"),
+        [h, c, p] => (*h, *c, *p),
+        _ => return None,
+    };
+    if !is_valid_device_path(host) || !is_valid_device_path(container) {
+        return None;
+    }
+    if permissions.is_empty()
+        || permissions.len() > 3
+        || !permissions.bytes().all(|b| matches!(b, b'r' | b'w' | b'm'))
+    {
+        return None;
+    }
+    Some(DeviceMapping {
+        host: host.to_string(),
+        container: container.to_string(),
+        permissions: permissions.to_string(),
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct ImageSearchItem {
     pub name: String,
@@ -524,6 +594,13 @@ pub struct ContainerDetail {
     pub privileged: bool,
     pub cmd: Vec<String>,
     pub env: Vec<String>,
+    pub ports: Vec<String>,
+    pub port_specs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<f64>,
+    pub devices: Vec<String>,
     pub mounts: Vec<String>,
     pub mount_specs: Vec<String>,
     pub networks: Vec<String>,
@@ -591,6 +668,102 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
         })
         .unwrap_or_default();
 
+    let mut ports = Vec::new();
+    let mut port_specs = Vec::new();
+    let mut collect_port_map = |map: &serde_json::Map<String, Value>| {
+        let mut sorted: Vec<(&String, &Value)> = map.iter().collect();
+        sorted.sort_by_key(|(k, _)| {
+            (
+                k.split('/')
+                    .next()
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(u16::MAX),
+                k.as_str(),
+            )
+        });
+        for (cont_key, bindings) in sorted {
+            if let Some(arr) = bindings.as_array() {
+                let mut added_binding = false;
+                for item in arr {
+                    let host_port = item
+                        .get("HostPort")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if host_port.is_empty() {
+                        continue;
+                    }
+                    let display = format!("{host_port}->{cont_key}");
+                    if !ports.contains(&display) {
+                        ports.push(display);
+                    }
+                    let spec = format!("{host_port}:{cont_key}");
+                    if !port_specs.contains(&spec) {
+                        port_specs.push(spec);
+                    }
+                    added_binding = true;
+                }
+                if !added_binding && !ports.contains(cont_key) {
+                    ports.push(cont_key.clone());
+                }
+            } else if !ports.contains(cont_key) {
+                ports.push(cont_key.clone());
+            }
+        }
+    };
+    if let Some(map) = val
+        .get("NetworkSettings")
+        .and_then(|ns| ns.get("Ports"))
+        .and_then(Value::as_object)
+    {
+        collect_port_map(map);
+    }
+    if let Some(map) = host_config
+        .and_then(|h| h.get("PortBindings"))
+        .and_then(Value::as_object)
+    {
+        collect_port_map(map);
+    }
+
+    let memory_mb = host_config
+        .and_then(|h| h.get("Memory"))
+        .and_then(Value::as_u64)
+        .filter(|&bytes| bytes > 0)
+        .map(|bytes| (bytes / (1024 * 1024)).max(1));
+    let cpus = host_config
+        .and_then(|h| h.get("NanoCpus"))
+        .and_then(Value::as_u64)
+        .filter(|&nano| nano > 0)
+        .map(|nano| ((nano as f64 / 1_000_000_000.0) * 100.0).round() / 100.0);
+
+    let mut devices = Vec::new();
+    if let Some(arr) = host_config
+        .and_then(|h| h.get("Devices"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            let Some(host) = item.get("PathOnHost").and_then(Value::as_str) else {
+                continue;
+            };
+            let cont = item
+                .get("PathInContainer")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(host);
+            let perm = item
+                .get("CgroupPermissions")
+                .and_then(Value::as_str)
+                .unwrap_or("rwm");
+            if host == cont && (perm.is_empty() || perm == "rwm") {
+                devices.push(host.to_string());
+            } else if perm.is_empty() || perm == "rwm" {
+                devices.push(format!("{host}:{cont}"));
+            } else {
+                devices.push(format!("{host}:{cont}:{perm}"));
+            }
+        }
+    }
+
     let mut mounts = Vec::new();
     let mut mount_specs = Vec::new();
     if let Some(arr) = val.get("Mounts").and_then(Value::as_array) {
@@ -639,6 +812,11 @@ pub fn parse_container_detail(val: &Value) -> ContainerDetail {
         privileged,
         cmd,
         env,
+        ports,
+        port_specs,
+        memory_mb,
+        cpus,
+        devices,
         mounts,
         mount_specs,
         networks,

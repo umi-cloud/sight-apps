@@ -90,6 +90,52 @@ function create_renderer(c, paths, storage, parser) {
 		return out;
 	}
 
+	function parse_ip_entries(raw) {
+		let ipv4 = [];
+		let cidrs = [];
+		let seen = {};
+		if (type(raw) != 'string' || length(trim(raw)) == 0)
+			return { ipv4, cidrs };
+		for (let item in split(raw, /[[:space:],;]+/)) {
+			let v = trim(item);
+			if (length(v) == 0 || seen[v])
+				continue;
+			let m4 = match(v, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(\/([0-9]{1,2}))?$/);
+			if (m4) {
+				let bad = false;
+				for (let i = 1; i <= 4; i++) {
+					if (int(m4[i]) > 255)
+						bad = true;
+				}
+				if (m4[6] != null && length(m4[6]) > 0) {
+					let pfx = int(m4[6]);
+					if (pfx < 0 || pfx > 32)
+						bad = true;
+				}
+				if (!bad) {
+					seen[v] = true;
+					push(ipv4, v);
+					push(cidrs, index(v, '/') >= 0 ? v : (v + '/32'));
+				}
+				continue;
+			}
+			if (index(v, ':') >= 0 && match(v, /^[0-9a-fA-F:]+(\/[0-9]{1,3})?$/)) {
+				let slash = index(v, '/');
+				let pfx_ok = true;
+				if (slash >= 0) {
+					let pfx = int(substr(v, slash + 1));
+					if (pfx < 0 || pfx > 128)
+						pfx_ok = false;
+				}
+				if (pfx_ok) {
+					seen[v] = true;
+					push(cidrs, slash >= 0 ? v : (v + '/128'));
+				}
+			}
+		}
+		return { ipv4, cidrs };
+	}
+
 	function to_cidr_list(ips) {
 		let out = [];
 		for (let ip in ips)
@@ -327,7 +373,17 @@ function create_renderer(c, paths, storage, parser) {
 
 		let direct_list = parse_csv_tokens(cfg.direct_domains);
 		let proxy_list = parse_csv_tokens(cfg.proxy_domains);
+		let direct_ip_parsed = parse_ip_entries(cfg.direct_ips);
+		let proxy_ip_parsed = parse_ip_entries(cfg.proxy_ips);
+		let direct_ipv4 = direct_ip_parsed.ipv4;
+		let direct_cidrs = direct_ip_parsed.cidrs;
+		let proxy_ipv4 = proxy_ip_parsed.ipv4;
+		let proxy_cidrs = proxy_ip_parsed.cidrs;
 		let device_ips = parse_ipv4_entries(cfg.device_ips);
+		let ipv6_dns_mode = cfg.ipv6_dns_mode || 'proxy_ipv4_only';
+		let block_proxy_aaaa = (ipv6_dns_mode == 'proxy_ipv4_only');
+		let block_all_aaaa = (ipv6_dns_mode == 'ipv4_only');
+		let allow_lan = cfg.allow_lan === true;
 
 		// 自动跟随 Adblock-Fast 启用状态：只要规则集文件存在且非空即自动加载，消除双开关脑裂
 		let rule_sets = [];
@@ -372,20 +428,31 @@ function create_renderer(c, paths, storage, parser) {
 		];
 		if (has_adblock)
 			push(dns_rules, { rule_set: 'adblock', action: 'predefined', rcode: 'NXDOMAIN' });
+		if (block_all_aaaa)
+			push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
 		if (length(direct_list) > 0)
 			push(dns_rules, { domain_suffix: direct_list, server: 'dns-domestic' });
-		if (length(proxy_list) > 0)
+		if (length(proxy_list) > 0) {
+			if (block_proxy_aaaa && cfg.routing_mode != 'direct')
+				push(dns_rules, { domain_suffix: proxy_list, query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
 			push(dns_rules, { domain_suffix: proxy_list, server: 'dns-remote' });
+		}
 
 		let dns_final = 'dns-remote';
 		if (cfg.routing_mode == 'direct') {
 			dns_final = 'dns-domestic';
 		} else if (cfg.routing_mode == 'gfwlist' && has_geosite_noncn) {
-			// gfwlist 模式下 DNS 与路由对称：仅境外规则集走远程 DNS，国内与未收录域名走本地解析取最优 CDN
+			// gfwlist 模式下 DNS 与路由对称：仅境外规则集走远程 DNS，国内与未收录域名走本地解析取最优 CDN 与 IPv6
+			if (block_proxy_aaaa)
+				push(dns_rules, { rule_set: 'geosite-geolocation-!cn', query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
 			push(dns_rules, { rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' });
 			dns_final = 'dns-domestic';
 		} else if (cfg.routing_mode != 'global' && has_geosite_cn) {
 			push(dns_rules, { rule_set: 'geosite-cn', server: 'dns-domestic' });
+			if (block_proxy_aaaa)
+				push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+		} else if (block_proxy_aaaa) {
+			push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
 		}
 
 		let inbounds = [];
@@ -425,13 +492,20 @@ function create_renderer(c, paths, storage, parser) {
 			});
 		}
 		push(inbounds, { type: 'direct', tag: 'dns-in', listen: '::', listen_port: 5353 });
-		push(inbounds, { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 });
+		push(inbounds, {
+			type: 'mixed',
+			tag: 'mixed-in',
+			listen: allow_lan ? '::' : '127.0.0.1',
+			listen_port: 7890,
+		});
 
 		let route_rules = [
 			{ action: 'sniff' },
 			{ protocol: 'dns', action: 'hijack-dns' },
-			// 本机回环代理入站仅供路由器自身回退拉取被阻断的规则集与订阅源，直走 proxy 节点
-			{ inbound: 'mixed-in', outbound: 'proxy' },
+			// 本机回环访问 :7890 供规则集/订阅/镜像搜索回退直走 proxy；开启局域网共享后，LAN 设备接入 :7890 走下方完整分流规则
+			allow_lan
+				? { inbound: 'mixed-in', source_ip_cidr: ['127.0.0.0/8', '::1/128'], outbound: 'proxy' }
+				: { inbound: 'mixed-in', outbound: 'proxy' },
 		];
 		// TUN 模式下于路由层显式落实设备白/黑名单（含 CIDR）
 		if (cfg.proxy_mode == 'tun' && length(device_ips) > 0) {
@@ -450,6 +524,13 @@ function create_renderer(c, paths, storage, parser) {
 			if (block_quic && cfg.routing_mode != 'direct')
 				push(route_rules, { domain_suffix: proxy_list, protocol: 'quic', action: 'reject' });
 			push(route_rules, { domain_suffix: proxy_list, outbound: 'proxy' });
+		}
+		if (length(direct_cidrs) > 0)
+			push(route_rules, { ip_cidr: direct_cidrs, outbound: 'direct' });
+		if (length(proxy_cidrs) > 0) {
+			if (block_quic && cfg.routing_mode != 'direct')
+				push(route_rules, { ip_cidr: proxy_cidrs, protocol: 'quic', action: 'reject' });
+			push(route_rules, { ip_cidr: proxy_cidrs, outbound: 'proxy' });
 		}
 
 		let route_final = 'proxy';
@@ -501,7 +582,7 @@ function create_renderer(c, paths, storage, parser) {
 				servers: dns_servers,
 				rules: dns_rules,
 				final: dns_final,
-				strategy: 'ipv4_only',
+				strategy: block_all_aaaa ? 'ipv4_only' : 'prefer_ipv4',
 			},
 			inbounds,
 			outbounds,
@@ -546,6 +627,8 @@ function create_renderer(c, paths, storage, parser) {
 					cn_raw = trim(fs.readfile(paths.CN_IPV4_FILE) || '');
 			}
 			let use_cn_set = length(cn_raw) > 0;
+			let use_direct_ip_set = length(direct_ipv4) > 0;
+			let use_proxy_ip_set = length(proxy_ipv4) > 0 && cfg.routing_mode != 'direct';
 			if (use_cn_set) {
 				push(nft_lines, '  set cn_ipv4 {');
 				push(nft_lines, '    type ipv4_addr;');
@@ -554,23 +637,43 @@ function create_renderer(c, paths, storage, parser) {
 				push(nft_lines, '    elements = { ' + cn_raw + ' }');
 				push(nft_lines, '  }');
 			}
-			let append_common_dst_bypass = (lines) => {
+			if (use_direct_ip_set) {
+				push(nft_lines, '  set direct_ipv4 {');
+				push(nft_lines, '    type ipv4_addr;');
+				push(nft_lines, '    flags interval;');
+				push(nft_lines, '    auto-merge;');
+				push(nft_lines, '    elements = { ' + join(', ', direct_ipv4) + ' }');
+				push(nft_lines, '  }');
+			}
+			if (use_proxy_ip_set) {
+				push(nft_lines, '  set proxy_ipv4 {');
+				push(nft_lines, '    type ipv4_addr;');
+				push(nft_lines, '    flags interval;');
+				push(nft_lines, '    auto-merge;');
+				push(nft_lines, '    elements = { ' + join(', ', proxy_ipv4) + ' }');
+				push(nft_lines, '  }');
+			}
+			let append_common_head_bypass = (lines) => {
 				push(lines, '    meta pkttype { broadcast, multicast } return');
 				push(lines, '    fib daddr type { local, broadcast, multicast } return');
-				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
+				push(lines, '    ip daddr 127.0.0.0/8 return');
 				if (length(server_ipv4s) == 1)
 					push(lines, '    ip daddr ' + server_ipv4s[0] + ' return');
 				else if (length(server_ipv4s) > 1)
 					push(lines, '    ip daddr { ' + join(', ', server_ipv4s) + ' } return');
+				if (use_direct_ip_set)
+					push(lines, '    ip daddr @direct_ipv4 return');
+			};
+			let append_common_tail_bypass = (lines) => {
+				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
 				if (use_cn_set)
 					push(lines, '    ip daddr @cn_ipv4 return');
 			};
-			let append_lan_bypass_rules = (lines) => {
+			let append_lan_guard_rules = (lines) => {
 				push(lines, '    meta mark 0x100 return');
 				push(lines, lan_guard);
 				if (length(device_rule) > 0)
 					push(lines, trim(device_rule, '\n'));
-				append_common_dst_bypass(lines);
 			};
 			push(nft_lines, '  chain dns_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 10; policy accept;');
@@ -586,8 +689,12 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, '  }');
 			push(nft_lines, '  chain tcp_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 5; policy accept;');
-			append_lan_bypass_rules(nft_lines);
+			append_lan_guard_rules(nft_lines);
 			push(nft_lines, '    meta nfproto ipv4 tcp dport 53 return');
+			append_common_head_bypass(nft_lines);
+			if (use_proxy_ip_set)
+				push(nft_lines, '    ip daddr @proxy_ipv4 meta nfproto ipv4 meta l4proto tcp redirect to :7892');
+			append_common_tail_bypass(nft_lines);
 			push(nft_lines, '    meta nfproto ipv4 meta l4proto tcp redirect to :7892');
 			push(nft_lines, '  }');
 			if (cfg.proxy_router !== false && cfg.routing_mode != 'direct') {
@@ -596,15 +703,22 @@ function create_renderer(c, paths, storage, parser) {
 				push(nft_lines, '  chain output_redirect {');
 				push(nft_lines, '    type nat hook output priority dstnat - 5; policy accept;');
 				push(nft_lines, '    meta mark 0x100 return');
-				append_common_dst_bypass(nft_lines);
 				push(nft_lines, '    meta nfproto ipv4 tcp dport 53 return');
+				append_common_head_bypass(nft_lines);
+				if (use_proxy_ip_set)
+					push(nft_lines, '    ip daddr @proxy_ipv4 meta nfproto ipv4 meta l4proto tcp redirect to :7892');
+				append_common_tail_bypass(nft_lines);
 				push(nft_lines, '    meta nfproto ipv4 meta l4proto tcp redirect to :7892');
 				push(nft_lines, '  }');
 			}
 			push(nft_lines, '  chain prerouting {');
 			push(nft_lines, '    type filter hook prerouting priority mangle; policy accept;');
 			push(nft_lines, '    udp dport { 53, 67, 68, 546, 547 } return');
-			append_lan_bypass_rules(nft_lines);
+			append_lan_guard_rules(nft_lines);
+			append_common_head_bypass(nft_lines);
+			if (use_proxy_ip_set)
+				push(nft_lines, '    ip daddr @proxy_ipv4 meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
+			append_common_tail_bypass(nft_lines);
 			push(nft_lines, '    meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 			push(nft_lines, '  }');
 		}

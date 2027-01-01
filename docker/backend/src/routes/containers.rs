@@ -1,7 +1,7 @@
 use super::{api_error, docker_error_response, DockerState};
 use crate::docker::{
     is_valid_docker_id, is_valid_image_ref, parse_container_detail, parse_container_stats,
-    parse_containers,
+    parse_containers, parse_device_mapping,
 };
 use crate::ws;
 use axum::extract::ws::WebSocketUpgrade;
@@ -46,6 +46,12 @@ pub struct CreateContainerReq {
     pub network_mode: String,
     #[serde(default)]
     pub privileged: bool,
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    #[serde(default)]
+    pub cpus: Option<f64>,
+    #[serde(default)]
+    pub devices: Vec<String>,
     #[serde(default)]
     pub cmd: Vec<String>,
     #[serde(default)]
@@ -168,6 +174,26 @@ pub async fn create_container(
         );
     }
 
+    let mut device_entries = Vec::new();
+    for raw in &req.devices {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(dev) = parse_device_mapping(entry) else {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Device mapping must be /dev/path[:/dev/container_path[:rwm]]",
+            );
+        };
+        device_entries.push(json!({
+            "PathOnHost": dev.host,
+            "PathInContainer": dev.container,
+            "CgroupPermissions": dev.permissions
+        }));
+    }
+
     let mut host_config = json!({
         "Binds": binds,
         "PortBindings": port_bindings,
@@ -176,6 +202,37 @@ pub async fn create_container(
     });
     if !network_mode.is_empty() {
         host_config["NetworkMode"] = json!(network_mode);
+    }
+    if let Some(mb) = req.memory_mb {
+        if !(4..=1_048_576).contains(&mb) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "Memory limit must be between 4 MiB and 1048576 MiB",
+            );
+        }
+        host_config["Memory"] = json!(mb * 1024 * 1024);
+    }
+    if let Some(cpus) = req.cpus {
+        if !cpus.is_finite() || cpus <= 0.0 || cpus > 128.0 {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "CPU limit must be greater than 0 and at most 128",
+            );
+        }
+        let nano_cpus = (cpus * 1_000_000_000.0).round() as i64;
+        if nano_cpus <= 0 {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "CPU limit is too small",
+            );
+        }
+        host_config["NanoCpus"] = json!(nano_cpus);
+    }
+    if !device_entries.is_empty() {
+        host_config["Devices"] = json!(device_entries);
     }
 
     let mut payload = json!({

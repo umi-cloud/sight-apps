@@ -13,6 +13,7 @@ import { RouteIcon } from '../icons';
 import {
 	validateRoutingConfig,
 	type HomeProxyConfig,
+	type Ipv6DnsMode,
 	type OutboundMode,
 	type ProxyMode,
 	type RoutingMode,
@@ -105,11 +106,31 @@ export function RoutingTab({
 						/>
 					</SettingRow>
 
+					<SettingRow label={tr('field.ipv6_dns_mode')} description={tr('field.ipv6_dns_mode_desc')}>
+						<ToggleGroup<Ipv6DnsMode>
+							value={cfg.ipv6_dns_mode ?? 'proxy_ipv4_only'}
+							onChange={ipv6_dns_mode => onChange({ ...cfg, ipv6_dns_mode })}
+							items={[
+								{ id: 'proxy_ipv4_only', label: tr('ipv6.proxy_ipv4_only') },
+								{ id: 'ipv4_only', label: tr('ipv6.ipv4_only') },
+								{ id: 'dual_stack', label: tr('ipv6.dual_stack') },
+							]}
+						/>
+					</SettingRow>
+
 					<SettingRow label={tr('field.proxy_router')} description={tr('field.proxy_router_desc')}>
 						<Switch
 							checked={cfg.proxy_router}
 							onChange={checked => onChange({ ...cfg, proxy_router: checked })}
 							ariaLabel={tr('field.proxy_router')}
+						/>
+					</SettingRow>
+
+					<SettingRow label={tr('field.allow_lan')} description={tr('field.allow_lan_desc')}>
+						<Switch
+							checked={Boolean(cfg.allow_lan)}
+							onChange={checked => onChange({ ...cfg, allow_lan: checked })}
+							ariaLabel={tr('field.allow_lan')}
 						/>
 					</SettingRow>
 
@@ -173,6 +194,46 @@ export function RoutingTab({
 							value={cfg.proxy_domains}
 							onInput={e =>
 								onChange({ ...cfg, proxy_domains: (e.target as HTMLTextAreaElement).value })
+							}
+						/>
+					</FormField>
+
+					<FormField
+						label={tr('field.direct_ips')}
+						hint={tr('field.ip_multiline_hint')}
+						error={
+							err?.field === 'direct_ips'
+								? tr(err.key, { ip: err.invalid ?? '' })
+								: undefined
+						}
+					>
+						<textarea
+							rows={3}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'223.5.5.5\n114.114.114.0/24'}
+							value={cfg.direct_ips ?? ''}
+							onInput={e =>
+								onChange({ ...cfg, direct_ips: (e.target as HTMLTextAreaElement).value })
+							}
+						/>
+					</FormField>
+
+					<FormField
+						label={tr('field.proxy_ips')}
+						hint={tr('field.ip_multiline_hint')}
+						error={
+							err?.field === 'proxy_ips'
+								? tr(err.key, { ip: err.invalid ?? '' })
+								: undefined
+						}
+					>
+						<textarea
+							rows={3}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'1.1.1.1\n149.154.160.0/20'}
+							value={cfg.proxy_ips ?? ''}
+							onInput={e =>
+								onChange({ ...cfg, proxy_ips: (e.target as HTMLTextAreaElement).value })
 							}
 						/>
 					</FormField>

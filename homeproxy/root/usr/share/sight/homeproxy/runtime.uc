@@ -294,6 +294,60 @@ function create_runtime(c, paths, storage, parser, renderer) {
 		return storage.load_config();
 	}
 
+	function is_valid_ipv4_cidr_token(v) {
+		let m = match(v, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(\/([0-9]{1,2}))?$/);
+		if (!m)
+			return false;
+		for (let i = 1; i <= 4; i++) {
+			if (int(m[i]) > 255)
+				return false;
+		}
+		if (m[6] != null && length(m[6]) > 0) {
+			let pfx = int(m[6]);
+			if (pfx < 0 || pfx > 32)
+				return false;
+		}
+		return true;
+	}
+
+	function is_valid_ipv6_cidr_token(v) {
+		let addr = v;
+		let slash = index(v, '/');
+		if (slash >= 0) {
+			if (rindex(v, '/') != slash)
+				return false;
+			addr = substr(v, 0, slash);
+			let pfx_str = substr(v, slash + 1);
+			if (!match(pfx_str, /^[0-9]{1,3}$/))
+				return false;
+			let pfx = int(pfx_str);
+			if (pfx < 0 || pfx > 128)
+				return false;
+		}
+		if (length(addr) == 0 || length(addr) > 45 || index(addr, ':') < 0)
+			return false;
+		if (!match(addr, /^[0-9a-fA-F:]+$/))
+			return false;
+		let parts = split(addr, '::');
+		if (length(parts) > 2)
+			return false;
+		let count_side = (side) => {
+			if (length(side) == 0)
+				return 0;
+			let segs = split(side, ':');
+			for (let seg in segs) {
+				if (!match(seg, /^[0-9a-fA-F]{1,4}$/))
+					return -1;
+			}
+			return length(segs);
+		};
+		if (length(parts) == 1)
+			return count_side(parts[0]) == 8;
+		let left = count_side(parts[0]);
+		let right = count_side(parts[1]);
+		return left >= 0 && right >= 0 && (left + right) < 8;
+	}
+
 	function validate_ipv4_cidr_list(raw) {
 		if (type(raw) != 'string' || length(trim(raw)) == 0)
 			return { ok: true, count: 0 };
@@ -302,18 +356,23 @@ function create_runtime(c, paths, storage, parser, renderer) {
 			let v = trim(item);
 			if (length(v) == 0)
 				continue;
-			let m = match(v, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(\/([0-9]{1,2}))?$/);
-			if (!m)
+			if (!is_valid_ipv4_cidr_token(v))
 				return { ok: false, invalid: v };
-			for (let i = 1; i <= 4; i++) {
-				if (int(m[i]) > 255)
-					return { ok: false, invalid: v };
-			}
-			if (m[6] != null && length(m[6]) > 0) {
-				let pfx = int(m[6]);
-				if (pfx < 0 || pfx > 32)
-					return { ok: false, invalid: v };
-			}
+			count += 1;
+		}
+		return { ok: true, count };
+	}
+
+	function validate_ip_cidr_list(raw) {
+		if (type(raw) != 'string' || length(trim(raw)) == 0)
+			return { ok: true, count: 0 };
+		let count = 0;
+		for (let item in split(raw, /[[:space:],;]+/)) {
+			let v = trim(item);
+			if (length(v) == 0)
+				continue;
+			if (!is_valid_ipv4_cidr_token(v) && !is_valid_ipv6_cidr_token(v))
+				return { ok: false, invalid: v };
 			count += 1;
 		}
 		return { ok: true, count };
@@ -331,6 +390,14 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				c.fail_json('invalid_input', 'Domestic DNS must be a valid IP or DoH/DoT URL');
 			if (type(merged.dns_remote) != 'string' || length(trim(merged.dns_remote)) == 0 || match(merged.dns_remote, /[[:space:][:cntrl:]]/))
 				c.fail_json('invalid_input', 'Remote DNS must be a valid IP or DoH/DoT URL');
+			if (merged.ipv6_dns_mode != null && merged.ipv6_dns_mode != 'proxy_ipv4_only' && merged.ipv6_dns_mode != 'ipv4_only' && merged.ipv6_dns_mode != 'dual_stack')
+				c.fail_json('invalid_input', 'Invalid ipv6_dns_mode');
+			let direct_ip_chk = validate_ip_cidr_list(merged.direct_ips || '');
+			if (!direct_ip_chk.ok)
+				c.fail_json('invalid_input', 'Invalid direct IP/CIDR entry: ' + direct_ip_chk.invalid);
+			let proxy_ip_chk = validate_ip_cidr_list(merged.proxy_ips || '');
+			if (!proxy_ip_chk.ok)
+				c.fail_json('invalid_input', 'Invalid proxy IP/CIDR entry: ' + proxy_ip_chk.invalid);
 			if (merged.device_mode == 'whitelist' || merged.device_mode == 'blacklist') {
 				let chk = validate_ipv4_cidr_list(merged.device_ips || '');
 				if (!chk.ok)

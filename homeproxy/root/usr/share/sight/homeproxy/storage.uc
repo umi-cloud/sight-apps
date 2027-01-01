@@ -7,6 +7,7 @@ import * as fs from 'fs';
 const ALLOWED_ROUTING = { gfwlist: true, global: true, bypass_cn: true, direct: true };
 const ALLOWED_PROXY = { redirect_tproxy: true, tun: true };
 const ALLOWED_OUTBOUND_MODE = { manual: true, urltest: true };
+const ALLOWED_IPV6_DNS = { proxy_ipv4_only: true, ipv4_only: true, dual_stack: true };
 const ALLOWED_TYPES = { vless: true, vmess: true, trojan: true, shadowsocks: true, hysteria2: true };
 const ALLOWED_SEC = { '': true, tls: true, reality: true, none: true };
 const ALLOWED_TRANS = { tcp: true, ws: true, grpc: true, httpupgrade: true };
@@ -22,6 +23,8 @@ function create_storage(c, paths) {
 			routing_mode: 'bypass_cn',
 			proxy_mode: 'redirect_tproxy',
 			proxy_router: true,
+			allow_lan: false,
+			ipv6_dns_mode: 'proxy_ipv4_only',
 			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
@@ -33,6 +36,8 @@ function create_storage(c, paths) {
 			dns_remote: 'https://1.1.1.1/dns-query',
 			direct_domains: '',
 			proxy_domains: '',
+			direct_ips: '',
+			proxy_ips: '',
 			device_mode: 'all',
 			device_ips: '',
 			sub_schedule: 'off',
@@ -55,6 +60,10 @@ function create_storage(c, paths) {
 			d.proxy_mode = raw.proxy_mode;
 		if (type(raw.proxy_router) == 'bool')
 			d.proxy_router = raw.proxy_router;
+		if (type(raw.allow_lan) == 'bool')
+			d.allow_lan = raw.allow_lan;
+		if (type(raw.ipv6_dns_mode) == 'string' && ALLOWED_IPV6_DNS[raw.ipv6_dns_mode])
+			d.ipv6_dns_mode = raw.ipv6_dns_mode;
 		if (type(raw.block_quic) == 'bool')
 			d.block_quic = raw.block_quic;
 		if (type(raw.outbound_type) == 'string' && ALLOWED_TYPES[raw.outbound_type])
@@ -80,6 +89,10 @@ function create_storage(c, paths) {
 			d.direct_domains = raw.direct_domains;
 		if (type(raw.proxy_domains) == 'string')
 			d.proxy_domains = raw.proxy_domains;
+		if (type(raw.direct_ips) == 'string')
+			d.direct_ips = raw.direct_ips;
+		if (type(raw.proxy_ips) == 'string')
+			d.proxy_ips = raw.proxy_ips;
 		if (type(raw.device_mode) == 'string' && ALLOWED_DEV_MODE[raw.device_mode])
 			d.device_mode = raw.device_mode;
 		if (type(raw.device_ips) == 'string')
