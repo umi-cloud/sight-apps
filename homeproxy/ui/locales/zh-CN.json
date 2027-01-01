@@ -115,8 +115,6 @@
   "subs.synced": "已同步 {synced} 个订阅，导入 {imported} 个节点",
   "subs.updated_at": "更新于 {time}",
   "subtitle": "管理 sing-box 代理节点、订阅链接、分流规则与局域网设备代理策略。",
-  "summary.memory": "内存占用",
-  "summary.rules": "分流规则集",
   "tab.devices": "设备",
   "tab.maintenance": "维护",
   "tab.nodes": "节点",

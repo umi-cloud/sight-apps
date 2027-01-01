@@ -115,8 +115,6 @@
   "subs.synced": "Synced {synced} subscription(s), imported {imported} node(s)",
   "subs.updated_at": "Updated {time}",
   "subtitle": "Manage sing-box proxy nodes, subscriptions, routing rules, and LAN device policies.",
-  "summary.memory": "Memory",
-  "summary.rules": "Rulesets",
   "tab.devices": "Devices",
   "tab.maintenance": "Maintenance",
   "tab.nodes": "Nodes",

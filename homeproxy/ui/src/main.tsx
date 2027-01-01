@@ -9,14 +9,12 @@ import {
 	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
-	StatCard,
 	StatusHero,
 	Tabs,
 	createAppApi,
 	createTranslator,
 	errorText,
 	formatBytes,
-	formatNumber,
 	pushToast,
 	useBusySet,
 	useDraftConfig,
@@ -28,18 +26,13 @@ import {
 } from '@sight/sdk';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
-	CpuIcon,
-	FileListIcon,
 	GlobeIcon,
-	LayersIcon,
 	PlayIcon,
 	RefreshIcon,
-	RouteIcon,
 	SquareIcon,
 } from './icons';
 import {
 	formatDurationShort,
-	splitValueUnit,
 	validateHomeProxyConfig,
 	type DiagnoseCheck,
 	type HomeProxyConfig,
@@ -495,7 +488,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 			{error != null && <ErrorBanner error={error} onRetry={() => void loadAll(false)} />}
 
-			{loading && !status && <PageSkeleton cards={4} />}
+			{loading && !status && <PageSkeleton cards={2} />}
 
 			{status && (
 				<div class="space-y-3">
@@ -503,19 +496,20 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 						tone={status.running ? 'success' : 'neutral'}
 						icon={<GlobeIcon />}
 						title={status.running ? tr('status.running') : tr('status.stopped')}
-						badge={tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy'])}
+						badge={tr(ROUTING_MODE_KEYS[status.routing_mode])}
 						subtitle={
 							!canStart && !status.running
 								? tr('status.add_node_first')
 								: [
 										activeNodeLabel ? tr('status.active_node', { name: activeNodeLabel }) : '',
+										tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy']),
+										status.running && status.rss_bytes > 0
+											? formatBytes(status.rss_bytes)
+											: '',
 										status.running && status.uptime_secs > 0
 											? tr('status.uptime', { duration: formatDurationShort(status.uptime_secs) })
 											: '',
-										status.running && status.pid > 0 ? `PID ${status.pid}` : '',
-										!status.running
-											? tr('status.rules_count', { count: status.rules_count })
-											: '',
+										tr('status.rules_count', { count: status.rules_count }),
 									]
 										.filter(Boolean)
 										.join(' · ')
@@ -582,38 +576,6 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								{tr('status.rules_missing_desc')}
 							</Callout>
 						)}
-
-					{(() => {
-						const mem =
-							status.running && status.rss_bytes > 0
-								? splitValueUnit(formatBytes(status.rss_bytes))
-								: { value: '—' };
-						return (
-							<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-								<StatCard
-									label={tr('field.routing_mode')}
-									value={tr(ROUTING_MODE_KEYS[status.routing_mode])}
-									icon={<RouteIcon />}
-								/>
-								<StatCard
-									label={tr('summary.memory')}
-									value={mem.value}
-									unit={mem.unit}
-									icon={<CpuIcon />}
-								/>
-								<StatCard
-									label={tr('section.nodes')}
-									value={formatNumber(nodes.length)}
-									icon={<LayersIcon />}
-								/>
-								<StatCard
-									label={tr('summary.rules')}
-									value={formatNumber(status.rules_count)}
-									icon={<FileListIcon />}
-								/>
-							</div>
-						);
-					})()}
 				</div>
 			)}
 

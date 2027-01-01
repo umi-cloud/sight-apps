@@ -108,15 +108,6 @@ export function validateHomeProxyConfig(cfg: HomeProxyConfig): string | null {
 	return null;
 }
 
-/** 将形如 "18.4 MiB" 的带单位文本拆分为数值与单位，供 StatCard 分别渲染主数字与小号单位。 */
-export function splitValueUnit(formatted: string): { value: string; unit?: string } {
-	const trimmed = formatted.trim();
-	const idx = trimmed.indexOf(' ');
-	if (idx <= 0) return { value: trimmed };
-	const unit = trimmed.slice(idx + 1).trim();
-	return unit ? { value: trimmed.slice(0, idx), unit } : { value: trimmed };
-}
-
 /** 将秒数格式化为紧凑运行时长（如 45s、12m、2h 15m、3d 4h）。 */
 export function formatDurationShort(secs: number): string {
 	if (!Number.isFinite(secs) || secs <= 0) return '—';

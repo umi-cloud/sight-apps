@@ -14,7 +14,6 @@ import {
 	filterNodes,
 	formatDurationShort,
 	parseShareLink,
-	splitValueUnit,
 	validateHomeProxyConfig,
 	type HomeProxyConfig,
 	type HomeProxyNode,
@@ -81,7 +80,6 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			'error.invalid_port',
 		);
 		expect(validateHomeProxyConfig({ ...base, server: 'edge.example.com' })).toBeNull();
-		expect(splitValueUnit('18.4 MiB')).toEqual({ value: '18.4', unit: 'MiB' });
 		expect(formatDurationShort(0)).toBe('—');
 		expect(formatDurationShort(45)).toBe('45s');
 		expect(formatDurationShort(3725)).toBe('1h 2m');
