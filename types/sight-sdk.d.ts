@@ -137,11 +137,14 @@ declare module '@sight/sdk' {
 	}): JSX.Element;
 
 	export function SecretInput(props: {
+		id?: string;
 		value: string;
 		placeholder?: string;
 		mono?: boolean;
 		required?: boolean;
 		minLength?: number;
+		maxLength?: number;
+		autoComplete?: string;
 		disabled?: boolean;
 		onInput: (value: string) => void;
 	}): JSX.Element;
@@ -151,6 +154,7 @@ declare module '@sight/sdk' {
 		hint?: string;
 		error?: string;
 		asGroup?: boolean;
+		htmlFor?: string;
 		children: ComponentChildren;
 	}): JSX.Element;
 
@@ -167,6 +171,7 @@ declare module '@sight/sdk' {
 		placeholder?: string;
 		disabled?: boolean;
 		mono?: boolean;
+		validate?: (value: string) => string | null;
 	}): JSX.Element;
 
 	export interface TabItem {
@@ -241,8 +246,12 @@ declare module '@sight/sdk' {
 		title: string;
 		badge?: ComponentChildren;
 		dirty?: boolean;
+		error?: string | null;
+		onClearError?: () => void;
 		onClose: () => void;
-		footer?: ComponentChildren;
+		footer?:
+			| ComponentChildren
+			| ((actions: { requestClose: () => void }) => ComponentChildren);
 		children: ComponentChildren;
 	}): JSX.Element;
 
@@ -253,6 +262,7 @@ declare module '@sight/sdk' {
 		confirmLabel: string;
 		tone?: 'danger' | 'warning';
 		busy?: boolean;
+		error?: string | null;
 		onCancel: () => void;
 		onConfirm: () => void;
 	}): JSX.Element | null;

@@ -14,7 +14,15 @@ declare module '@sight/sdk/lib' {
 
 	export function isValidAppId(id: string): boolean;
 	export function isValidIpv4(ip: string): boolean;
+	export function isValidIpv6(ip: string): boolean;
+	export function isValidIp(ip: string): boolean;
+	export function isValidCidr(raw: string, family?: 'ipv4' | 'ipv6' | 'any'): boolean;
+	export function isValidIpOrCidr(raw: string, family?: 'ipv4' | 'ipv6' | 'any'): boolean;
 	export function isValidMac(mac: string): boolean;
+	export function isValidPort(val: string | number): boolean;
+	export function isValidPortSpec(raw: string): boolean;
+	export function isValidHostname(raw: string): boolean;
+	export function isValidUciName(raw: string): boolean;
 	export function formatBytes(bytes: number): string;
 	export function formatRateBps(bps: number): string;
 	export function classifyApiError(err: unknown): ErrorCategory;
