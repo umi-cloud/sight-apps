@@ -21,6 +21,7 @@ function create_storage(c, paths) {
 			outbound_mode: 'manual',
 			routing_mode: 'bypass_cn',
 			proxy_mode: 'redirect_tproxy',
+			proxy_router: true,
 			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
@@ -52,6 +53,8 @@ function create_storage(c, paths) {
 			d.routing_mode = raw.routing_mode;
 		if (type(raw.proxy_mode) == 'string' && ALLOWED_PROXY[raw.proxy_mode])
 			d.proxy_mode = raw.proxy_mode;
+		if (type(raw.proxy_router) == 'bool')
+			d.proxy_router = raw.proxy_router;
 		if (type(raw.block_quic) == 'bool')
 			d.block_quic = raw.block_quic;
 		if (type(raw.outbound_type) == 'string' && ALLOWED_TYPES[raw.outbound_type])

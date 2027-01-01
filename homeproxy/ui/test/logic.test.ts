@@ -42,6 +42,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			outbound_mode: 'manual',
 			routing_mode: 'gfwlist',
 			proxy_mode: 'redirect_tproxy',
+			proxy_router: true,
 			block_quic: true,
 			outbound_type: 'vless',
 			server: '',
@@ -91,6 +92,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		expect(isRoutingDirty(base, { ...base, device_mode: 'whitelist' })).toBe(false);
 		expect(isDevicesDirty(base, { ...base, device_mode: 'whitelist' })).toBe(true);
 		expect(isRoutingDirty(base, { ...base, proxy_mode: 'tun' })).toBe(true);
+		expect(isRoutingDirty(base, { ...base, proxy_router: false })).toBe(true);
 		expect(isDevicesDirty(base, { ...base, proxy_mode: 'tun' })).toBe(false);
 
 		const sampleNodes: HomeProxyNode[] = [
@@ -342,16 +344,24 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('ip daddr @cn_ipv4 return');
 			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
 			expect(nftText).toContain('meta nfproto != ipv4 return');
-			// TCP 走 dstnat redirect :7892，UDP 走 mangle tproxy :7893
+			// TCP 走 dstnat redirect :7892，路由器本机 TCP 出站走 output_redirect :7892，UDP 走 mangle tproxy :7893
 			expect(nftText).toContain('chain tcp_redirect');
+			expect(nftText).toContain('chain output_redirect');
+			expect(nftText).toContain('type nat hook output priority dstnat - 5; policy accept;');
 			expect(nftText).toContain('meta nfproto ipv4 meta l4proto tcp redirect to :7892');
 			expect(nftText).toContain(
 				'meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept',
 			);
-			// 设备白名单含 CIDR 且同时作用于 dns_redirect、tcp_redirect 与 prerouting 三条链
+			// 设备白名单含 CIDR 且同时作用于 dns_redirect、tcp_redirect 与 prerouting 三条 LAN 链（不限制本机 output_redirect）
 			const cidrMatches =
 				nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
 			expect(cidrMatches.length).toBe(3);
+
+			// 关闭 proxy_router 后不再生成 output_redirect 链
+			runExec('save-config', { proxy_router: false }, env);
+			const noRouterOut = JSON.parse(runExec('render', {}, env));
+			expect(fs.readFileSync(noRouterOut.nft_path, 'utf8')).not.toContain('chain output_redirect');
+			runExec('save-config', { proxy_router: true }, env);
 
 			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + 关闭 QUIC 阻断
 			runExec('save-config', { proxy_mode: 'tun', block_quic: false }, env);

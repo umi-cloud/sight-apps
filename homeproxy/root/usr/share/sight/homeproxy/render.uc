@@ -317,6 +317,12 @@ function create_renderer(c, paths, storage, parser) {
 			collect_server_ip(target.server);
 			has_valid_server = length(trim(target.server || '')) > 0;
 		}
+		// 将全部已保存节点的 IPv4 一并纳入直通绕过集合，防止本机 output 链拦截非活跃节点测速或造成回环
+		for (let n in nodes) {
+			if (length(server_ipv4s) >= 128)
+				break;
+			collect_server_ip(n.server);
+		}
 		push(outbounds, { type: 'direct', tag: 'direct' });
 
 		let direct_list = parse_csv_tokens(cfg.direct_domains);
@@ -548,9 +554,7 @@ function create_renderer(c, paths, storage, parser) {
 				push(nft_lines, '    elements = { ' + cn_raw + ' }');
 				push(nft_lines, '  }');
 			}
-			let append_bypass_rules = (lines) => {
-				push(lines, '    meta mark 0x100 return');
-				push(lines, lan_guard);
+			let append_common_dst_bypass = (lines) => {
 				push(lines, '    meta pkttype { broadcast, multicast } return');
 				push(lines, '    fib daddr type { local, broadcast, multicast } return');
 				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
@@ -558,10 +562,15 @@ function create_renderer(c, paths, storage, parser) {
 					push(lines, '    ip daddr ' + server_ipv4s[0] + ' return');
 				else if (length(server_ipv4s) > 1)
 					push(lines, '    ip daddr { ' + join(', ', server_ipv4s) + ' } return');
-				if (length(device_rule) > 0)
-					push(lines, trim(device_rule, '\n'));
 				if (use_cn_set)
 					push(lines, '    ip daddr @cn_ipv4 return');
+			};
+			let append_lan_bypass_rules = (lines) => {
+				push(lines, '    meta mark 0x100 return');
+				push(lines, lan_guard);
+				if (length(device_rule) > 0)
+					push(lines, trim(device_rule, '\n'));
+				append_common_dst_bypass(lines);
 			};
 			push(nft_lines, '  chain dns_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 10; policy accept;');
@@ -577,14 +586,25 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, '  }');
 			push(nft_lines, '  chain tcp_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 5; policy accept;');
-			append_bypass_rules(nft_lines);
+			append_lan_bypass_rules(nft_lines);
 			push(nft_lines, '    meta nfproto ipv4 tcp dport 53 return');
 			push(nft_lines, '    meta nfproto ipv4 meta l4proto tcp redirect to :7892');
 			push(nft_lines, '  }');
+			if (cfg.proxy_router !== false && cfg.routing_mode != 'direct') {
+				// 路由器本机 TCP 出站透明代理：让 dockerd 搜/拉镜像、curl、apk 等原生按分流规则走代理，
+				// sing-box 自身出站与节点测速均带 mark 0x100 严格绕过防回环
+				push(nft_lines, '  chain output_redirect {');
+				push(nft_lines, '    type nat hook output priority dstnat - 5; policy accept;');
+				push(nft_lines, '    meta mark 0x100 return');
+				append_common_dst_bypass(nft_lines);
+				push(nft_lines, '    meta nfproto ipv4 tcp dport 53 return');
+				push(nft_lines, '    meta nfproto ipv4 meta l4proto tcp redirect to :7892');
+				push(nft_lines, '  }');
+			}
 			push(nft_lines, '  chain prerouting {');
 			push(nft_lines, '    type filter hook prerouting priority mangle; policy accept;');
 			push(nft_lines, '    udp dport { 53, 67, 68, 546, 547 } return');
-			append_bypass_rules(nft_lines);
+			append_lan_bypass_rules(nft_lines);
 			push(nft_lines, '    meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 			push(nft_lines, '  }');
 		}

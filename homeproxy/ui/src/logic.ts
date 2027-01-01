@@ -47,6 +47,7 @@ export interface HomeProxyConfig {
 	outbound_mode: OutboundMode;
 	routing_mode: RoutingMode;
 	proxy_mode: ProxyMode;
+	proxy_router: boolean;
 	block_quic: boolean;
 	outbound_type: OutboundType;
 	server: string;
@@ -163,6 +164,7 @@ export function isRoutingDirty(saved: HomeProxyConfig | null, draft: HomeProxyCo
 		saved.outbound_mode !== draft.outbound_mode ||
 		saved.routing_mode !== draft.routing_mode ||
 		saved.proxy_mode !== draft.proxy_mode ||
+		saved.proxy_router !== draft.proxy_router ||
 		saved.block_quic !== draft.block_quic ||
 		saved.dns_domestic !== draft.dns_domestic ||
 		saved.dns_remote !== draft.dns_remote ||

@@ -67,6 +67,8 @@
   "field.proxy_domains": "Proxy Domains",
   "field.proxy_mode": "Proxy Mode",
   "field.proxy_mode_desc": "Uses TCP Redirect + UDP TProxy by default (hardware offload and Docker friendly), or a TUN interface.",
+  "field.proxy_router": "Proxy Router Outbound",
+  "field.proxy_router_desc": "Transparently route router-local TCP traffic (e.g. Docker image search/pull, curl, ruleset updates) via the output chain.",
   "field.routing_mode": "Routing Mode",
   "field.routing_mode_desc": "Choose how domestic and international traffic is routed.",
   "field.security": "Security",

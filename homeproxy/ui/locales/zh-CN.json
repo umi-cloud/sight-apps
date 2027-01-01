@@ -67,6 +67,8 @@
   "field.proxy_domains": "自定义代理域名",
   "field.proxy_mode": "透明代理模式",
   "field.proxy_mode_desc": "默认采用 TCP Redirect + UDP TProxy（兼顾硬件加速与 Docker 兼容），也可选用 TUN 虚拟网卡。",
+  "field.proxy_router": "代理路由器本机出站",
+  "field.proxy_router_desc": "通过 output 链让路由器自身 TCP 出站（如 Docker 搜/拉镜像、curl、规则更新）按分流规则透明走代理。",
   "field.routing_mode": "分流模式",
   "field.routing_mode_desc": "控制国内外与常见网站的默认分流策略。",
   "field.security": "传输安全",

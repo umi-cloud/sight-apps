@@ -223,6 +223,10 @@ function create_runtime(c, paths, storage, parser, renderer) {
 				let s = sock_mod.create(info.family, sock_mod.SOCK_STREAM | sock_mod.SOCK_NONBLOCK, info.protocol);
 				if (!s)
 					continue;
+				// 标记 SO_MARK=0x100 绕过本机 output_redirect，确保节点直连测速不被本地 :7892 误劫持
+				try {
+					s.setopt(sock_mod.SOL_SOCKET, 36, 256);
+				} catch (e) {}
 				let connected = s.connect(info.addr);
 				let ok = false;
 				if (connected) {

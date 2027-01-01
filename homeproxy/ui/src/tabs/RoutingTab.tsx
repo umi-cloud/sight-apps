@@ -105,6 +105,14 @@ export function RoutingTab({
 						/>
 					</SettingRow>
 
+					<SettingRow label={tr('field.proxy_router')} description={tr('field.proxy_router_desc')}>
+						<Switch
+							checked={cfg.proxy_router}
+							onChange={checked => onChange({ ...cfg, proxy_router: checked })}
+							ariaLabel={tr('field.proxy_router')}
+						/>
+					</SettingRow>
+
 					<SettingRow label={tr('field.block_quic')} description={tr('field.block_quic_desc')}>
 						<Switch
 							checked={cfg.block_quic}
