@@ -4,7 +4,7 @@
     {
       "id": "adblock-fast",
       "package": "sight-adblock-fast",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "sdk": 1,
       "minSdkMinor": 0,
       "mode": "exec",
@@ -23,7 +23,7 @@
     {
       "id": "docker",
       "package": "sight-docker",
-      "version": "2.2.0",
+      "version": "2.5.0",
       "sdk": 1,
       "minSdkMinor": 0,
       "mode": "uds",
@@ -42,7 +42,7 @@
     {
       "id": "homeproxy",
       "package": "sight-homeproxy",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "sdk": 1,
       "minSdkMinor": 0,
       "mode": "exec",
