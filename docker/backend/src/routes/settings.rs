@@ -7,7 +7,13 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::process::Command;
+
+const DEFAULT_DAEMON_JSON: &str = "/etc/docker/daemon.json";
+const OPENWRT_RUNTIME_DAEMON_JSON: &str = "/tmp/dockerd/daemon.json";
+const OPENWRT_DOCKERD_UCI: &str = "/etc/config/dockerd";
 
 #[derive(Deserialize)]
 pub struct SaveSettingsReq {
@@ -17,10 +23,64 @@ pub struct SaveSettingsReq {
     pub data_root: String,
 }
 
+/// 读取 daemon.json；在 OpenWrt 尚未创建 `/etc/docker/daemon.json` 时，
+/// 回退读取 `/etc/init.d/dockerd` 生成的 `/tmp/dockerd/daemon.json`，保留既有 data-root 与防火墙选项。
+async fn read_effective_daemon_json(path: &Path) -> Result<String, String> {
+    match store::read_optional_string(path.to_path_buf())
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        Some(s) => Ok(s),
+        None => {
+            if path == Path::new(DEFAULT_DAEMON_JSON) {
+                if let Ok(Some(s)) =
+                    store::read_optional_string(PathBuf::from(OPENWRT_RUNTIME_DAEMON_JSON)).await
+                {
+                    return Ok(s);
+                }
+            }
+            Ok("{}".into())
+        }
+    }
+}
+
+/// OpenWrt `/etc/init.d/dockerd` 默认由 `/etc/config/dockerd` 生成 `/tmp/dockerd/daemon.json`，
+/// 仅在设置了 `dockerd.globals.alt_config_file` 后才加载 `/etc/docker/daemon.json`。
+async fn sync_openwrt_alt_config_file(path: &Path) -> Result<(), String> {
+    if path != Path::new(DEFAULT_DAEMON_JSON) {
+        return Ok(());
+    }
+    let has_uci_cfg = tokio::task::spawn_blocking(|| Path::new(OPENWRT_DOCKERD_UCI).is_file())
+        .await
+        .unwrap_or(false);
+    if !has_uci_cfg {
+        return Ok(());
+    }
+    let set_status = Command::new("uci")
+        .args([
+            "set",
+            &format!("dockerd.globals.alt_config_file={DEFAULT_DAEMON_JSON}"),
+        ])
+        .status()
+        .await
+        .map_err(|e| format!("Failed to execute uci set: {e}"))?;
+    if !set_status.success() {
+        return Err("uci set dockerd.globals.alt_config_file failed".into());
+    }
+    let commit_status = Command::new("uci")
+        .args(["commit", "dockerd"])
+        .status()
+        .await
+        .map_err(|e| format!("Failed to execute uci commit: {e}"))?;
+    if !commit_status.success() {
+        return Err("uci commit dockerd failed".into());
+    }
+    Ok(())
+}
+
 pub async fn get_settings(State(state): State<Arc<DockerState>>) -> Response {
-    let raw = match store::read_optional_string(state.daemon_json_path.clone()).await {
-        Ok(Some(s)) => s,
-        Ok(None) => "{}".into(),
+    let raw = match read_effective_daemon_json(&state.daemon_json_path).await {
+        Ok(s) => s,
         Err(e) => {
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -102,10 +162,9 @@ pub async fn save_settings(
 
     let _guard = state.settings_lock.lock().await;
 
-    // 仅当文件不存在时初始化为空对象；若读取失败或原文件损坏则拒绝覆写，防止清空既有配置
-    let existing = match store::read_optional_string(state.daemon_json_path.clone()).await {
-        Ok(Some(s)) => s,
-        Ok(None) => "{}".into(),
+    // 仅当文件不存在时回退读取 OpenWrt 运行态配置或初始化为空对象；若原文件损坏则拒绝覆写
+    let existing = match read_effective_daemon_json(&state.daemon_json_path).await {
+        Ok(s) => s,
         Err(e) => {
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -160,6 +219,13 @@ pub async fn save_settings(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal_error",
             format!("Failed to write daemon.json: {e}"),
+        );
+    }
+    if let Err(e) = sync_openwrt_alt_config_file(&state.daemon_json_path).await {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("daemon.json saved, but failed to update OpenWrt UCI alt_config_file: {e}"),
         );
     }
 

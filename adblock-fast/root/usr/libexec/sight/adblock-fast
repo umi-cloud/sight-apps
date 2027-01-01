@@ -12,10 +12,15 @@ push(REQUIRE_SEARCH_PATH, lib_dir + '/*.uc');
 let c = require('common');
 let eng = require('engine').create_engine(c);
 
+const BODY_CMDS = {
+	'apply': true,
+	'toggle': true,
+	'pause': true,
+	'check-domain': true,
+};
+
 let cmd = ARGV[0] || '';
-let body = {};
-if (cmd != 'update-lists' && cmd != 'reconcile-pause' && cmd != 'cleanup-runtime' && cmd != 'cleanup-uninstall')
-	body = c.read_stdin_json();
+let body = BODY_CMDS[cmd] ? c.read_stdin_json() : {};
 
 switch (cmd) {
 	case 'status':

@@ -40,10 +40,21 @@ let parser = require('parser').create_parser(c);
 let renderer = require('render').create_renderer(c, paths, storage, parser);
 let rt = require('runtime').create_runtime(c, paths, storage, parser, renderer);
 
+const BODY_CMDS = {
+	'save-config': true,
+	'save-sub-schedule': true,
+	'service': true,
+	'save-node': true,
+	'delete-node': true,
+	'select-node': true,
+	'save-subscription': true,
+	'delete-subscription': true,
+	'test-node': true,
+	'logs': true,
+};
+
 let cmd = ARGV[0] || '';
-let body = {};
-if (cmd != 'update-rules' && cmd != 'sync-subscriptions-stream' && cmd != 'render' && cmd != 'cleanup-uninstall')
-	body = c.read_stdin_json();
+let body = BODY_CMDS[cmd] ? c.read_stdin_json() : {};
 
 switch (cmd) {
 	case 'status':

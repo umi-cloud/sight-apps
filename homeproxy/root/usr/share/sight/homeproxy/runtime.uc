@@ -21,11 +21,24 @@ function create_runtime(c, paths, storage, parser, renderer) {
 	function notify_adblock_sync() {
 		if (paths.MOCK_MODE || getenv('SIGHT_SKIP_ADBLOCK_NOTIFY') == '1')
 			return;
-		if (c.is_executable(paths.ADBLOCK_BIN)) {
-			c.exec_capture([
-				'env', 'SIGHT_SKIP_HOMEPROXY_NOTIFY=1',
-				paths.ADBLOCK_BIN, 'sync'
-			], { quiet_stderr: true });
+		if (!c.is_executable(paths.ADBLOCK_BIN))
+			return;
+		let had_srs = fs.stat(paths.RULESET_DIR + '/adblock.srs') != null
+			|| fs.stat(paths.RULESET_DIR + '/adblock.json') != null;
+		c.exec_capture([
+			'env', 'SIGHT_SKIP_HOMEPROXY_NOTIFY=1',
+			paths.ADBLOCK_BIN, 'sync'
+		], { quiet_stderr: true });
+		let has_srs = fs.stat(paths.RULESET_DIR + '/adblock.srs') != null
+			|| fs.stat(paths.RULESET_DIR + '/adblock.json') != null;
+		if (!had_srs && has_srs && is_running()) {
+			let cfg = storage.load_config();
+			let nodes = storage.load_nodes();
+			if (cfg.enabled && cfg.adblock_ruleset) {
+				let r = renderer.render_and_write(cfg, nodes, false);
+				if (r.ok)
+					apply_service_state(true);
+			}
 		}
 	}
 

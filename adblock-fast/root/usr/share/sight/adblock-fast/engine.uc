@@ -131,11 +131,7 @@ function create_engine(c) {
 			return false;
 		if (MOCK_MODE)
 			return true;
-		// 实机环境避免 HomeProxy 已勾选 enabled 但无有效节点/未运行时让广告过滤两头落空
-		let has_server = (type(hp.server) == 'string' && length(trim(hp.server)) > 0);
-		let has_active = (type(hp.active_node) == 'string' && length(trim(hp.active_node)) > 0);
-		if (has_server || has_active)
-			return true;
+		// 实机环境以 sing-box 进程真实在跑为准，避免 HomeProxy 仅残留 enabled/active_node 导致广告过滤两头落空
 		let ps = c.exec_capture(['pidof', 'sing-box'], { quiet_stderr: true });
 		return ps.code == 0 && length(trim(ps.stdout)) > 0;
 	}
