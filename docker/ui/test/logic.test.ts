@@ -5,10 +5,16 @@ import {
 	formatShellArgs,
 	isImagePulled,
 	isRunningState,
+	isValidComposeProject,
 	isValidImageInput,
+	isValidIpv4,
+	isValidIpv4Cidr,
+	isValidMirrorUrl,
 	parseShellArgs,
 	primaryImageTag,
 	stripAnsi,
+	validateNetworkDraft,
+	validateSettingsDraft,
 	type DockerContainer,
 	type DockerContainerDetail,
 	type DockerImage,
@@ -100,5 +106,44 @@ describe('sight-docker logic', () => {
 		expect(isImagePulled([tagged], 'redis')).toBe(true);
 		expect(isImagePulled([tagged], 'jellyfin/jellyfin:latest')).toBe(false);
 		expect(stripAnsi('\x1b[32mhello\x1b[0m \x1b]0;title\x1b\\world\r\n')).toBe('hello world\n');
+	});
+
+	it('validates Compose project names, daemon settings, and network IPv4/CIDR fields', () => {
+		expect(isValidComposeProject('media_01-stack')).toBe(true);
+		expect(isValidComposeProject('Media')).toBe(false);
+		expect(isValidComposeProject('-bad')).toBe(false);
+
+		expect(isValidMirrorUrl('https://docker.1ms.run')).toBe(true);
+		expect(isValidMirrorUrl('ftp://mirror.test')).toBe(false);
+
+		expect(validateSettingsDraft('https://docker.1ms.run\n', '/mnt/disk/docker')).toBeNull();
+		expect(validateSettingsDraft('bad-mirror', '/mnt/disk/docker')).toEqual({
+			field: 'mirrorsText',
+			key: 'error.invalid_mirror_url',
+			invalid: 'bad-mirror',
+		});
+		expect(validateSettingsDraft('', 'relative/path')).toEqual({
+			field: 'dataRoot',
+			key: 'error.invalid_data_root',
+		});
+		expect(validateSettingsDraft('', '/mnt/../etc')).toEqual({
+			field: 'dataRoot',
+			key: 'error.invalid_data_root',
+		});
+
+		expect(isValidIpv4('172.28.0.1')).toBe(true);
+		expect(isValidIpv4('172.28.0.256')).toBe(false);
+		expect(isValidIpv4Cidr('172.28.0.0/16')).toBe(true);
+		expect(isValidIpv4Cidr('172.28.0.0/33')).toBe(false);
+		expect(validateNetworkDraft('', '')).toBeNull();
+		expect(validateNetworkDraft('172.28.0.0/16', '172.28.0.1')).toBeNull();
+		expect(validateNetworkDraft('172.28.0.1', '')).toEqual({
+			field: 'subnet',
+			key: 'error.invalid_subnet',
+		});
+		expect(validateNetworkDraft('172.28.0.0/16', 'not-an-ip')).toEqual({
+			field: 'gateway',
+			key: 'error.invalid_gateway',
+		});
 	});
 });

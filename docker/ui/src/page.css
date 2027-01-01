@@ -18,3 +18,8 @@
 	max-height: 14rem;
 	border-radius: 0;
 }
+
+.sight-input.sight-docker-shell-select {
+	width: auto;
+	height: 2rem;
+}

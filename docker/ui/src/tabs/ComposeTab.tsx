@@ -3,6 +3,7 @@ import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	BTN_PRIMARY_SM_CLS,
 	EmptyState,
 	FormField,
 	INPUT_CLS,
@@ -12,7 +13,12 @@ import {
 	type StreamTaskStatus,
 } from '@sight/sdk';
 import { StackIcon } from '../icons';
-import type { ContainerAction, DockerComposeFile, DockerComposeStack } from '../logic';
+import {
+	isValidComposeProject,
+	type ContainerAction,
+	type DockerComposeFile,
+	type DockerComposeStack,
+} from '../logic';
 
 interface ComposeTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -57,6 +63,12 @@ export function ComposeTab({
 }: ComposeTabProps) {
 	const fileSet = new Set(files.map(f => f.project));
 	const streaming = streamStatus === 'running';
+	const trimmedName = composeName.trim();
+	const nameError =
+		trimmedName !== '' && !isValidComposeProject(trimmedName)
+			? tr('error.invalid_compose_name')
+			: undefined;
+	const canSubmit = !busy && !streaming && trimmedName !== '' && !nameError && composeYaml.trim() !== '';
 
 	return (
 		<div class="space-y-4">
@@ -78,10 +90,13 @@ export function ComposeTab({
 								<tbody>
 									{stacks.map(st => {
 										const rowBusy = isBusy(`compose:${st.project}`) || streaming;
+										const servicesText = st.services.join(', ');
 										return (
 											<tr key={st.project}>
-												<td>
-													<div class="font-medium text-heading">{st.project}</div>
+												<td class="whitespace-nowrap">
+													<div class="max-w-[14rem] truncate font-medium text-heading" title={st.project}>
+														{st.project}
+													</div>
 													<div class="mt-0.5">
 														<span
 															class="sight-badge"
@@ -91,8 +106,11 @@ export function ComposeTab({
 														</span>
 													</div>
 												</td>
-												<td class="font-mono text-xs text-muted">
-													{st.services.join(', ') || '—'}
+												<td
+													class="max-w-[15rem] truncate font-mono text-xs text-muted"
+													title={servicesText}
+												>
+													{servicesText || '—'}
 												</td>
 												<td
 													class="max-w-xs truncate font-mono text-xs text-muted"
@@ -100,8 +118,8 @@ export function ComposeTab({
 												>
 													{st.working_dir || '—'}
 												</td>
-												<td class="text-right">
-													<div class="inline-flex flex-wrap justify-end gap-1">
+												<td class="whitespace-nowrap text-right">
+													<div class="inline-flex items-center gap-1">
 														<button
 															type="button"
 															disabled={rowBusy}
@@ -162,53 +180,10 @@ export function ComposeTab({
 				title={tr('compose.editor_title')}
 				icon={<StackIcon />}
 				actions={
-					<div class="flex flex-wrap gap-2">
-						{files.map(f => (
-							<div key={f.project} class="inline-flex items-center gap-1">
-								<button
-									type="button"
-									class={BTN_DEFAULT_SM_CLS}
-									onClick={() => {
-										onChangeName(f.project);
-										onChangeYaml(f.content);
-									}}
-								>
-									{f.project}
-								</button>
-								<button
-									type="button"
-									class={BTN_DANGER_GHOST_CLS}
-									aria-label={`${tr('action.remove')} ${f.project}`}
-									onClick={() => onDeleteFile(f.project)}
-								>
-									×
-								</button>
-							</div>
-						))}
-					</div>
-				}
-			>
-				<div class="space-y-3">
-					<FormField label={tr('compose.name')}>
-						<input
-							type="text"
-							class={`${INPUT_CLS} max-w-xs`}
-							value={composeName}
-							onInput={e => onChangeName((e.target as HTMLInputElement).value)}
-						/>
-					</FormField>
-					<FormField label={tr('compose.content')}>
-						<textarea
-							rows={8}
-							class={TEXTAREA_CLS}
-							value={composeYaml}
-							onInput={e => onChangeYaml((e.target as HTMLTextAreaElement).value)}
-						/>
-					</FormField>
-					<div class="flex justify-end gap-2">
+					<div class="flex flex-wrap items-center gap-2">
 						<button
 							type="button"
-							disabled={busy || streaming || !composeName.trim() || !composeYaml.trim()}
+							disabled={!canSubmit}
 							class={BTN_DEFAULT_CLS}
 							onClick={() => onSaveFile(false)}
 						>
@@ -216,15 +191,70 @@ export function ComposeTab({
 						</button>
 						<button
 							type="button"
-							disabled={
-								!daemonRunning || busy || streaming || !composeName.trim() || !composeYaml.trim()
-							}
+							disabled={!daemonRunning || !canSubmit}
 							class={BTN_PRIMARY_CLS}
 							onClick={() => onSaveFile(true)}
 						>
 							{tr('action.deploy')}
 						</button>
 					</div>
+				}
+			>
+				<div class="space-y-4">
+					{files.length > 0 && (
+						<div class="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-surface-muted p-3">
+							<span class="text-xs font-medium text-muted">{tr('compose.saved_files')}</span>
+							{files.map(f => {
+								const selected = trimmedName === f.project;
+								return (
+									<div key={f.project} class="inline-flex items-center gap-1">
+										<button
+											type="button"
+											class={selected ? BTN_PRIMARY_SM_CLS : BTN_DEFAULT_SM_CLS}
+											onClick={() => {
+												onChangeName(f.project);
+												onChangeYaml(f.content);
+											}}
+										>
+											{f.project}
+										</button>
+										<button
+											type="button"
+											class={BTN_DANGER_GHOST_CLS}
+											aria-label={`${tr('action.remove')} ${f.project}`}
+											onClick={() => onDeleteFile(f.project)}
+										>
+											×
+										</button>
+									</div>
+								);
+							})}
+						</div>
+					)}
+
+					<FormField
+						label={tr('compose.name')}
+						hint={tr('compose.name_hint')}
+						error={nameError}
+					>
+						<input
+							type="text"
+							class={`${INPUT_CLS} max-w-xs font-mono`}
+							placeholder="media"
+							value={composeName}
+							onInput={e => onChangeName((e.target as HTMLInputElement).value)}
+						/>
+					</FormField>
+
+					<FormField label={tr('compose.content')}>
+						<textarea
+							rows={8}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped'}
+							value={composeYaml}
+							onInput={e => onChangeYaml((e.target as HTMLTextAreaElement).value)}
+						/>
+					</FormField>
 				</div>
 			</SectionCard>
 		</div>

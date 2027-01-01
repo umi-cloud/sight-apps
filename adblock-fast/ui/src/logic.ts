@@ -132,11 +132,35 @@ export function mutateDomainLists(
 	};
 }
 
-export function validateCustomDomains(raw: string): string | null {
+export function findInvalidCustomDomain(raw: string): string | null {
 	for (const d of parseCustomDomains(raw)) {
 		if (!DOMAIN_RE.test(d)) {
-			return 'error.invalid_domain';
+			return d;
 		}
 	}
 	return null;
+}
+
+export function validateCustomDomains(raw: string): string | null {
+	return findInvalidCustomDomain(raw) ? 'error.invalid_domain' : null;
+}
+
+export function isSourcesDirty(saved: AdblockConfig | null, draft: AdblockConfig | null): boolean {
+	if (!saved || !draft) return false;
+	return saved.sources !== draft.sources;
+}
+
+export function isSettingsDirty(
+	saved: AdblockConfig | null,
+	draft: AdblockConfig | null,
+): boolean {
+	if (!saved || !draft) return false;
+	return (
+		saved.mode !== draft.mode ||
+		saved.force_dns !== draft.force_dns ||
+		saved.schedule !== draft.schedule ||
+		saved.schedule_hour !== draft.schedule_hour ||
+		saved.blocked_custom !== draft.blocked_custom ||
+		saved.allowed_custom !== draft.allowed_custom
+	);
 }

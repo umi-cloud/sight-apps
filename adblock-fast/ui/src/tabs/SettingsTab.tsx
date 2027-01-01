@@ -1,4 +1,5 @@
 import {
+	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	INPUT_CLS,
@@ -9,37 +10,67 @@ import {
 	ToggleGroup,
 } from '@sight/sdk';
 import { SlidersIcon } from '../icons';
-import type { AdblockConfig, AdblockMode, AdblockSchedule } from '../logic';
+import {
+	findInvalidCustomDomain,
+	type AdblockConfig,
+	type AdblockMode,
+	type AdblockSchedule,
+} from '../logic';
 
 interface SettingsTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	cfg: AdblockConfig;
 	dirty: boolean;
+	enabled: boolean;
 	busy: boolean;
 	onChange: (next: AdblockConfig) => void;
+	onDiscard: () => void;
 	onApply: () => void;
 }
 
-export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: SettingsTabProps) {
+export function SettingsTab({
+	tr,
+	cfg,
+	dirty,
+	enabled,
+	busy,
+	onChange,
+	onDiscard,
+	onApply,
+}: SettingsTabProps) {
+	const badBlocked = dirty ? findInvalidCustomDomain(cfg.blocked_custom) : null;
+	const badAllowed = dirty ? findInvalidCustomDomain(cfg.allowed_custom) : null;
+	const hasError = badBlocked != null || badAllowed != null;
+
 	return (
 		<SectionCard
 			title={tr('section.config')}
 			icon={<SlidersIcon />}
 			actions={
-				<div class="flex items-center gap-2">
+				<div class="flex flex-wrap items-center gap-2">
 					{dirty && (
-						<span class="sight-badge" data-tone="warning">
-							{tr('status.unsaved')}
-						</span>
+						<>
+							<span class="sight-badge" data-tone="warning">
+								{tr('status.unsaved')}
+							</span>
+							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
+								{tr('action.discard')}
+							</button>
+						</>
 					)}
-					<button type="button" disabled={busy} class={BTN_PRIMARY_CLS} onClick={onApply}>
-						{tr('action.apply')}
+					<button
+						type="button"
+						disabled={busy || !dirty || hasError}
+						class={BTN_PRIMARY_CLS}
+						onClick={onApply}
+					>
+						{tr(enabled ? 'action.apply' : 'action.save')}
 					</button>
 				</div>
 			}
 		>
-			<div class="space-y-4">
-				<div class="divide-y divide-border-subtle">
+			<div class="space-y-5">
+				<div>
 					<SettingRow label={tr('field.mode')} description={tr('field.mode_desc')}>
 						<ToggleGroup<AdblockMode>
 							value={cfg.mode}
@@ -52,7 +83,7 @@ export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: Setting
 						/>
 					</SettingRow>
 
-					<SettingRow label={tr('field.schedule')}>
+					<SettingRow label={tr('field.schedule')} description={tr('field.schedule_desc')}>
 						<div class="flex flex-wrap items-center gap-2">
 							<ToggleGroup<AdblockSchedule>
 								value={cfg.schedule}
@@ -70,7 +101,7 @@ export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: Setting
 										type="number"
 										min={0}
 										max={23}
-										class={`${INPUT_CLS} !w-20 tabular-nums`}
+										class={`${INPUT_CLS} sight-ab-hour-input font-mono tabular-nums`}
 										value={cfg.schedule_hour}
 										onInput={e =>
 											onChange({
@@ -87,7 +118,7 @@ export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: Setting
 						</div>
 					</SettingRow>
 
-					<SettingRow label={tr('field.force_dns')}>
+					<SettingRow label={tr('field.force_dns')} description={tr('field.force_dns_desc')}>
 						<Switch
 							checked={cfg.force_dns}
 							onChange={checked => onChange({ ...cfg, force_dns: checked })}
@@ -97,10 +128,15 @@ export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: Setting
 				</div>
 
 				<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
-					<FormField label={tr('field.blocked_custom')}>
+					<FormField
+						label={tr('field.blocked_custom')}
+						hint={tr('field.multiline_hint')}
+						error={badBlocked ? tr('error.invalid_domain_item', { domain: badBlocked }) : undefined}
+					>
 						<textarea
 							rows={3}
-							class={TEXTAREA_CLS}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'ads.example.com\ntracker.example.net'}
 							value={cfg.blocked_custom}
 							onInput={e =>
 								onChange({ ...cfg, blocked_custom: (e.target as HTMLTextAreaElement).value })
@@ -108,10 +144,15 @@ export function SettingsTab({ tr, cfg, dirty, busy, onChange, onApply }: Setting
 						/>
 					</FormField>
 
-					<FormField label={tr('field.allowed_custom')}>
+					<FormField
+						label={tr('field.allowed_custom')}
+						hint={tr('field.multiline_hint')}
+						error={badAllowed ? tr('error.invalid_domain_item', { domain: badAllowed }) : undefined}
+					>
 						<textarea
 							rows={3}
-							class={TEXTAREA_CLS}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder="api.example.com"
 							value={cfg.allowed_custom}
 							onInput={e =>
 								onChange({ ...cfg, allowed_custom: (e.target as HTMLTextAreaElement).value })

@@ -3,6 +3,7 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	Callout,
+	FormField,
 	INPUT_CLS,
 	SectionCard,
 } from '@sight/sdk';
@@ -24,7 +25,6 @@ interface DomainCheckTabProps {
 		domain: string,
 		action: 'block' | 'allow' | 'unallow',
 	) => Promise<CheckDomainResult | null>;
-	onError: (err: unknown) => void;
 }
 
 export function DomainCheckTab({
@@ -33,21 +33,22 @@ export function DomainCheckTab({
 	mutating,
 	onCheck,
 	onQuickAction,
-	onError,
 }: DomainCheckTabProps) {
 	const [checkInput, setCheckInput] = useState('');
+	const [inputError, setInputError] = useState<string | null>(null);
 	const [checking, setChecking] = useState(false);
 	const [checkResult, setCheckResult] = useState<CheckDomainResult | null>(null);
 
-	const runCheck = async () => {
+	const runCheck = async (e?: Event) => {
+		e?.preventDefault();
 		const target = checkInput.trim();
 		const invalid = validateSingleDomain(target);
 		if (invalid) {
-			onError(new Error(tr(invalid)));
+			setInputError(tr(invalid));
 			return;
 		}
+		setInputError(null);
 		setChecking(true);
-		onError(null);
 		try {
 			const res = await onCheck(target);
 			if (res) setCheckResult(res);
@@ -63,30 +64,31 @@ export function DomainCheckTab({
 
 	return (
 		<SectionCard title={tr('section.check')} icon={<SearchIcon />}>
-			<div class="space-y-3">
-				<div class="flex flex-wrap items-center gap-2">
-					<input
-						type="text"
-						class={`${INPUT_CLS} max-w-md flex-1`}
-						value={checkInput}
-						placeholder={tr('check.placeholder')}
-						onInput={e => setCheckInput((e.target as HTMLInputElement).value)}
-						onKeyDown={e => {
-							if (e.key === 'Enter') {
-								e.preventDefault();
-								void runCheck();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						disabled={checking || checkInput.trim() === ''}
-						class={BTN_PRIMARY_CLS}
-						onClick={() => void runCheck()}
-					>
-						{tr('action.check')}
-					</button>
-				</div>
+			<div class="space-y-4">
+				<form onSubmit={e => void runCheck(e)} class="max-w-xl">
+					<FormField label={tr('field.check_domain')} error={inputError ?? undefined} asGroup>
+						<div class="flex items-center gap-2">
+							<input
+								type="text"
+								class={`${INPUT_CLS} flex-1 font-mono`}
+								value={checkInput}
+								placeholder={tr('check.placeholder')}
+								onInput={e => {
+									setCheckInput((e.target as HTMLInputElement).value);
+									if (inputError) setInputError(null);
+								}}
+							/>
+							<button
+								type="submit"
+								disabled={checking || checkInput.trim() === ''}
+								class={`${BTN_PRIMARY_CLS} shrink-0`}
+							>
+								{tr('action.check')}
+							</button>
+						</div>
+					</FormField>
+				</form>
+
 				{checkResult && (
 					<Callout
 						tone={

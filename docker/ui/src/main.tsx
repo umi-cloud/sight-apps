@@ -39,8 +39,10 @@ import {
 } from './icons';
 import {
 	detailToCreateDraft,
+	isValidComposeProject,
 	isValidImageInput,
 	primaryImageTag,
+	validateSettingsDraft,
 	type ContainerAction,
 	type CreateContainerDraft,
 	type DockerComposeFile,
@@ -91,6 +93,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		dirty: settingsDirty,
 		syncFromServer: syncSettings,
 		setDraft: setSettingsDraft,
+		resetDraft: resetSettingsDraft,
 		markSaved: markSettingsSaved,
 	} = useDraftConfig<SettingsDraft>();
 
@@ -445,7 +448,11 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const handleSaveCompose = (deployAfter: boolean) =>
 		busy.runBusy('compose:save', async () => {
 			const project = composeName.trim();
-			if (!project || !composeYaml.trim()) return;
+			if (!isValidComposeProject(project)) {
+				setError(new Error(tr('error.invalid_compose_name')));
+				return;
+			}
+			if (!composeYaml.trim()) return;
 			setError(null);
 			try {
 				await api.request('/compose/files', {
@@ -466,6 +473,12 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 	const handleSaveSettings = () =>
 		busy.runBusy('settings', async () => {
 			const cur = settingsDraft ?? { mirrorsText: '', dataRoot: '' };
+			const err = validateSettingsDraft(cur.mirrorsText, cur.dataRoot);
+			if (err) {
+				const msg = err.invalid ? tr(err.key, { url: err.invalid }) : tr(err.key);
+				setError(new Error(msg));
+				return;
+			}
 			const mirrors = cur.mirrorsText
 				.split('\n')
 				.map(s => s.trim())
@@ -494,7 +507,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		await busy.runBusy('create-network', async () => {
 			setError(null);
 			try {
-				await api.request('/networks', { method: 'POST', body: payload });
+				await api.request('/networks', {
+					method: 'POST',
+					body: {
+						name: payload.name.trim(),
+						driver: payload.driver.trim() || 'bridge',
+						subnet: payload.subnet.trim(),
+						gateway: payload.gateway.trim(),
+					},
+				});
 				pushToast(tr('networks.created'), 'success');
 				ok = true;
 				await loadCurrent(false);
@@ -514,7 +535,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		await busy.runBusy('create-volume', async () => {
 			setError(null);
 			try {
-				await api.request('/volumes', { method: 'POST', body: payload });
+				await api.request('/volumes', {
+					method: 'POST',
+					body: {
+						name: payload.name.trim(),
+						driver: payload.driver.trim() || 'local',
+					},
+				});
 				pushToast(tr('volumes.created'), 'success');
 				ok = true;
 				await loadCurrent(false);
@@ -791,6 +818,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							dirty={settingsDirty}
 							busy={busy.isBusy('settings')}
 							onChange={setSettingsDraft}
+							onDiscard={resetSettingsDraft}
 							onSave={() => void handleSaveSettings()}
 						/>
 					)}

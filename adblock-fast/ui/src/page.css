@@ -5,3 +5,7 @@
 .sight-ab-source-row:hover {
 	background: var(--table-row-hover);
 }
+
+.sight-input.sight-ab-hour-input {
+	width: 5.5rem;
+}

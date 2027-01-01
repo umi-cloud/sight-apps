@@ -60,12 +60,14 @@ export function CreateContainerDrawer({
 	onSubmit,
 }: CreateContainerDrawerProps) {
 	const [draft, setDraft] = useState<CreateContainerDraft>(initialDraft);
-	const [localError, setLocalError] = useState<string | null>(null);
+	const [imageError, setImageError] = useState<string | null>(null);
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
 		setDraft(initialDraft);
-		setLocalError(null);
+		setImageError(null);
+		setSubmitError(null);
 	}, [open, initialDraft]);
 
 	const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
@@ -73,12 +75,11 @@ export function CreateContainerDrawer({
 	const handleSubmit = async () => {
 		const image = draft.image.trim();
 		if (!isValidImageInput(image)) {
-			const msg = tr('images.pull_invalid');
-			setLocalError(msg);
-			pushToast(msg, 'danger');
+			setImageError(tr('images.pull_invalid'));
 			return;
 		}
-		setLocalError(null);
+		setImageError(null);
+		setSubmitError(null);
 		try {
 			await onSubmit({
 				image,
@@ -102,7 +103,7 @@ export function CreateContainerDrawer({
 			});
 		} catch (err) {
 			const msg = errorText(err);
-			setLocalError(msg);
+			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}
 	};
@@ -119,111 +120,138 @@ export function CreateContainerDrawer({
 						{tr('common.close')}
 					</button>
 					<button
-						type="button"
+						type="submit"
+						form="docker-create-container-form"
 						disabled={busy || draft.image.trim() === ''}
 						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleSubmit()}
 					>
 						{tr('create.submit')}
 					</button>
 				</div>
 			}
 		>
-			<div class="space-y-3">
-				{localError && <Callout tone="danger">{localError}</Callout>}
-				<FormField label={tr('create.image')}>
-					<input
-						type="text"
-						class={INPUT_CLS}
-						value={draft.image}
-						onInput={e => {
-							setDraft({ ...draft, image: (e.target as HTMLInputElement).value });
-							setLocalError(null);
-						}}
-					/>
-				</FormField>
-				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-					<FormField label={tr('create.name')}>
+			<form
+				id="docker-create-container-form"
+				onSubmit={e => {
+					e.preventDefault();
+					void handleSubmit();
+				}}
+				class="space-y-4"
+			>
+				{submitError && <Callout tone="danger">{submitError}</Callout>}
+
+				<div class="space-y-3">
+					<h3 class="text-xs font-semibold text-muted">{tr('create.section_basic')}</h3>
+					<FormField label={tr('create.image')} error={imageError ?? undefined}>
 						<input
 							type="text"
-							class={INPUT_CLS}
-							value={draft.name}
-							onInput={e => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+							class={`${INPUT_CLS} font-mono`}
+							placeholder="nginx:alpine"
+							value={draft.image}
+							onInput={e => {
+								setDraft({ ...draft, image: (e.target as HTMLInputElement).value });
+								if (imageError) setImageError(null);
+							}}
 						/>
 					</FormField>
-					<FormField label={tr('create.restart')}>
-						<select
-							class={INPUT_CLS}
-							value={draft.restart_policy}
-							onChange={e =>
-								setDraft({ ...draft, restart_policy: (e.target as HTMLSelectElement).value })
-							}
-						>
-							<option value="unless-stopped">unless-stopped</option>
-							<option value="always">always</option>
-							<option value="on-failure">on-failure</option>
-							<option value="no">no</option>
-						</select>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<FormField label={tr('create.name')}>
+							<input
+								type="text"
+								class={`${INPUT_CLS} font-mono`}
+								placeholder="my-nginx"
+								value={draft.name}
+								onInput={e => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+							/>
+						</FormField>
+						<FormField label={tr('create.restart')}>
+							<select
+								class={INPUT_CLS}
+								value={draft.restart_policy}
+								onChange={e =>
+									setDraft({ ...draft, restart_policy: (e.target as HTMLSelectElement).value })
+								}
+							>
+								<option value="unless-stopped">unless-stopped</option>
+								<option value="always">always</option>
+								<option value="on-failure">on-failure</option>
+								<option value="no">no</option>
+							</select>
+						</FormField>
+					</div>
+				</div>
+
+				<div class="space-y-3 border-t border-border-subtle pt-4">
+					<h3 class="text-xs font-semibold text-muted">{tr('create.section_runtime')}</h3>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<FormField label={tr('create.network_mode')}>
+							<select
+								class={INPUT_CLS}
+								value={draft.network_mode}
+								onChange={e =>
+									setDraft({ ...draft, network_mode: (e.target as HTMLSelectElement).value })
+								}
+							>
+								<option value="bridge">bridge</option>
+								<option value="host">host</option>
+								<option value="none">none</option>
+								{networks
+									.filter(n => !['bridge', 'host', 'none'].includes(n.name))
+									.map(n => (
+										<option key={n.id} value={n.name}>
+											{n.name} ({n.driver})
+										</option>
+									))}
+							</select>
+						</FormField>
+						<FormField label={tr('create.cmd')}>
+							<input
+								type="text"
+								class={`${INPUT_CLS} font-mono`}
+								placeholder='nginx -g "daemon off;"'
+								value={draft.cmd}
+								onInput={e => setDraft({ ...draft, cmd: (e.target as HTMLInputElement).value })}
+							/>
+						</FormField>
+					</div>
+					<Switch
+						checked={draft.privileged}
+						onChange={privileged => setDraft({ ...draft, privileged })}
+						label={tr('create.privileged')}
+					/>
+				</div>
+
+				<div class="space-y-3 border-t border-border-subtle pt-4">
+					<h3 class="text-xs font-semibold text-muted">{tr('create.section_storage_env')}</h3>
+					<FormField label={tr('create.ports')} hint={tr('create.multiline_hint')}>
+						<textarea
+							rows={2}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'8080:80/tcp\n8443:443/tcp'}
+							value={draft.ports}
+							onInput={e => setDraft({ ...draft, ports: (e.target as HTMLTextAreaElement).value })}
+						/>
+					</FormField>
+					<FormField label={tr('create.binds')} hint={tr('create.multiline_hint')}>
+						<textarea
+							rows={2}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder="/mnt/data:/data"
+							value={draft.binds}
+							onInput={e => setDraft({ ...draft, binds: (e.target as HTMLTextAreaElement).value })}
+						/>
+					</FormField>
+					<FormField label={tr('create.env')} hint={tr('create.multiline_hint')}>
+						<textarea
+							rows={3}
+							class={`${TEXTAREA_CLS} font-mono`}
+							placeholder={'TZ=Asia/Shanghai\nNODE_ENV=production'}
+							value={draft.env}
+							onInput={e => setDraft({ ...draft, env: (e.target as HTMLTextAreaElement).value })}
+						/>
 					</FormField>
 				</div>
-				<FormField label={tr('create.network_mode')}>
-					<select
-						class={INPUT_CLS}
-						value={draft.network_mode}
-						onChange={e =>
-							setDraft({ ...draft, network_mode: (e.target as HTMLSelectElement).value })
-						}
-					>
-						<option value="bridge">bridge</option>
-						<option value="host">host</option>
-						<option value="none">none</option>
-						{networks
-							.filter(n => !['bridge', 'host', 'none'].includes(n.name))
-							.map(n => (
-								<option key={n.id} value={n.name}>
-									{n.name} ({n.driver})
-								</option>
-							))}
-					</select>
-				</FormField>
-				<FormField label={tr('create.cmd')}>
-					<input
-						type="text"
-						class={`${INPUT_CLS} font-mono`}
-						value={draft.cmd}
-						onInput={e => setDraft({ ...draft, cmd: (e.target as HTMLInputElement).value })}
-					/>
-				</FormField>
-				<FormField label={tr('create.ports')}>
-					<textarea
-						rows={2}
-						class={TEXTAREA_CLS}
-						value={draft.ports}
-						onInput={e => setDraft({ ...draft, ports: (e.target as HTMLTextAreaElement).value })}
-					/>
-				</FormField>
-				<FormField label={tr('create.binds')}>
-					<textarea
-						rows={2}
-						class={TEXTAREA_CLS}
-						value={draft.binds}
-						onInput={e => setDraft({ ...draft, binds: (e.target as HTMLTextAreaElement).value })}
-					/>
-				</FormField>
-				<FormField label={tr('create.env')}>
-					<textarea
-						rows={3}
-						class={TEXTAREA_CLS}
-						value={draft.env}
-						onInput={e => setDraft({ ...draft, env: (e.target as HTMLTextAreaElement).value })}
-					/>
-				</FormField>
-				<Switch
-					checked={draft.privileged}
-					onChange={privileged => setDraft({ ...draft, privileged })}
-					label={tr('create.privileged')}
-				/>
-			</div>
+			</form>
 		</Drawer>
 	);
 }

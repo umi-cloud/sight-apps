@@ -6,6 +6,7 @@ import {
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
 	EmptyState,
+	FormField,
 	INPUT_CLS,
 	SectionCard,
 	SortableTh,
@@ -21,6 +22,7 @@ import {
 import { DiscIcon, SearchIcon } from '../icons';
 import {
 	isImagePulled,
+	isValidImageInput,
 	primaryImageTag,
 	type DockerImage,
 	type DockerImageSearchItem,
@@ -60,6 +62,7 @@ export function ImagesTab({
 	onRemoveImage,
 }: ImagesTabProps) {
 	const [imageQuery, setImageQuery] = useState('');
+	const [queryError, setQueryError] = useState<string | null>(null);
 	const [localSearch, setLocalSearch] = useState('');
 	const [imageSort, setImageSort] = useState<SortState<'tag' | 'size'>>({
 		key: 'tag',
@@ -83,41 +86,59 @@ export function ImagesTab({
 
 	const pulling = pullStatus === 'running';
 
+	const handlePullDirect = () => {
+		const target = imageQuery.trim();
+		if (!isValidImageInput(target)) {
+			setQueryError(tr('images.pull_invalid'));
+			return;
+		}
+		setQueryError(null);
+		onPullImage(target);
+	};
+
+	const handleSearch = (e?: Event) => {
+		e?.preventDefault();
+		const target = imageQuery.trim();
+		if (!target) return;
+		setQueryError(null);
+		onSearchMarket(target);
+	};
+
 	return (
 		<div class="space-y-4">
-			<SectionCard title={tr('market.search_title')} icon={<SearchIcon />}>
-				<div class="space-y-3">
-					<div class="flex flex-wrap gap-2">
-						<input
-							type="text"
-							class={`${INPUT_CLS} min-w-60 flex-1`}
-							value={imageQuery}
-							placeholder={tr('market.search_placeholder')}
-							onInput={e => setImageQuery((e.target as HTMLInputElement).value)}
-							onKeyDown={e => {
-								if (e.key === 'Enter') {
-									e.preventDefault();
-									onSearchMarket(imageQuery);
-								}
-							}}
-						/>
-						<button
-							type="button"
-							disabled={marketSearching || imageQuery.trim() === ''}
-							class={BTN_DEFAULT_CLS}
-							onClick={() => onSearchMarket(imageQuery)}
-						>
-							{marketSearching ? tr('market.searching') : tr('market.search_btn')}
-						</button>
-						<button
-							type="button"
-							disabled={pulling || imageQuery.trim() === ''}
-							class={BTN_PRIMARY_CLS}
-							onClick={() => onPullImage(imageQuery)}
-						>
-							{tr('action.pull')}
-						</button>
-					</div>
+			<SectionCard title={tr('market.search_title')} icon={<SearchIcon />} flush>
+				<div class="space-y-3 px-5 py-4">
+					<form onSubmit={e => handleSearch(e)}>
+						<FormField label={tr('market.query_label')} error={queryError ?? undefined} asGroup>
+							<div class="flex flex-wrap items-center gap-2">
+								<input
+									type="text"
+									class={`${INPUT_CLS} min-w-44 flex-1 font-mono`}
+									value={imageQuery}
+									placeholder={tr('market.search_placeholder')}
+									onInput={e => {
+										setImageQuery((e.target as HTMLInputElement).value);
+										if (queryError) setQueryError(null);
+									}}
+								/>
+								<button
+									type="submit"
+									disabled={marketSearching || imageQuery.trim() === ''}
+									class={`${BTN_DEFAULT_CLS} shrink-0`}
+								>
+									{marketSearching ? tr('market.searching') : tr('market.search_btn')}
+								</button>
+								<button
+									type="button"
+									disabled={pulling || imageQuery.trim() === ''}
+									class={`${BTN_PRIMARY_CLS} shrink-0`}
+									onClick={handlePullDirect}
+								>
+									{tr('action.pull')}
+								</button>
+							</div>
+						</FormField>
+					</form>
 
 					<StreamTaskPanel
 						status={pullStatus}
@@ -130,12 +151,14 @@ export function ImagesTab({
 						closeLabel={tr('action.clear')}
 						onClose={onClearPull}
 					/>
+				</div>
 
-					{marketResults !== null && (
-						<div class="sight-table-wrap rounded-lg border border-border-subtle">
-							{marketResults.length === 0 ? (
-								<EmptyState message={tr('market.no_results')} />
-							) : (
+				{marketResults !== null && (
+					<div class="border-t border-border-subtle">
+						{marketResults.length === 0 ? (
+							<EmptyState message={tr('market.no_results')} />
+						) : (
+							<div class="sight-table-wrap">
 								<table class="sight-table">
 									<thead>
 										<tr>
@@ -151,15 +174,20 @@ export function ImagesTab({
 											return (
 												<tr key={item.name}>
 													<td>
-														<div class="flex items-center gap-1.5">
-															<span class="font-mono font-medium text-heading">{item.name}</span>
+														<div class="flex max-w-[16rem] items-center gap-1.5">
+															<span
+																class="truncate font-mono font-medium text-heading"
+																title={item.name}
+															>
+																{item.name}
+															</span>
 															{item.is_official && (
-																<span class="sight-badge" data-tone="info">
+																<span class="sight-badge shrink-0" data-tone="info">
 																	{tr('market.official')}
 																</span>
 															)}
 															{pulled && (
-																<span class="sight-badge" data-tone="success">
+																<span class="sight-badge shrink-0" data-tone="success">
 																	{tr('market.pulled')}
 																</span>
 															)}
@@ -168,10 +196,10 @@ export function ImagesTab({
 													<td class="max-w-md truncate text-xs text-muted" title={item.description}>
 														{item.description || '—'}
 													</td>
-													<td class="text-right tabular-nums text-xs text-muted">
+													<td class="whitespace-nowrap text-right tabular-nums text-xs text-muted">
 														{formatNumber(item.star_count)}
 													</td>
-													<td class="text-right">
+													<td class="whitespace-nowrap text-right">
 														<button
 															type="button"
 															disabled={pulling}
@@ -186,10 +214,10 @@ export function ImagesTab({
 										})}
 									</tbody>
 								</table>
-							)}
-						</div>
-					)}
-				</div>
+							</div>
+						)}
+					</div>
+				)}
 			</SectionCard>
 
 			<SectionCard title={tr('tab.images')} icon={<DiscIcon />} flush>
@@ -234,12 +262,14 @@ export function ImagesTab({
 									const rowBusy = isBusy(`image:${img.id}`);
 									return (
 										<tr key={img.id}>
-											<td class="font-mono font-medium text-heading">{tag}</td>
-											<td class="font-mono text-xs text-muted">{img.short_id}</td>
-											<td class="text-right tabular-nums text-xs text-muted">
+											<td class="max-w-[16rem] truncate font-mono font-medium text-heading" title={tag}>
+												{tag}
+											</td>
+											<td class="whitespace-nowrap font-mono text-xs text-muted">{img.short_id}</td>
+											<td class="whitespace-nowrap text-right tabular-nums text-xs text-muted">
 												{formatBytes(img.size_bytes)}
 											</td>
-											<td class="text-right">
+											<td class="whitespace-nowrap text-right">
 												<div class="inline-flex items-center gap-1.5">
 													{img.repo_tags[0] && (
 														<button

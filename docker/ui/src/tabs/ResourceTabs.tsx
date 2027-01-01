@@ -69,14 +69,19 @@ export function VolumesTab({ tr, volumes, isBusy, onCreate, onRemove }: VolumesT
 						<tbody>
 							{visible.map(vol => (
 								<tr key={vol.name}>
-									<td class="font-mono font-medium text-heading">{vol.name}</td>
-									<td>
+									<td
+										class="max-w-[15rem] truncate font-mono font-medium text-heading"
+										title={vol.name}
+									>
+										{vol.name}
+									</td>
+									<td class="whitespace-nowrap">
 										<span class="sight-badge">{vol.driver}</span>
 									</td>
 									<td class="max-w-md truncate font-mono text-xs text-muted" title={vol.mountpoint}>
 										{vol.mountpoint || '—'}
 									</td>
-									<td class="text-right">
+									<td class="whitespace-nowrap text-right">
 										<button
 											type="button"
 											disabled={isBusy(`volume:${vol.name}`)}
@@ -154,15 +159,20 @@ export function NetworksTab({ tr, networks, isBusy, onCreate, onRemove }: Networ
 								const builtin = BUILTIN_NETWORKS.has(net.name);
 								return (
 									<tr key={net.id}>
-										<td class="font-medium text-heading">{net.name}</td>
-										<td>
+										<td
+											class="max-w-[14rem] truncate font-medium text-heading"
+											title={net.name}
+										>
+											{net.name}
+										</td>
+										<td class="whitespace-nowrap">
 											<span class="sight-badge">{net.driver}</span>
 										</td>
-										<td class="text-xs text-muted">{net.scope}</td>
-										<td class="text-right tabular-nums text-xs text-muted">
+										<td class="whitespace-nowrap text-xs text-muted">{net.scope}</td>
+										<td class="whitespace-nowrap text-right tabular-nums text-xs text-muted">
 											{net.containers_count}
 										</td>
-										<td class="text-right">
+										<td class="whitespace-nowrap text-right">
 											{!builtin && (
 												<button
 													type="button"

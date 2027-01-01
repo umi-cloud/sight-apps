@@ -5,6 +5,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runUcodeScriptAsync, runUcodeScriptSync } from '../../../shared/test/ucode';
 import {
+	findInvalidCustomDomain,
+	isSettingsDirty,
+	isSourcesDirty,
 	isValidSourceUrl,
 	joinSources,
 	mutateDomainLists,
@@ -12,6 +15,7 @@ import {
 	splitSources,
 	validateCustomDomains,
 	validateSingleDomain,
+	type AdblockConfig,
 } from '../src/logic';
 
 const SCRIPT = path.resolve(__dirname, '../../root/usr/libexec/sight/adblock-fast');
@@ -34,6 +38,23 @@ describe('sight-adblock-fast logic & ucode engine', () => {
 		expect(validateCustomDomains('ads.example.com, sub.domain.org')).toBeNull();
 		expect(validateCustomDomains('0.0.0.0')).toBe('error.invalid_domain');
 		expect(validateCustomDomains('invalid domain!')).toBe('error.invalid_domain');
+		expect(findInvalidCustomDomain('ads.example.com\nbad!host')).toBe('bad!host');
+		expect(findInvalidCustomDomain('ads.example.com\nok.test')).toBeNull();
+
+		const cfgBase: AdblockConfig = {
+			enabled: true,
+			mode: 'auto',
+			force_dns: false,
+			schedule: 'daily',
+			schedule_hour: 4,
+			sources: 'anti-ad,oisd-small',
+			blocked_custom: '',
+			allowed_custom: '',
+		};
+		expect(isSourcesDirty(cfgBase, { ...cfgBase, sources: 'anti-ad' })).toBe(true);
+		expect(isSettingsDirty(cfgBase, { ...cfgBase, sources: 'anti-ad' })).toBe(false);
+		expect(isSourcesDirty(cfgBase, { ...cfgBase, mode: 'dnsmasq' })).toBe(false);
+		expect(isSettingsDirty(cfgBase, { ...cfgBase, mode: 'dnsmasq' })).toBe(true);
 		expect(validateSingleDomain('ads.example.com')).toBeNull();
 		expect(validateSingleDomain('a.com, b.com')).toBe('error.invalid_domain');
 		expect(validateSingleDomain('0.0.0.0')).toBe('error.invalid_domain');

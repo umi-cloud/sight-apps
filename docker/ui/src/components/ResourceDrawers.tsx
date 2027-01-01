@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { BTN_DEFAULT_CLS, BTN_PRIMARY_CLS, Drawer, FormField, INPUT_CLS } from '@sight/sdk';
+import { validateNetworkDraft } from '../logic';
 
 interface CreateNetworkDrawerProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -34,7 +35,10 @@ export function CreateNetworkDrawer({
 		setGateway('');
 	}, [open]);
 
+	const netErr = validateNetworkDraft(subnet, gateway);
+
 	const handleSubmit = async () => {
+		if (name.trim() === '' || netErr != null) return;
 		const ok = await onSubmit({ name, driver, subnet, gateway });
 		if (ok) onClose();
 	};
@@ -51,21 +55,29 @@ export function CreateNetworkDrawer({
 						{tr('common.close')}
 					</button>
 					<button
-						type="button"
-						disabled={busy || name.trim() === ''}
+						type="submit"
+						form="docker-create-network-form"
+						disabled={busy || name.trim() === '' || netErr != null}
 						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleSubmit()}
 					>
 						{tr('networks.create')}
 					</button>
 				</div>
 			}
 		>
-			<div class="space-y-3">
+			<form
+				id="docker-create-network-form"
+				onSubmit={e => {
+					e.preventDefault();
+					void handleSubmit();
+				}}
+				class="space-y-3"
+			>
 				<FormField label={tr('networks.name')}>
 					<input
 						type="text"
-						class={INPUT_CLS}
+						class={`${INPUT_CLS} font-mono`}
+						placeholder="app-net"
 						value={name}
 						onInput={e => setName((e.target as HTMLInputElement).value)}
 					/>
@@ -81,25 +93,31 @@ export function CreateNetworkDrawer({
 						<option value="ipvlan">ipvlan</option>
 					</select>
 				</FormField>
-				<FormField label={tr('networks.subnet')}>
+				<FormField
+					label={tr('networks.subnet')}
+					error={netErr?.field === 'subnet' ? tr(netErr.key) : undefined}
+				>
 					<input
 						type="text"
-						class={INPUT_CLS}
+						class={`${INPUT_CLS} font-mono`}
 						value={subnet}
 						placeholder="172.28.0.0/16"
 						onInput={e => setSubnet((e.target as HTMLInputElement).value)}
 					/>
 				</FormField>
-				<FormField label={tr('networks.gateway')}>
+				<FormField
+					label={tr('networks.gateway')}
+					error={netErr?.field === 'gateway' ? tr(netErr.key) : undefined}
+				>
 					<input
 						type="text"
-						class={INPUT_CLS}
+						class={`${INPUT_CLS} font-mono`}
 						value={gateway}
 						placeholder="172.28.0.1"
 						onInput={e => setGateway((e.target as HTMLInputElement).value)}
 					/>
 				</FormField>
-			</div>
+			</form>
 		</Drawer>
 	);
 }
@@ -129,6 +147,7 @@ export function CreateVolumeDrawer({
 	}, [open]);
 
 	const handleSubmit = async () => {
+		if (name.trim() === '') return;
 		const ok = await onSubmit({ name, driver });
 		if (ok) onClose();
 	};
@@ -145,21 +164,29 @@ export function CreateVolumeDrawer({
 						{tr('common.close')}
 					</button>
 					<button
-						type="button"
+						type="submit"
+						form="docker-create-volume-form"
 						disabled={busy || name.trim() === ''}
 						class={BTN_PRIMARY_CLS}
-						onClick={() => void handleSubmit()}
 					>
 						{tr('volumes.create')}
 					</button>
 				</div>
 			}
 		>
-			<div class="space-y-3">
+			<form
+				id="docker-create-volume-form"
+				onSubmit={e => {
+					e.preventDefault();
+					void handleSubmit();
+				}}
+				class="space-y-3"
+			>
 				<FormField label={tr('volumes.name')}>
 					<input
 						type="text"
-						class={INPUT_CLS}
+						class={`${INPUT_CLS} font-mono`}
+						placeholder="app-data"
 						value={name}
 						onInput={e => setName((e.target as HTMLInputElement).value)}
 					/>
@@ -167,12 +194,13 @@ export function CreateVolumeDrawer({
 				<FormField label={tr('volumes.driver')}>
 					<input
 						type="text"
-						class={INPUT_CLS}
+						class={`${INPUT_CLS} font-mono`}
+						placeholder="local"
 						value={driver}
 						onInput={e => setDriver((e.target as HTMLInputElement).value)}
 					/>
 				</FormField>
-			</div>
+			</form>
 		</Drawer>
 	);
 }

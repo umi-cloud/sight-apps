@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import './page.css';
 import {
 	BTN_DEFAULT_CLS,
-	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	ErrorBanner,
 	PageHeader,
@@ -26,8 +25,10 @@ import {
 } from '@sight/sdk';
 import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
 import {
+	findInvalidCustomDomain,
+	isSettingsDirty,
+	isSourcesDirty,
 	mutateDomainLists,
-	validateCustomDomains,
 	type AdblockConfig,
 	type AdblockStatus,
 } from './logic';
@@ -47,9 +48,9 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const {
 		saved: savedCfg,
 		draft: cfg,
-		dirty,
 		syncFromServer,
 		setDraft,
+		resetDraft,
 		markSaved,
 	} = useDraftConfig<AdblockConfig>();
 	const [loading, setLoading] = useState(true);
@@ -116,6 +117,9 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 
 	const updating = streamStatus === 'running';
 	const lockMutations = updating || busy.anyBusy;
+	const sourcesDirty = isSourcesDirty(savedCfg, cfg);
+	const settingsDirty = isSettingsDirty(savedCfg, cfg);
+	const isEnabled = Boolean(status?.enabled ?? savedCfg?.enabled);
 
 	const handleToggle = () =>
 		busy.runBusy('toggle', async () => {
@@ -141,27 +145,79 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			}
 		});
 
-	const handleApply = () =>
+	const commitPatch = (patch: Partial<AdblockConfig>, otherDirty: boolean) =>
 		busy.runBusy('apply', async () => {
-			if (!cfg) return;
-			const badBlocked = validateCustomDomains(cfg.blocked_custom);
-			const badAllowed = validateCustomDomains(cfg.allowed_custom);
-			if (badBlocked || badAllowed) {
-				setError(new Error(tr(badBlocked ?? badAllowed!)));
-				return;
-			}
 			setError(null);
 			try {
-				const payload: AdblockConfig = { ...cfg, enabled: status?.enabled ?? cfg.enabled };
-				await api.action('apply', payload);
-				markSaved(payload);
-				pushToast(tr('status.applied'), 'success');
+				await api.action('apply', patch);
+				if (savedCfg) {
+					const nextSaved = { ...savedCfg, ...patch };
+					if (otherDirty) {
+						setDraft(prev => ({ ...prev, ...patch }));
+						syncFromServer(nextSaved, false);
+					} else {
+						markSaved(nextSaved);
+					}
+				}
+				pushToast(tr(isEnabled ? 'status.applied' : 'status.saved'), 'success');
 				await loadStatusOnly();
 			} catch (err) {
 				setError(err);
 				pushToast(errorText(err), 'danger');
 			}
 		});
+
+	const saveSources = () => {
+		if (!cfg) return;
+		return commitPatch({ sources: cfg.sources }, settingsDirty);
+	};
+
+	const saveSettings = () => {
+		if (!cfg) return;
+		const badBlocked = findInvalidCustomDomain(cfg.blocked_custom);
+		const badAllowed = findInvalidCustomDomain(cfg.allowed_custom);
+		if (badBlocked || badAllowed) {
+			setError(new Error(tr('error.invalid_domain_item', { domain: (badBlocked ?? badAllowed)! })));
+			return;
+		}
+		return commitPatch(
+			{
+				mode: cfg.mode,
+				force_dns: cfg.force_dns,
+				schedule: cfg.schedule,
+				schedule_hour: cfg.schedule_hour,
+				blocked_custom: cfg.blocked_custom,
+				allowed_custom: cfg.allowed_custom,
+			},
+			sourcesDirty,
+		);
+	};
+
+	const discardSources = () => {
+		if (!savedCfg) return;
+		if (!settingsDirty) {
+			resetDraft();
+			return;
+		}
+		setDraft(prev => ({ ...prev, sources: savedCfg.sources }));
+	};
+
+	const discardSettings = () => {
+		if (!savedCfg) return;
+		if (!sourcesDirty) {
+			resetDraft();
+			return;
+		}
+		setDraft(prev => ({
+			...prev,
+			mode: savedCfg.mode,
+			force_dns: savedCfg.force_dns,
+			schedule: savedCfg.schedule,
+			schedule_hour: savedCfg.schedule_hour,
+			blocked_custom: savedCfg.blocked_custom,
+			allowed_custom: savedCfg.allowed_custom,
+		}));
+	};
 
 	const handleCheckDomain = async (domain: string): Promise<CheckDomainResult | null> => {
 		try {
@@ -187,12 +243,14 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					blocked_custom: nextLists.blocked_custom,
 					allowed_custom: nextLists.allowed_custom,
 				});
-				if (!dirty) {
-					markSaved({ ...base, ...nextLists });
-				} else if (cfg) {
-					setDraft({ ...cfg, ...nextLists });
+				const nextSaved = { ...base, ...nextLists };
+				if (!sourcesDirty && !settingsDirty) {
+					markSaved(nextSaved);
+				} else {
+					setDraft(prev => ({ ...prev, ...nextLists }));
+					syncFromServer(nextSaved, false);
 				}
-				pushToast(tr('status.applied'), 'success');
+				pushToast(tr(isEnabled ? 'status.applied' : 'status.saved'), 'success');
 				await loadStatusOnly();
 				return await api.action<CheckDomainResult>('check_domain', { domain });
 			} catch (err) {
@@ -202,7 +260,25 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			}
 		});
 
-	const handleUpdateLists = () => {
+	const handleUpdateLists = async () => {
+		// 规则源有未保存勾选/新增时先落盘再拉取，避免按旧配置更新
+		if (sourcesDirty && cfg) {
+			try {
+				await api.action('apply', { sources: cfg.sources });
+				if (savedCfg) {
+					const nextSaved = { ...savedCfg, sources: cfg.sources };
+					if (settingsDirty) {
+						syncFromServer(nextSaved, false);
+					} else {
+						markSaved(nextSaved);
+					}
+				}
+			} catch (err) {
+				setError(err);
+				pushToast(errorText(err), 'danger');
+				return;
+			}
+		}
 		closeStreamRef.current?.();
 		streamTerminalRef.current = false;
 		setStreamStatus('running');
@@ -314,7 +390,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 									type="button"
 									disabled={lockMutations}
 									class={BTN_DEFAULT_CLS}
-									onClick={handleUpdateLists}
+									onClick={() => void handleUpdateLists()}
 								>
 									<DownloadIcon />
 									{tr('action.update_lists')}
@@ -330,11 +406,11 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											{tr('action.resume')}
 										</button>
 									) : (
-										<div class="inline-flex items-center gap-1">
+										<div class="inline-flex flex-wrap items-center gap-1.5">
 											<button
 												type="button"
 												disabled={lockMutations}
-												class={BTN_DEFAULT_SM_CLS}
+												class={BTN_DEFAULT_CLS}
 												onClick={() => void handlePause(5)}
 											>
 												{tr('action.pause_5')}
@@ -342,7 +418,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											<button
 												type="button"
 												disabled={lockMutations}
-												class={BTN_DEFAULT_SM_CLS}
+												class={BTN_DEFAULT_CLS}
 												onClick={() => void handlePause(15)}
 											>
 												{tr('action.pause_15')}
@@ -350,7 +426,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											<button
 												type="button"
 												disabled={lockMutations}
-												class={BTN_DEFAULT_SM_CLS}
+												class={BTN_DEFAULT_CLS}
 												onClick={() => void handlePause(30)}
 											>
 												{tr('action.pause_30')}
@@ -404,11 +480,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						<SourcesTab
 							tr={tr}
 							cfg={cfg}
-							dirty={dirty}
+							dirty={sourcesDirty}
+							enabled={isEnabled}
 							busy={lockMutations}
 							onChange={setDraft}
-							onApply={() => void handleApply()}
-							onError={setError}
+							onDiscard={discardSources}
+							onApply={() => void saveSources()}
 						/>
 					)}
 
@@ -416,10 +493,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						<SettingsTab
 							tr={tr}
 							cfg={cfg}
-							dirty={dirty}
+							dirty={settingsDirty}
+							enabled={isEnabled}
 							busy={lockMutations}
 							onChange={setDraft}
-							onApply={() => void handleApply()}
+							onDiscard={discardSettings}
+							onApply={() => void saveSettings()}
 						/>
 					)}
 
@@ -430,7 +509,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							mutating={lockMutations}
 							onCheck={handleCheckDomain}
 							onQuickAction={handleQuickDomainAction}
-							onError={setError}
 						/>
 					)}
 				</>

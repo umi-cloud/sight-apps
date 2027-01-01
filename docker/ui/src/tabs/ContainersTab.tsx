@@ -148,28 +148,33 @@ export function ContainersTab({
 								return (
 									<tr key={c.id}>
 										<td>
-											<div class="font-medium text-heading">{c.name}</div>
-											<div class="font-mono text-[11px] text-muted">
+											<div class="max-w-[14rem] truncate font-medium text-heading" title={c.name}>
+												{c.name}
+											</div>
+											<div class="max-w-[14rem] truncate font-mono text-xs text-muted">
 												{c.short_id}
 												{c.compose_project ? ` · ${c.compose_project}` : ''}
 											</div>
 										</td>
-										<td class="max-w-xs truncate font-mono text-xs text-text" title={c.image}>
+										<td class="max-w-[15rem] truncate font-mono text-xs text-text" title={c.image}>
 											{c.image}
 										</td>
-										<td>
+										<td class="whitespace-nowrap">
 											<span class="sight-badge" data-tone={containerStateTone(c.state)}>
 												{stateKey ? tr(stateKey) : c.state}
 											</span>
 											{c.status && (
-												<div class="mt-0.5 text-[11px] text-muted">{c.status}</div>
+												<div class="mt-0.5 text-xs text-muted">{c.status}</div>
 											)}
 										</td>
-										<td class="font-mono text-xs text-muted">
+										<td
+											class="max-w-[14rem] truncate font-mono text-xs text-muted"
+											title={c.ports.join(', ')}
+										>
 											{c.ports.length > 0 ? c.ports.join(', ') : '—'}
 										</td>
-										<td class="text-right">
-											<div class="inline-flex flex-wrap justify-end gap-1">
+										<td class="whitespace-nowrap text-right">
+											<div class="inline-flex items-center justify-end gap-1">
 												{running ? (
 													<>
 														<button

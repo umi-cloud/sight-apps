@@ -111,24 +111,24 @@ export function ContainerDetailDrawer({
 			{detail && (
 				<div class="space-y-4 text-xs">
 					{stats && (
-						<div class="grid grid-cols-2 gap-2.5">
+						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
 							<div class="sight-card p-3">
-								<div class="text-[11px] text-muted">{tr('stats.cpu')}</div>
+								<div class="text-xs text-muted">{tr('stats.cpu')}</div>
 								<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
 									{stats.cpu_percent.toFixed(1)}%
 								</div>
 							</div>
 							<div class="sight-card p-3">
-								<div class="text-[11px] text-muted">{tr('stats.memory')}</div>
+								<div class="text-xs text-muted">{tr('stats.memory')}</div>
 								<div class="mt-0.5 text-base font-bold tabular-nums text-heading">
 									{formatBytes(stats.mem_usage_bytes)}
 								</div>
-								<div class="text-[11px] tabular-nums text-muted">
+								<div class="text-xs tabular-nums text-muted">
 									{stats.mem_percent.toFixed(1)}% · {tr('stats.pids', { count: stats.pids })}
 								</div>
 							</div>
-							<div class="sight-card col-span-2 p-3">
-								<div class="text-[11px] text-muted">{tr('stats.net_io')}</div>
+							<div class="sight-card p-3">
+								<div class="text-xs text-muted">{tr('stats.net_io')}</div>
 								<div class="mt-0.5 font-mono text-xs tabular-nums text-heading">
 									↓ {formatBytes(stats.rx_bytes)} / ↑ {formatBytes(stats.tx_bytes)}
 								</div>
@@ -164,7 +164,7 @@ export function ContainerDetailDrawer({
 						]}
 					/>
 					<div>
-						<div class="mb-1.5 text-muted">{tr('detail.env')}</div>
+						<div class="mb-1 text-muted">{tr('detail.env')}</div>
 						<pre class="sight-docker-terminal sight-docker-terminal-compact">
 							{detail.env.join('\n') || '—'}
 						</pre>

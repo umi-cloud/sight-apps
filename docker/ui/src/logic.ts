@@ -160,6 +160,66 @@ export function isValidImageInput(raw: string): boolean {
 	);
 }
 
+export function isValidComposeProject(raw: string): boolean {
+	const trimmed = raw.trim();
+	return trimmed.length > 0 && trimmed.length <= 64 && /^[a-z0-9][a-z0-9_-]*$/.test(trimmed);
+}
+
+export function isValidMirrorUrl(raw: string): boolean {
+	const trimmed = raw.trim();
+	return /^https?:\/\/[^\s"'<>\\]+$/i.test(trimmed) && !/[\x00-\x1f\x7f]/.test(trimmed);
+}
+
+export function validateSettingsDraft(
+	mirrorsText: string,
+	dataRoot: string,
+): { field: 'mirrorsText' | 'dataRoot'; key: string; invalid?: string } | null {
+	for (const line of mirrorsText.split('\n')) {
+		const url = line.trim();
+		if (!url) continue;
+		if (!isValidMirrorUrl(url)) {
+			return { field: 'mirrorsText', key: 'error.invalid_mirror_url', invalid: url };
+		}
+	}
+	const root = dataRoot.trim();
+	if (root && (!root.startsWith('/') || root.includes('..') || /[\x00-\x1f\x7f]/.test(root))) {
+		return { field: 'dataRoot', key: 'error.invalid_data_root' };
+	}
+	return null;
+}
+
+function isValidIpv4Parts(a: string, b: string, c: string, d: string): boolean {
+	return [a, b, c, d].every(p => {
+		const n = Number(p);
+		return Number.isInteger(n) && n >= 0 && n <= 255;
+	});
+}
+
+export function isValidIpv4(raw: string): boolean {
+	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw.trim());
+	return m != null && isValidIpv4Parts(m[1]!, m[2]!, m[3]!, m[4]!);
+}
+
+export function isValidIpv4Cidr(raw: string): boolean {
+	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw.trim());
+	if (!m || !isValidIpv4Parts(m[1]!, m[2]!, m[3]!, m[4]!)) return false;
+	const pfx = Number(m[5]);
+	return Number.isInteger(pfx) && pfx >= 0 && pfx <= 32;
+}
+
+export function validateNetworkDraft(
+	subnet: string,
+	gateway: string,
+): { field: 'subnet' | 'gateway'; key: string } | null {
+	if (subnet.trim() && !isValidIpv4Cidr(subnet)) {
+		return { field: 'subnet', key: 'error.invalid_subnet' };
+	}
+	if (gateway.trim() && !isValidIpv4(gateway)) {
+		return { field: 'gateway', key: 'error.invalid_gateway' };
+	}
+	return null;
+}
+
 export function parseShellArgs(raw: string): string[] {
 	const out: string[] = [];
 	let cur = '';

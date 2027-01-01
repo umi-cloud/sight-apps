@@ -98,7 +98,7 @@ export function ExecDrawer({ tr, target, wsUrl, onClose }: ExecDrawerProps) {
 					<label class="flex items-center gap-1.5 text-xs text-muted">
 						<span>{tr('exec.shell')}</span>
 						<select
-							class={`${INPUT_CLS} !h-8 !w-auto`}
+							class={`${INPUT_CLS} sight-docker-shell-select font-mono`}
 							value={shell}
 							onChange={e => setShell((e.target as HTMLSelectElement).value as ExecShell)}
 						>
@@ -129,7 +129,7 @@ export function ExecDrawer({ tr, target, wsUrl, onClose }: ExecDrawerProps) {
 			<pre ref={preRef} class="sight-docker-terminal">
 				{output}
 			</pre>
-			<div class="mt-2 flex gap-2">
+			<div class="mt-2 flex items-center gap-2">
 				<input
 					type="text"
 					value={input}
@@ -141,9 +141,14 @@ export function ExecDrawer({ tr, target, wsUrl, onClose }: ExecDrawerProps) {
 						}
 					}}
 					placeholder={tr('exec.input_placeholder')}
-					class={INPUT_CLS}
+					class={`${INPUT_CLS} flex-1 font-mono`}
 				/>
-				<button type="button" disabled={!connected} class={BTN_PRIMARY_CLS} onClick={sendCmd}>
+				<button
+					type="button"
+					disabled={!connected}
+					class={`${BTN_PRIMARY_CLS} shrink-0`}
+					onClick={sendCmd}
+				>
 					{tr('exec.send')}
 				</button>
 			</div>
