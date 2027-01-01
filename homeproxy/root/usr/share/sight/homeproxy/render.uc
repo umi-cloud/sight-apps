@@ -382,9 +382,9 @@ function create_renderer(c, paths, storage, parser) {
 			push(dns_rules, { rule_set: 'geosite-cn', server: 'dns-domestic' });
 		}
 
-		let main_inbound;
+		let inbounds = [];
 		if (cfg.proxy_mode == 'tun') {
-			main_inbound = {
+			push(inbounds, {
 				type: 'tun',
 				tag: 'tun-in',
 				interface_name: 'singtun0',
@@ -401,15 +401,25 @@ function create_renderer(c, paths, storage, parser) {
 					'fc00::/7',
 					'fe80::/10',
 				],
-			};
+			});
 		} else {
-			main_inbound = {
+			// 混合透明代理：TCP 走 NAT Redirect（免疫 Docker br_netfilter 且零 TUN 开销），UDP 走 TProxy
+			push(inbounds, {
+				type: 'redirect',
+				tag: 'redirect-in',
+				listen: '::',
+				listen_port: 7892,
+			});
+			push(inbounds, {
 				type: 'tproxy',
 				tag: 'tproxy-in',
 				listen: '::',
 				listen_port: 7893,
-			};
+				network: 'udp',
+			});
 		}
+		push(inbounds, { type: 'direct', tag: 'dns-in', listen: '::', listen_port: 5353 });
+		push(inbounds, { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 });
 
 		let route_rules = [
 			{ action: 'sniff' },
@@ -487,11 +497,7 @@ function create_renderer(c, paths, storage, parser) {
 				final: dns_final,
 				strategy: 'ipv4_only',
 			},
-			inbounds: [
-				main_inbound,
-				{ type: 'direct', tag: 'dns-in', listen: '::', listen_port: 5353 },
-				{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 },
-			],
+			inbounds,
 			outbounds,
 			route: route_block,
 		};
@@ -542,6 +548,21 @@ function create_renderer(c, paths, storage, parser) {
 				push(nft_lines, '    elements = { ' + cn_raw + ' }');
 				push(nft_lines, '  }');
 			}
+			let append_bypass_rules = (lines) => {
+				push(lines, '    meta mark 0x100 return');
+				push(lines, lan_guard);
+				push(lines, '    meta pkttype { broadcast, multicast } return');
+				push(lines, '    fib daddr type { local, broadcast, multicast } return');
+				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
+				if (length(server_ipv4s) == 1)
+					push(lines, '    ip daddr ' + server_ipv4s[0] + ' return');
+				else if (length(server_ipv4s) > 1)
+					push(lines, '    ip daddr { ' + join(', ', server_ipv4s) + ' } return');
+				if (length(device_rule) > 0)
+					push(lines, trim(device_rule, '\n'));
+				if (use_cn_set)
+					push(lines, '    ip daddr @cn_ipv4 return');
+			};
 			push(nft_lines, '  chain dns_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 10; policy accept;');
 			push(nft_lines, '    meta mark 0x100 return');
@@ -554,24 +575,17 @@ function create_renderer(c, paths, storage, parser) {
 			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(nft_lines, '  }');
+			push(nft_lines, '  chain tcp_redirect {');
+			push(nft_lines, '    type nat hook prerouting priority dstnat - 5; policy accept;');
+			append_bypass_rules(nft_lines);
+			push(nft_lines, '    meta nfproto ipv4 tcp dport 53 return');
+			push(nft_lines, '    meta nfproto ipv4 meta l4proto tcp redirect to :7892');
+			push(nft_lines, '  }');
 			push(nft_lines, '  chain prerouting {');
 			push(nft_lines, '    type filter hook prerouting priority mangle; policy accept;');
-			push(nft_lines, '    meta mark 0x100 return');
-			push(nft_lines, lan_guard);
-			push(nft_lines, '    meta pkttype { broadcast, multicast } return');
-			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
-			push(nft_lines, '    fib daddr type { local, broadcast, multicast } return');
-			push(nft_lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
-			if (length(server_ipv4s) == 1)
-				push(nft_lines, '    ip daddr ' + server_ipv4s[0] + ' return');
-			else if (length(server_ipv4s) > 1)
-				push(nft_lines, '    ip daddr { ' + join(', ', server_ipv4s) + ' } return');
-			if (length(device_rule) > 0)
-				push(nft_lines, trim(device_rule, '\n'));
-			if (use_cn_set)
-				push(nft_lines, '    ip daddr @cn_ipv4 return');
-			push(nft_lines, '    meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 return');
-			push(nft_lines, '    meta nfproto ipv4 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
+			push(nft_lines, '    udp dport { 53, 67, 68, 546, 547 } return');
+			append_bypass_rules(nft_lines);
+			push(nft_lines, '    meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 			push(nft_lines, '  }');
 		}
 		push(nft_lines, '}');

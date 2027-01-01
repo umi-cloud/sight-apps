@@ -289,6 +289,18 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const sbCfg = JSON.parse(fs.readFileSync(applied.singbox_config, 'utf8'));
 			// sing-box 1.14 通过 CLI --disable-color 禁用色码，log JSON 中不可包含无效字段 disable_color
 			expect(sbCfg.log).toEqual({ level: 'warn', timestamp: true });
+			// 默认 redirect_tproxy 模式：TCP 走 Redirect (:7892)，UDP 走 TProxy (:7893)
+			expect(sbCfg.inbounds[0]).toMatchObject({
+				type: 'redirect',
+				tag: 'redirect-in',
+				listen_port: 7892,
+			});
+			expect(sbCfg.inbounds[1]).toMatchObject({
+				type: 'tproxy',
+				tag: 'tproxy-in',
+				listen_port: 7893,
+				network: 'udp',
+			});
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
 			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载，DNS 层返回 NXDOMAIN 避免客户端重试风暴
@@ -330,9 +342,16 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('ip daddr @cn_ipv4 return');
 			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
 			expect(nftText).toContain('meta nfproto != ipv4 return');
-			// 设备白名单含 CIDR 且同时作用于 dns_redirect 与 prerouting
-			const cidrMatches = nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
-			expect(cidrMatches.length).toBe(2);
+			// TCP 走 dstnat redirect :7892，UDP 走 mangle tproxy :7893
+			expect(nftText).toContain('chain tcp_redirect');
+			expect(nftText).toContain('meta nfproto ipv4 meta l4proto tcp redirect to :7892');
+			expect(nftText).toContain(
+				'meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept',
+			);
+			// 设备白名单含 CIDR 且同时作用于 dns_redirect、tcp_redirect 与 prerouting 三条链
+			const cidrMatches =
+				nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
+			expect(cidrMatches.length).toBe(3);
 
 			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + 关闭 QUIC 阻断
 			runExec('save-config', { proxy_mode: 'tun', block_quic: false }, env);
