@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { isValidCidr, isValidIpv4 } from '@sight/sdk/lib';
 import {
+	canStopState,
 	containerStateTone,
 	detailToCreateDraft,
+	detailToEditDraft,
 	filterContainers,
 	formatShellArgs,
 	isImagePulled,
@@ -54,6 +56,13 @@ describe('sight-docker logic', () => {
 		expect(draft.devices).toBe('/dev/net/tun');
 		expect(draft.binds).toBe('/opt/web:/usr/share/nginx/html:ro');
 		expect(draft.env).toBe('TZ=Asia/Shanghai');
+		const editDraft = detailToEditDraft(detail);
+		expect(editDraft.name).toBe('nginx-web');
+		expect(editDraft.env).toBe('TZ=Asia/Shanghai\nDB_PASSWORD=***');
+		expect(canStopState('running')).toBe(true);
+		expect(canStopState('restarting')).toBe(true);
+		expect(canStopState('paused')).toBe(true);
+		expect(canStopState('exited')).toBe(false);
 		expect(draft.cmd).toBe('nginx -g "daemon off;"');
 		expect(parseShellArgs(draft.cmd)).toEqual(['nginx', '-g', 'daemon off;']);
 		expect(formatShellArgs(['sh', '-c', 'echo "hi"'])).toBe('sh -c "echo \\"hi\\""');

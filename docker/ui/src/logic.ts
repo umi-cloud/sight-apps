@@ -160,6 +160,11 @@ export function isRunningState(state: string): boolean {
 	return state.toLowerCase() === 'running';
 }
 
+export function canStopState(state: string): boolean {
+	const s = state.toLowerCase();
+	return s === 'running' || s === 'restarting' || s === 'paused';
+}
+
 export function primaryImageTag(img: DockerImage): string {
 	return img.repo_tags[0] ?? `<none> (${img.short_id})`;
 }
@@ -366,6 +371,16 @@ export function detailToCreateDraft(d: DockerContainerDetail): CreateContainerDr
 		ports: (d.port_specs ?? []).join('\n'),
 		binds: bindLines.join('\n'),
 		env: d.env.filter(e => !e.endsWith('=***')).join('\n'),
+	};
+}
+
+/** 将容器详情转换为编辑重建草稿：保留原容器名与脱敏占位环境变量（后端重建时自动回填原值）。 */
+export function detailToEditDraft(d: DockerContainerDetail): CreateContainerDraft {
+	const base = detailToCreateDraft(d);
+	return {
+		...base,
+		name: d.name,
+		env: d.env.join('\n'),
 	};
 }
 

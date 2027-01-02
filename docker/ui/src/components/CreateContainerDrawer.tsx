@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Callout,
 	Drawer,
 	FormField,
 	INPUT_CLS,
@@ -35,6 +36,7 @@ export const EMPTY_CREATE_DRAFT: CreateContainerDraft = {
 interface CreateContainerDrawerProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	open: boolean;
+	editingName?: string | null;
 	initialDraft: CreateContainerDraft;
 	networks: readonly DockerNetwork[];
 	busy: boolean;
@@ -58,6 +60,7 @@ interface CreateContainerDrawerProps {
 export function CreateContainerDrawer({
 	tr,
 	open,
+	editingName,
 	initialDraft,
 	networks,
 	busy,
@@ -125,10 +128,12 @@ export function CreateContainerDrawer({
 		}
 	};
 
+	const isEditing = Boolean(editingName);
+
 	return (
 		<Drawer
 			open={open}
-			title={tr('create.title')}
+			title={isEditing ? tr('edit.title', { name: editingName ?? '' }) : tr('create.title')}
 			dirty={dirty}
 			error={submitError}
 			onClearError={() => setSubmitError(null)}
@@ -144,7 +149,7 @@ export function CreateContainerDrawer({
 						disabled={busy || draft.image.trim() === ''}
 						class={BTN_PRIMARY_CLS}
 					>
-						{tr('create.submit')}
+						{tr(isEditing ? 'edit.submit' : 'create.submit')}
 					</button>
 				</>
 			)}
@@ -157,6 +162,7 @@ export function CreateContainerDrawer({
 				}}
 				class="space-y-4"
 			>
+				{isEditing && <Callout tone="info">{tr('edit.recreate_hint')}</Callout>}
 				<div class="space-y-3">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_basic')}</h3>
 					<FormField
@@ -281,7 +287,14 @@ export function CreateContainerDrawer({
 
 				<div class="space-y-3 border-t border-border-subtle pt-4">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_storage_env')}</h3>
-					<FormField label={tr('create.ports')} hint={tr('create.multiline_hint')}>
+					<FormField
+						label={tr('create.ports')}
+						hint={
+							draft.network_mode === 'host'
+								? tr('create.ports_host_hint')
+								: tr('create.multiline_hint')
+						}
+					>
 						<textarea
 							rows={2}
 							class={`${TEXTAREA_CLS} font-mono`}

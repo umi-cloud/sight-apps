@@ -21,6 +21,7 @@ interface ContainerDetailDrawerProps {
 	detail: DockerContainerDetail | null;
 	fetchStats: (id: string) => Promise<DockerContainerStats>;
 	onClose: () => void;
+	onEdit: (detail: DockerContainerDetail) => void;
 	onClone: (detail: DockerContainerDetail) => void;
 }
 
@@ -29,6 +30,7 @@ export function ContainerDetailDrawer({
 	detail,
 	fetchStats,
 	onClose,
+	onEdit,
 	onClone,
 }: ContainerDetailDrawerProps) {
 	const [stats, setStats] = useState<DockerContainerStats | null>(null);
@@ -95,9 +97,14 @@ export function ContainerDetailDrawer({
 			footer={
 				<>
 					{detail && (
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => onClone(detail)}>
-							{tr('action.clone_container')}
-						</button>
+						<>
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => onEdit(detail)}>
+								{tr('action.edit')}
+							</button>
+							<button type="button" class={BTN_DEFAULT_CLS} onClick={() => onClone(detail)}>
+								{tr('action.clone_container')}
+							</button>
+						</>
 					)}
 					{detail && isRunningState(detail.state) && (
 						<button

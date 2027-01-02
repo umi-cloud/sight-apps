@@ -275,7 +275,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 					{ domain_regex: ['^[^.]+$'], server: 'dns-local' },
 					{
 						rule_set: 'geosite-geolocation-!cn',
-						query_type: ['AAAA'],
+						query_type: ['AAAA', 64, 65],
 						action: 'predefined',
 						rcode: 'NOERROR',
 					},
@@ -370,6 +370,15 @@ describe('sight-homeproxy logic & ucode engine', () => {
 				server_port: 53,
 				routing_mark: 256,
 			});
+			expect(sbCfg.dns.servers.find((s: { tag: string }) => s.tag === 'dns-domestic')).toMatchObject({
+				routing_mark: 256,
+				domain_resolver: 'dns-bootstrap',
+			});
+			expect(sbCfg.dns.servers.find((s: { tag: string }) => s.tag === 'dns-bootstrap')).toMatchObject({
+				routing_mark: 256,
+			});
+			expect(sbCfg.route.rules[0]).toEqual({ inbound: 'dns-in', action: 'hijack-dns' });
+			expect(sbCfg.route.rules[1]).toEqual({ action: 'sniff' });
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
 			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载，DNS 层返回 NXDOMAIN 避免客户端重试风暴
@@ -419,8 +428,11 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('meta nfproto != ipv4 return');
 			// TCP 走 dstnat redirect :7892，路由器本机 DNS 与 TCP 出站走 dns_output / output_redirect，UDP 走 mangle tproxy :7893
 			expect(nftText).toContain('chain dns_output');
-			expect(nftText).toContain('ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
-			expect(nftText).toContain('ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
+			expect(nftText).toContain(
+				'fib daddr type local meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353',
+			);
+			expect(nftText).toContain('100.64.0.0/10');
+			expect(nftText).toContain('meta nfproto ipv4 udp dport 443 reject');
 			expect(nftText).toContain('chain tcp_redirect');
 			expect(nftText).toContain('chain output_redirect');
 			expect(nftText).toContain('type nat hook output priority dstnat - 5; policy accept;');
@@ -456,7 +468,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const tunCfg = JSON.parse(fs.readFileSync(rendered.config_path, 'utf8'));
 			expect(tunCfg.inbounds[0]).toMatchObject({ type: 'tun', strict_route: false });
 			expect(tunCfg.inbounds[0].route_exclude_address).toEqual(
-				expect.arrayContaining(['10.0.0.0/8', '192.168.0.0/16', '255.255.255.255/32']),
+				expect.arrayContaining(['10.0.0.0/8', '100.64.0.0/10', '192.168.0.0/16', '255.255.255.255/32']),
 			);
 			expect(tunCfg.route.rules).toEqual(
 				expect.arrayContaining([

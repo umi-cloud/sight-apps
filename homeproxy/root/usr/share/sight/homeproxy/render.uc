@@ -47,6 +47,8 @@ function create_renderer(c, paths, storage, parser) {
 
 		if (detour && length(detour) > 0)
 			out.detour = detour;
+		else
+			out.routing_mark = 256;
 		return out;
 	}
 
@@ -410,17 +412,23 @@ function create_renderer(c, paths, storage, parser) {
 		if (has_geosite_noncn)
 			push(rule_sets, { tag: 'geosite-geolocation-!cn', type: 'local', format: 'binary', path: paths.RULESET_DIR + '/geosite-geolocation-!cn.srs' });
 
-		// DNS 服务器组装：若国内 DNS 为域名型 DoH/DoT，补充 IP 引导解析器避免循环依赖
+		// DNS 服务器组装：sing-box 1.14 要求域名型 DoH/DoT 在自身显式指定 domain_resolver，补充 IP 引导解析器避免循环依赖
 		let dns_remote = parse_dns_server(cfg.dns_remote, 'dns-remote', 'proxy');
 		let dns_domestic = parse_dns_server(cfg.dns_domestic, 'dns-domestic', null);
 		let dns_local = { type: 'udp', tag: 'dns-local', server: '127.0.0.1', server_port: 53, routing_mark: 256 };
 		let dns_servers = [dns_remote, dns_domestic, dns_local];
 		let default_resolver = 'dns-domestic';
 		if (!is_ip_literal(dns_domestic.server)) {
-			push(dns_servers, { type: 'udp', tag: 'dns-bootstrap', server: '223.5.5.5', server_port: 53 });
+			push(dns_servers, { type: 'udp', tag: 'dns-bootstrap', server: '223.5.5.5', server_port: 53, routing_mark: 256 });
 			default_resolver = 'dns-bootstrap';
+			dns_domestic.domain_resolver = 'dns-bootstrap';
+		}
+		if (!is_ip_literal(dns_remote.server)) {
+			dns_remote.domain_resolver = default_resolver;
 		}
 
+		// 屏蔽走代理域名的 AAAA 以及 Apple 设备的 SVCB/HTTPS(64/65) 记录，防止 ipv6hint 与 h3 泄漏
+		let block_qtypes = ['AAAA', 64, 65];
 		let dns_rules = [
 			{ domain_suffix: ['lan', 'local', 'arpa'], server: 'dns-local' },
 			// 局域网无后缀短主机名（DHCP 设备名）交给本地 dnsmasq 解析，避免发往公网 DNS
@@ -429,12 +437,12 @@ function create_renderer(c, paths, storage, parser) {
 		if (has_adblock)
 			push(dns_rules, { rule_set: 'adblock', action: 'predefined', rcode: 'NXDOMAIN' });
 		if (block_all_aaaa)
-			push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+			push(dns_rules, { query_type: block_qtypes, action: 'predefined', rcode: 'NOERROR' });
 		if (length(direct_list) > 0)
 			push(dns_rules, { domain_suffix: direct_list, server: 'dns-domestic' });
 		if (length(proxy_list) > 0) {
 			if (block_proxy_aaaa && cfg.routing_mode != 'direct')
-				push(dns_rules, { domain_suffix: proxy_list, query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+				push(dns_rules, { domain_suffix: proxy_list, query_type: block_qtypes, action: 'predefined', rcode: 'NOERROR' });
 			push(dns_rules, { domain_suffix: proxy_list, server: 'dns-remote' });
 		}
 
@@ -444,15 +452,15 @@ function create_renderer(c, paths, storage, parser) {
 		} else if (cfg.routing_mode == 'gfwlist' && has_geosite_noncn) {
 			// gfwlist 模式下 DNS 与路由对称：仅境外规则集走远程 DNS，国内与未收录域名走本地解析取最优 CDN 与 IPv6
 			if (block_proxy_aaaa)
-				push(dns_rules, { rule_set: 'geosite-geolocation-!cn', query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+				push(dns_rules, { rule_set: 'geosite-geolocation-!cn', query_type: block_qtypes, action: 'predefined', rcode: 'NOERROR' });
 			push(dns_rules, { rule_set: 'geosite-geolocation-!cn', server: 'dns-remote' });
 			dns_final = 'dns-domestic';
 		} else if (cfg.routing_mode != 'global' && has_geosite_cn) {
 			push(dns_rules, { rule_set: 'geosite-cn', server: 'dns-domestic' });
 			if (block_proxy_aaaa)
-				push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+				push(dns_rules, { query_type: block_qtypes, action: 'predefined', rcode: 'NOERROR' });
 		} else if (block_proxy_aaaa) {
-			push(dns_rules, { query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' });
+			push(dns_rules, { query_type: block_qtypes, action: 'predefined', rcode: 'NOERROR' });
 		}
 
 		let inbounds = [];
@@ -466,6 +474,7 @@ function create_renderer(c, paths, storage, parser) {
 				strict_route: false,
 				route_exclude_address: [
 					'10.0.0.0/8',
+					'100.64.0.0/10',
 					'172.16.0.0/12',
 					'192.168.0.0/16',
 					'169.254.0.0/16',
@@ -500,6 +509,8 @@ function create_renderer(c, paths, storage, parser) {
 		});
 
 		let route_rules = [
+			// dns-in 先直接 hijack-dns 跳过 sniff 降低热路径开销，再用 protocol:dns 兜底 TUN 透传的 53 端口流量
+			{ inbound: 'dns-in', action: 'hijack-dns' },
 			{ action: 'sniff' },
 			{ protocol: 'dns', action: 'hijack-dns' },
 			// 本机回环访问 :7890 供规则集/订阅/镜像搜索回退直走 proxy；开启局域网共享后，LAN 设备接入 :7890 走下方完整分流规则
@@ -604,14 +615,13 @@ function create_renderer(c, paths, storage, parser) {
 		let append_dns_output_chain = (lines) => {
 			if (cfg.proxy_router === false || cfg.routing_mode == 'direct')
 				return;
-			// 路由器本机访问 /etc/resolv.conf (127.0.0.1 / ::1:53) 时重定向至 sing-box :5353，
-			// 避免 dockerd/curl 拿到 dnsmasq 上游污染的假 IPv4/IPv6；sing-box dns-local 带 mark 0x100 直通 dnsmasq，
-			// 且规则仅匹配回环地址，不拦截 dnsmasq 访问外部上游 DNS，杜绝回环。
+			// 路由器本机访问任意本地地址 53 端口（127.0.0.1 / ::1 / 本机 LAN IP）时重定向至 sing-box :5353，
+			// 避免 dockerd/curl 拿到 dnsmasq 上游污染的假 IPv4/IPv6；sing-box 直连 DNS 带 mark 0x100 放行，
+			// 且 fib daddr type local 不匹配外部上游 DNS，杜绝回环。
 			push(lines, '  chain dns_output {');
 			push(lines, '    type nat hook output priority dstnat - 10; policy accept;');
 			push(lines, '    meta mark 0x100 return');
-			push(lines, '    ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
-			push(lines, '    ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
+			push(lines, '    fib daddr type local meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(lines, '  }');
 		};
 
@@ -680,7 +690,8 @@ function create_renderer(c, paths, storage, parser) {
 					push(lines, '    ip daddr @direct_ipv4 return');
 			};
 			let append_common_tail_bypass = (lines) => {
-				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
+				// 保留地址含 100.64.0.0/10（运营商 CGNAT 与 Tailscale/EasyTier 虚拟网段）
+				push(lines, '    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return');
 				if (use_cn_set)
 					push(lines, '    ip daddr @cn_ipv4 return');
 			};
@@ -732,9 +743,15 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, '    udp dport { 53, 67, 68, 546, 547 } return');
 			append_lan_guard_rules(nft_lines);
 			append_common_head_bypass(nft_lines);
-			if (use_proxy_ip_set)
+			let kernel_reject_quic = block_quic && (cfg.routing_mode == 'bypass_cn' || cfg.routing_mode == 'global');
+			if (use_proxy_ip_set) {
+				if (block_quic)
+					push(nft_lines, '    ip daddr @proxy_ipv4 meta nfproto ipv4 udp dport 443 reject');
 				push(nft_lines, '    ip daddr @proxy_ipv4 meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
+			}
 			append_common_tail_bypass(nft_lines);
+			if (kernel_reject_quic)
+				push(nft_lines, '    meta nfproto ipv4 udp dport 443 reject');
 			push(nft_lines, '    meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept');
 			push(nft_lines, '  }');
 		}

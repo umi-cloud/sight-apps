@@ -16,6 +16,7 @@ import {
 import { BoxIcon } from '../icons';
 import {
 	CONTAINER_STATE_KEYS,
+	canStopState,
 	containerStateTone,
 	filterContainers,
 	isRunningState,
@@ -31,6 +32,7 @@ interface ContainersTabProps {
 	onCreate: () => void;
 	onAction: (id: string, action: ContainerAction) => void;
 	onInspect: (id: string) => void;
+	onEdit: (id: string) => void;
 	onLogs: (c: DockerContainer) => void;
 	onExec: (c: DockerContainer) => void;
 	onRemove: (c: DockerContainer) => void;
@@ -43,6 +45,7 @@ export function ContainersTab({
 	onCreate,
 	onAction,
 	onInspect,
+	onEdit,
 	onLogs,
 	onExec,
 	onRemove,
@@ -128,6 +131,7 @@ export function ContainersTab({
 						<tbody>
 							{visible.map(c => {
 								const running = isRunningState(c.state);
+								const stoppable = canStopState(c.state);
 								const rowBusy = isBusy(`container:${c.id}`);
 								const stateKey = CONTAINER_STATE_KEYS[c.state.toLowerCase()];
 								return (
@@ -160,7 +164,7 @@ export function ContainersTab({
 										</td>
 										<td class="whitespace-nowrap text-right">
 											<div class="inline-flex items-center justify-end gap-1">
-												{running ? (
+												{stoppable ? (
 													<>
 														<button
 															type="button"
@@ -170,21 +174,25 @@ export function ContainersTab({
 														>
 															{tr('action.stop')}
 														</button>
-														<button
-															type="button"
-															disabled={rowBusy}
-															class={BTN_DEFAULT_SM_CLS}
-															onClick={() => onAction(c.id, 'restart')}
-														>
-															{tr('action.restart')}
-														</button>
-														<button
-															type="button"
-															class={BTN_DEFAULT_SM_CLS}
-															onClick={() => onExec(c)}
-														>
-															{tr('action.exec')}
-														</button>
+														{running && (
+															<>
+																<button
+																	type="button"
+																	disabled={rowBusy}
+																	class={BTN_DEFAULT_SM_CLS}
+																	onClick={() => onAction(c.id, 'restart')}
+																>
+																	{tr('action.restart')}
+																</button>
+																<button
+																	type="button"
+																	class={BTN_DEFAULT_SM_CLS}
+																	onClick={() => onExec(c)}
+																>
+																	{tr('action.exec')}
+																</button>
+															</>
+														)}
 													</>
 												) : (
 													<button
@@ -202,6 +210,14 @@ export function ContainersTab({
 													onClick={() => onLogs(c)}
 												>
 													{tr('action.logs')}
+												</button>
+												<button
+													type="button"
+													disabled={isBusy(`edit:${c.id}`)}
+													class={BTN_DEFAULT_SM_CLS}
+													onClick={() => onEdit(c.id)}
+												>
+													{tr('action.edit')}
 												</button>
 												<button
 													type="button"

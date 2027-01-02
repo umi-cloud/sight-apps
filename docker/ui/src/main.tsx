@@ -38,6 +38,7 @@ import {
 } from './icons';
 import {
 	detailToCreateDraft,
+	detailToEditDraft,
 	isValidComposeProject,
 	isValidImageInput,
 	primaryImageTag,
@@ -115,6 +116,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 	const [detail, setDetail] = useState<DockerContainerDetail | null>(null);
 	const [showCreate, setShowCreate] = useState(false);
+	const [editingTarget, setEditingTarget] = useState<{ id: string; name: string } | null>(null);
 	const [createPreset, setCreatePreset] = useState<CreateContainerDraft>(EMPTY_CREATE_DRAFT);
 	const [showCreateNetwork, setShowCreateNetwork] = useState(false);
 	const [showCreateVolume, setShowCreateVolume] = useState(false);
@@ -273,6 +275,20 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			}
 		});
 
+	const handleEditContainer = (id: string) =>
+		busy.runBusy(`edit:${id}`, async () => {
+			setError(null);
+			try {
+				const d = await api.request<DockerContainerDetail>(`/containers/${encodeURIComponent(id)}`);
+				setEditingTarget({ id: d.id, name: d.name });
+				setCreatePreset(detailToEditDraft(d));
+				setShowCreate(true);
+			} catch (err) {
+				setError(err);
+				pushToast(formatAppError(err), 'danger');
+			}
+		});
+
 	const fetchContainerStats = useCallback(
 		(id: string) =>
 			api.request<DockerContainerStats>(`/containers/${encodeURIComponent(id)}/stats`),
@@ -293,11 +309,20 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 		binds: string[];
 		env: string[];
 	}) => {
+		const target = editingTarget;
 		await busy.runBusy('create-container', async () => {
-			await api.request('/containers', { method: 'POST', body: payload });
+			if (target) {
+				await api.request(`/containers/${encodeURIComponent(target.id)}`, {
+					method: 'PUT',
+					body: payload,
+				});
+			} else {
+				await api.request('/containers', { method: 'POST', body: payload });
+			}
 			setShowCreate(false);
+			setEditingTarget(null);
 			setCreatePreset(EMPTY_CREATE_DRAFT);
-			pushToast(tr('create.done'), 'success');
+			pushToast(tr(target ? 'edit.done' : 'create.done'), 'success');
 			await loadCurrent(false);
 		});
 	};
@@ -705,6 +730,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 									type="button"
 									class={BTN_PRIMARY_CLS}
 									onClick={() => {
+										setEditingTarget(null);
 										setCreatePreset(EMPTY_CREATE_DRAFT);
 										setShowCreate(true);
 									}}
@@ -804,11 +830,13 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							containers={containers}
 							isBusy={busy.isBusy}
 							onCreate={() => {
+								setEditingTarget(null);
 								setCreatePreset(EMPTY_CREATE_DRAFT);
 								setShowCreate(true);
 							}}
 							onAction={(id, act) => void handleContainerAction(id, act)}
 							onInspect={id => void handleInspect(id)}
+							onEdit={id => void handleEditContainer(id)}
 							onLogs={setLogsTarget}
 							onExec={setExecTarget}
 							onRemove={c => requestConfirmRemove({ kind: 'container', id: c.id, label: c.name })}
@@ -836,6 +864,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								setPullLogs([]);
 							}}
 							onRunImage={tag => {
+								setEditingTarget(null);
 								setCreatePreset({ ...EMPTY_CREATE_DRAFT, image: tag });
 								setShowCreate(true);
 							}}
@@ -920,10 +949,14 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			<CreateContainerDrawer
 				tr={tr}
 				open={showCreate}
+				editingName={editingTarget?.name ?? null}
 				initialDraft={createPreset}
 				networks={networks}
 				busy={busy.isBusy('create-container')}
-				onClose={() => setShowCreate(false)}
+				onClose={() => {
+					setShowCreate(false);
+					setEditingTarget(null);
+				}}
 				onSubmit={handleCreateContainer}
 			/>
 
@@ -932,8 +965,15 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				detail={detail}
 				fetchStats={fetchContainerStats}
 				onClose={() => setDetail(null)}
+				onEdit={d => {
+					setDetail(null);
+					setEditingTarget({ id: d.id, name: d.name });
+					setCreatePreset(detailToEditDraft(d));
+					setShowCreate(true);
+				}}
 				onClone={d => {
 					setDetail(null);
+					setEditingTarget(null);
 					setCreatePreset(detailToCreateDraft(d));
 					setShowCreate(true);
 				}}

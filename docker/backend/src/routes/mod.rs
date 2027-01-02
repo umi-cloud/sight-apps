@@ -82,7 +82,9 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
         )
         .route(
             "/containers/{id}",
-            get(containers::inspect_container).delete(containers::remove_container),
+            get(containers::inspect_container)
+                .put(containers::recreate_container)
+                .delete(containers::remove_container),
         )
         .route("/containers/{id}/stats", get(containers::container_stats))
         .route(
@@ -386,7 +388,19 @@ mod tests {
             )
             .route(
                 "/containers/create",
-                post(|| async { Json(json!({ "Id": "new1234567890" })) }),
+                post(|Json(body): Json<Value>| async move {
+                    // 回传收到的 Env 供测试校验脱敏环境变量自动回填
+                    let env = body.get("Env").cloned().unwrap_or(json!([]));
+                    Json(json!({ "Id": "new1234567890", "EchoEnv": env }))
+                }),
+            )
+            .route(
+                "/containers/{id}/stop",
+                post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/containers/{id}/rename",
+                post(|| async { StatusCode::NO_CONTENT }),
             )
             .route(
                 "/containers/prune",
@@ -769,6 +783,25 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(created["ok"], true);
 
+        // 编辑并重建容器：保留原名并安全替换
+        let (status, recreated) = send_req_with_body(
+            &app,
+            Method::PUT,
+            "/containers/abcdef1234567890",
+            true,
+            Some(json!({
+                "image": "nginx:alpine",
+                "name": "web-app",
+                "network_mode": "bridge",
+                "ports": ["8081:80/tcp"],
+                "env": ["TZ=Asia/Shanghai", "DB_PASSWORD=***"]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(recreated["id"], "new1234567890");
+        assert_eq!(recreated["replaced_id"], "abcdef1234567890");
+
         // 拒绝删除内置网络（即使传入 hex ID）
         let (status, _) = send_req_with_body(
             &app,
@@ -891,6 +924,18 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(deleted_count.load(Ordering::SeqCst), 1);
+
+        // 编辑重建启动失败时应删除新建的失败容器并回滚保留旧容器
+        let (status, _) = send_req_with_body(
+            &app,
+            Method::PUT,
+            "/containers/abcdef1234567890",
+            true,
+            Some(json!({ "image": "nginx:alpine", "name": "web-app", "ports": ["80:80"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(deleted_count.load(Ordering::SeqCst), 2);
 
         handle.abort();
         let _ = std::fs::remove_dir_all(sock.parent().unwrap());
