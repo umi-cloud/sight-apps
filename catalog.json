@@ -21,6 +21,25 @@
       }
     },
     {
+      "id": "aria2",
+      "package": "sight-aria2",
+      "version": "1.0.0",
+      "sdk": 1,
+      "minSdkMinor": 1,
+      "mode": "exec",
+      "arch": "arch",
+      "icon": "hard-drive",
+      "path": "/aria2",
+      "title": {
+        "en": "Aria2",
+        "zh-CN": "离线下载"
+      },
+      "description": {
+        "en": "Multi-protocol offline downloader powered by Aria2 supporting direct HTTP/HTTPS links, magnet/BitTorrent, auto BT tracker updates, and LAN JSON-RPC push.",
+        "zh-CN": "基于 Aria2 的离线下载应用，支持多线程直链、磁力与种子下载、BT Tracker 自动更新及局域网 JSON-RPC 网盘推送。"
+      }
+    },
+    {
       "id": "docker",
       "package": "sight-docker",
       "version": "2.5.0",
