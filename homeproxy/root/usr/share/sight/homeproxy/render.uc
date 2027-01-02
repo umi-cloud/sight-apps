@@ -413,7 +413,7 @@ function create_renderer(c, paths, storage, parser) {
 		// DNS 服务器组装：若国内 DNS 为域名型 DoH/DoT，补充 IP 引导解析器避免循环依赖
 		let dns_remote = parse_dns_server(cfg.dns_remote, 'dns-remote', 'proxy');
 		let dns_domestic = parse_dns_server(cfg.dns_domestic, 'dns-domestic', null);
-		let dns_local = { type: 'udp', tag: 'dns-local', server: '127.0.0.1', server_port: 53 };
+		let dns_local = { type: 'udp', tag: 'dns-local', server: '127.0.0.1', server_port: 53, routing_mark: 256 };
 		let dns_servers = [dns_remote, dns_domestic, dns_local];
 		let default_resolver = 'dns-domestic';
 		if (!is_ip_literal(dns_domestic.server)) {
@@ -601,6 +601,20 @@ function create_renderer(c, paths, storage, parser) {
 				device_rule = sprintf('    ip saddr != { %s } return\n', ip_set);
 		}
 
+		let append_dns_output_chain = (lines) => {
+			if (cfg.proxy_router === false || cfg.routing_mode == 'direct')
+				return;
+			// 路由器本机访问 /etc/resolv.conf (127.0.0.1 / ::1:53) 时重定向至 sing-box :5353，
+			// 避免 dockerd/curl 拿到 dnsmasq 上游污染的假 IPv4/IPv6；sing-box dns-local 带 mark 0x100 直通 dnsmasq，
+			// 且规则仅匹配回环地址，不拦截 dnsmasq 访问外部上游 DNS，杜绝回环。
+			push(lines, '  chain dns_output {');
+			push(lines, '    type nat hook output priority dstnat - 10; policy accept;');
+			push(lines, '    meta mark 0x100 return');
+			push(lines, '    ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
+			push(lines, '    ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
+			push(lines, '  }');
+		};
+
 		let nft_lines = [];
 		push(nft_lines, '#!/usr/sbin/nft -f');
 		push(nft_lines, 'table inet sight_homeproxy {');
@@ -618,6 +632,7 @@ function create_renderer(c, paths, storage, parser) {
 			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(nft_lines, '  }');
+			append_dns_output_chain(nft_lines);
 		} else {
 			refresh_cn_ipv4_cache(false);
 			let cn_raw = '';
@@ -687,6 +702,7 @@ function create_renderer(c, paths, storage, parser) {
 			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			push(nft_lines, '  }');
+			append_dns_output_chain(nft_lines);
 			push(nft_lines, '  chain tcp_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 5; policy accept;');
 			append_lan_guard_rules(nft_lines);

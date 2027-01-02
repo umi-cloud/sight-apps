@@ -364,6 +364,12 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			);
 			expect(cnDnsIdx).toBeGreaterThanOrEqual(0);
 			expect(tailAaaaIdx).toBeGreaterThan(cnDnsIdx);
+			expect(sbCfg.dns.servers.find((s: { tag: string }) => s.tag === 'dns-local')).toMatchObject({
+				type: 'udp',
+				server: '127.0.0.1',
+				server_port: 53,
+				routing_mark: 256,
+			});
 			// 专注纯 sing-box，不生成 experimental.clash_api
 			expect(sbCfg.experimental).toBeUndefined();
 			// 自动跟随 Adblock-Fast：adblock.json 存在即自动挂载，DNS 层返回 NXDOMAIN 避免客户端重试风暴
@@ -411,7 +417,10 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText.indexOf('ip daddr @proxy_ipv4')).toBeLessThan(nftText.indexOf('ip daddr @cn_ipv4 return'));
 			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
 			expect(nftText).toContain('meta nfproto != ipv4 return');
-			// TCP 走 dstnat redirect :7892，路由器本机 TCP 出站走 output_redirect :7892，UDP 走 mangle tproxy :7893
+			// TCP 走 dstnat redirect :7892，路由器本机 DNS 与 TCP 出站走 dns_output / output_redirect，UDP 走 mangle tproxy :7893
+			expect(nftText).toContain('chain dns_output');
+			expect(nftText).toContain('ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
+			expect(nftText).toContain('ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 redirect to :5353');
 			expect(nftText).toContain('chain tcp_redirect');
 			expect(nftText).toContain('chain output_redirect');
 			expect(nftText).toContain('type nat hook output priority dstnat - 5; policy accept;');
@@ -427,7 +436,9 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			// 关闭 proxy_router / allow_lan 并切换 ipv6_dns_mode=ipv4_only 与 dual_stack
 			runExec('save-config', { proxy_router: false, allow_lan: false, ipv6_dns_mode: 'ipv4_only' }, env);
 			const noRouterOut = JSON.parse(runExec('render', {}, env));
-			expect(fs.readFileSync(noRouterOut.nft_path, 'utf8')).not.toContain('chain output_redirect');
+			const noRouterNft = fs.readFileSync(noRouterOut.nft_path, 'utf8');
+			expect(noRouterNft).not.toContain('chain output_redirect');
+			expect(noRouterNft).not.toContain('chain dns_output');
 			const ipv4OnlyDoc = JSON.parse(fs.readFileSync(noRouterOut.config_path, 'utf8'));
 			expect(ipv4OnlyDoc.dns.strategy).toBe('ipv4_only');
 			expect(ipv4OnlyDoc.inbounds.find((i: { tag: string }) => i.tag === 'mixed-in').listen).toBe('127.0.0.1');
@@ -437,10 +448,11 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(dualDoc.dns.rules.some((r: { query_type?: string[] }) => Array.isArray(r.query_type))).toBe(false);
 			runExec('save-config', { proxy_router: true, ipv6_dns_mode: 'proxy_ipv4_only' }, env);
 
-			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + 关闭 QUIC 阻断
+			// 验证 TUN 模式落实 source_ip_cidr 设备白名单 + strict_route=false + route_exclude_address + dns_output + 关闭 QUIC 阻断
 			runExec('save-config', { proxy_mode: 'tun', block_quic: false }, env);
 			const rendered = JSON.parse(runExec('render', {}, env));
 			expect(rendered.ok).toBe(true);
+			expect(fs.readFileSync(rendered.nft_path, 'utf8')).toContain('chain dns_output');
 			const tunCfg = JSON.parse(fs.readFileSync(rendered.config_path, 'utf8'));
 			expect(tunCfg.inbounds[0]).toMatchObject({ type: 'tun', strict_route: false });
 			expect(tunCfg.inbounds[0].route_exclude_address).toEqual(
