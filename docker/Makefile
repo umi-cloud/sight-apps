@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-docker
 PKG_VERSION:=2.5.0
-PKG_RELEASE:=16
+PKG_RELEASE:=17
 
 SIGHT_APP_ID:=docker
 SIGHT_APP_TITLE:=Docker for Sight

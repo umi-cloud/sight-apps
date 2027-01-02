@@ -170,6 +170,13 @@ export const CONTAINER_STATE_KEYS: Record<string, string> = {
 	dead: 'state.dead',
 };
 
+export const RESTART_POLICY_KEYS: Record<string, string> = {
+	'unless-stopped': 'create.restart_unless_stopped',
+	always: 'create.restart_always',
+	'on-failure': 'create.restart_on_failure',
+	no: 'create.restart_no',
+};
+
 export function containerStateTone(state: string): 'success' | 'warning' | 'danger' | undefined {
 	const s = state.toLowerCase();
 	if (s === 'running') return 'success';

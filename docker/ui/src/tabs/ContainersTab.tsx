@@ -142,7 +142,7 @@ export function ContainersTab({
 											<button
 												type="button"
 												class="block max-w-[14rem] truncate text-left font-medium text-heading hover:underline"
-												title={`${c.name} (${tr('action.detail')})`}
+												title={tr('containers.view_detail', { name: c.name })}
 												onClick={() => onInspect(c.id)}
 											>
 												{c.name}

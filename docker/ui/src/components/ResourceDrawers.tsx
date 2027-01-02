@@ -107,7 +107,7 @@ export function CreateNetworkDrawer({
 						value={driver}
 						onChange={e => setDriver((e.target as HTMLSelectElement).value)}
 					>
-						<option value="bridge">bridge</option>
+						<option value="bridge">{tr('networks.driver_bridge')}</option>
 						<option value="macvlan">macvlan</option>
 						<option value="ipvlan">ipvlan</option>
 					</select>

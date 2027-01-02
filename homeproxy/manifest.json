@@ -6,7 +6,7 @@
   "provides": ["dns", "proxy"],
   "description": {
     "en": "Lightweight sing-box proxy orchestrator with multi-node, subscription sync, routing rules, and LAN device access control.",
-    "zh-CN": "轻量 sing-box 代理编排应用，支持多节点管理、订阅拉取、分流规则与局域网设备控制。"
+    "zh-CN": "轻量 sing-box 代理编排应用，支持多节点管理、订阅同步、分流规则与局域网设备控制。"
   },
   "nav": {
     "group": "apps",

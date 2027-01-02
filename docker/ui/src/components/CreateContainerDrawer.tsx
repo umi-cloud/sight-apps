@@ -263,9 +263,9 @@ export function CreateContainerDrawer({
 									setDraft({ ...draft, network_mode: (e.target as HTMLSelectElement).value })
 								}
 							>
-								<option value="bridge">bridge</option>
-								<option value="host">host</option>
-								<option value="none">none</option>
+								<option value="bridge">{tr('create.network_bridge')}</option>
+								<option value="host">{tr('create.network_host')}</option>
+								<option value="none">{tr('create.network_none')}</option>
 								{networks
 									.filter(n => !['bridge', 'host', 'none'].includes(n.name))
 									.map(n => (
@@ -284,10 +284,10 @@ export function CreateContainerDrawer({
 								setDraft({ ...draft, restart_policy: (e.target as HTMLSelectElement).value })
 							}
 						>
-							<option value="unless-stopped">unless-stopped</option>
-							<option value="always">always</option>
-							<option value="on-failure">on-failure</option>
-							<option value="no">no</option>
+							<option value="unless-stopped">{tr('create.restart_unless_stopped')}</option>
+							<option value="always">{tr('create.restart_always')}</option>
+							<option value="on-failure">{tr('create.restart_on_failure')}</option>
+							<option value="no">{tr('create.restart_no')}</option>
 						</select>
 					</FormField>
 				</div>
@@ -333,7 +333,7 @@ export function CreateContainerDrawer({
 										<select
 											class={`${INPUT_CLS} font-mono`}
 											value={row.proto}
-											aria-label="Protocol"
+											aria-label={tr('create.port_proto')}
 											onChange={e =>
 												updatePort(idx, {
 													proto: (e.target as HTMLSelectElement).value === 'udp' ? 'udp' : 'tcp',

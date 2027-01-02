@@ -10,6 +10,7 @@ import {
 } from '@sight/sdk';
 import {
 	CONTAINER_STATE_KEYS,
+	RESTART_POLICY_KEYS,
 	containerStateTone,
 	isRunningState,
 	parseClickablePort,
@@ -164,15 +165,18 @@ export function ContainerDetailDrawer({
 						items={[
 							{
 								label: tr('detail.restart_policy'),
-								value: detail.restart_policy || '—',
-								mono: true,
+								value:
+									(RESTART_POLICY_KEYS[detail.restart_policy]
+										? tr(RESTART_POLICY_KEYS[detail.restart_policy]!)
+										: detail.restart_policy) || '—',
+								mono: !RESTART_POLICY_KEYS[detail.restart_policy],
 							},
 							{
 								label: tr('detail.limits'),
 								value:
 									[
 										detail.memory_mb ? `${detail.memory_mb} MiB` : '',
-										detail.cpus ? `${detail.cpus} CPU` : '',
+										detail.cpus ? tr('detail.cpus', { count: detail.cpus }) : '',
 									]
 										.filter(Boolean)
 										.join(' · ') || tr('detail.limits_none'),
