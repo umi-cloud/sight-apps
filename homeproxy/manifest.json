@@ -2,7 +2,7 @@
   "id": "homeproxy",
   "version": "2.5.0",
   "sdk": 1,
-  "minSdkMinor": 0,
+  "minSdkMinor": 1,
   "provides": ["dns", "proxy"],
   "description": {
     "en": "Lightweight sing-box proxy orchestrator with multi-node, subscription sync, routing rules, and LAN device access control.",

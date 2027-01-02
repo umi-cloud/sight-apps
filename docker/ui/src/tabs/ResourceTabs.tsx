@@ -2,6 +2,7 @@ import { useMemo, useState } from 'preact/hooks';
 import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
 	EmptyState,
 	SectionCard,
 	Toolbar,
@@ -76,7 +77,7 @@ export function VolumesTab({ tr, volumes, isBusy, onCreate, onRemove }: VolumesT
 										{vol.name}
 									</td>
 									<td class="whitespace-nowrap">
-										<span class="sight-badge">{vol.driver}</span>
+										<Badge>{vol.driver}</Badge>
 									</td>
 									<td class="max-w-md truncate font-mono text-xs text-muted" title={vol.mountpoint}>
 										{vol.mountpoint || '—'}
@@ -166,7 +167,7 @@ export function NetworksTab({ tr, networks, isBusy, onCreate, onRemove }: Networ
 											{net.name}
 										</td>
 										<td class="whitespace-nowrap">
-											<span class="sight-badge">{net.driver}</span>
+											<Badge>{net.driver}</Badge>
 										</td>
 										<td class="whitespace-nowrap text-xs text-muted">{net.scope}</td>
 										<td class="whitespace-nowrap text-right tabular-nums text-xs text-muted">

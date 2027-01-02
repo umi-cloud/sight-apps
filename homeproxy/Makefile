@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-homeproxy
 PKG_VERSION:=2.5.0
-PKG_RELEASE:=30
+PKG_RELEASE:=31
 
 SIGHT_APP_ID:=homeproxy
 SIGHT_APP_TITLE:=HomeProxy (sing-box) for Sight

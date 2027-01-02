@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
-	BTN_DANGER_GHOST_CLS,
+	ActionMenu,
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Badge,
 	EmptyState,
 	SectionCard,
 	SortableTh,
@@ -12,6 +13,7 @@ import {
 	Toolbar,
 	sortCollator,
 	toggleSort,
+	type BadgeTone,
 	type SortState,
 } from '@sight/sdk';
 import { LayersIcon, PlusIcon } from '../icons';
@@ -179,8 +181,8 @@ export function NodesTab({
 							{sortedNodes.map(n => {
 								const active = activeNodeId === n.id;
 								const lat = latencies[n.id];
-								const latTone = !lat
-									? undefined
+								const latTone: BadgeTone = !lat
+									? 'neutral'
 									: !lat.ok || lat.ms >= 400
 										? 'danger'
 										: lat.ms >= 150
@@ -188,29 +190,29 @@ export function NodesTab({
 											: 'success';
 								const rowBusy = isBusy(`node:${n.id}`);
 								return (
-									<tr key={n.id}>
+									<tr key={n.id} class={active ? 'sight-hp-node-active' : undefined}>
 										<td class="font-medium text-heading">
 											<div class="flex max-w-[14rem] items-center gap-2">
 												<span class="truncate" title={n.label}>
 													{n.label}
 												</span>
 												{active && (
-													<span class="sight-badge shrink-0" data-tone="success">
+													<Badge tone="success" class="shrink-0">
 														{tr('nodes.active')}
-													</span>
+													</Badge>
 												)}
 											</div>
 										</td>
 										<td class="whitespace-nowrap">
 											<div class="flex flex-wrap items-center gap-1">
-												<span class="sight-badge font-mono uppercase">{n.type}</span>
-												{n.security === 'reality' && (
-													<span class="sight-badge" data-tone="info">
-														Reality
-													</span>
-												)}
+												<Badge mono class="uppercase">
+													{n.type}
+												</Badge>
+												{n.security === 'reality' && <Badge tone="info">Reality</Badge>}
 												{n.transport && n.transport !== 'tcp' && (
-													<span class="sight-badge font-mono uppercase">{n.transport}</span>
+													<Badge mono class="uppercase">
+														{n.transport}
+													</Badge>
 												)}
 											</div>
 										</td>
@@ -222,9 +224,9 @@ export function NodesTab({
 										</td>
 										<td class="whitespace-nowrap text-right tabular-nums">
 											{lat ? (
-												<span class="sight-badge" data-tone={latTone}>
+												<Badge tone={latTone}>
 													{lat.ok ? tr('nodes.latency_ms', { ms: lat.ms }) : tr('nodes.timeout')}
-												</span>
+												</Badge>
 											) : (
 												<span class="text-xs text-muted">—</span>
 											)}
@@ -239,14 +241,6 @@ export function NodesTab({
 												>
 													{tr('action.test_node')}
 												</button>
-												<button
-													type="button"
-													disabled={rowBusy || busy}
-													class={BTN_DEFAULT_SM_CLS}
-													onClick={() => onEdit(n)}
-												>
-													{tr('action.edit')}
-												</button>
 												{!active && (
 													<button
 														type="button"
@@ -257,14 +251,25 @@ export function NodesTab({
 														{tr('action.select')}
 													</button>
 												)}
-												<button
-													type="button"
-													disabled={rowBusy || busy || testingAll}
-													class={BTN_DANGER_GHOST_CLS}
-													onClick={() => onDelete(n)}
-												>
-													{tr('action.delete')}
-												</button>
+												<ActionMenu
+													ariaLabel={tr('action.more')}
+													items={[
+														{
+															id: 'edit',
+															label: tr('action.edit'),
+															disabled: rowBusy || busy,
+															onSelect: () => onEdit(n),
+														},
+														{ kind: 'divider' },
+														{
+															id: 'delete',
+															label: tr('action.delete'),
+															tone: 'danger',
+															disabled: rowBusy || busy || testingAll,
+															onSelect: () => onDelete(n),
+														},
+													]}
+												/>
 											</div>
 										</td>
 									</tr>

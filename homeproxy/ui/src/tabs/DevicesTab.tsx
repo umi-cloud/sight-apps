@@ -1,9 +1,9 @@
 import {
-	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	SectionCard,
 	SettingRow,
+	StickySaveBar,
 	TEXTAREA_CLS,
 	ToggleGroup,
 } from '@sight/sdk';
@@ -37,67 +37,70 @@ export function DevicesTab({
 			? tr(err.key, { ip: err.invalid })
 			: tr(err.key)
 		: undefined;
+	const saveLabel = tr(running ? 'action.apply' : 'action.save');
 
 	return (
-		<SectionCard
-			title={tr('section.devices')}
-			icon={<MonitorIcon />}
-			actions={
-				<div class="flex items-center gap-2">
-					{dirty && (
-						<>
-							<span class="sight-badge" data-tone="warning">
-								{tr('status.unsaved')}
-							</span>
-							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
-								{tr('action.discard')}
-							</button>
-						</>
-					)}
+		<div class="space-y-4">
+			<SectionCard
+				title={tr('section.devices')}
+				icon={<MonitorIcon />}
+				actions={
 					<button
 						type="button"
 						disabled={busy || !dirty || err != null}
 						class={BTN_PRIMARY_CLS}
 						onClick={onApply}
 					>
-						{tr(running ? 'action.apply' : 'action.save')}
+						{saveLabel}
 					</button>
-				</div>
-			}
-		>
-			<div class="space-y-4">
-				<SettingRow label={tr('device.mode')} description={tr('device.mode_desc')}>
-					<ToggleGroup<DeviceMode>
-						value={cfg.device_mode}
-						onChange={device_mode => onChange({ ...cfg, device_mode })}
-						items={[
-							{ id: 'all', label: tr('device.all') },
-							{ id: 'whitelist', label: tr('device.whitelist') },
-							{ id: 'blacklist', label: tr('device.blacklist') },
-						]}
-					/>
-				</SettingRow>
+				}
+			>
+				<div class="space-y-4">
+					<SettingRow label={tr('device.mode')} description={tr('device.mode_desc')}>
+						<ToggleGroup<DeviceMode>
+							value={cfg.device_mode}
+							onChange={device_mode => onChange({ ...cfg, device_mode })}
+							items={[
+								{ id: 'all', label: tr('device.all') },
+								{ id: 'whitelist', label: tr('device.whitelist') },
+								{ id: 'blacklist', label: tr('device.blacklist') },
+							]}
+						/>
+					</SettingRow>
 
-				{cfg.device_mode !== 'all' && (
-					<div class="border-t border-border-subtle pt-4">
-						<FormField
-							label={tr('device.ips')}
-							hint={tr('device.ips_hint')}
-							error={errorTextMsg}
-						>
-							<textarea
-								rows={4}
-								class={`${TEXTAREA_CLS} font-mono`}
-								placeholder={'192.168.1.10\n192.168.2.0/24'}
-								value={cfg.device_ips}
-								onInput={e =>
-									onChange({ ...cfg, device_ips: (e.target as HTMLTextAreaElement).value })
-								}
-							/>
-						</FormField>
-					</div>
-				)}
-			</div>
-		</SectionCard>
+					{cfg.device_mode !== 'all' && (
+						<div class="border-t border-border-subtle pt-4">
+							<FormField
+								label={tr('device.ips')}
+								hint={tr('device.ips_hint')}
+								error={errorTextMsg}
+							>
+								<textarea
+									rows={4}
+									class={`${TEXTAREA_CLS} font-mono`}
+									placeholder={'192.168.1.10\n192.168.2.0/24'}
+									value={cfg.device_ips}
+									onInput={e =>
+										onChange({ ...cfg, device_ips: (e.target as HTMLTextAreaElement).value })
+									}
+								/>
+							</FormField>
+						</div>
+					)}
+				</div>
+			</SectionCard>
+
+			<StickySaveBar
+				dirty={dirty}
+				busy={busy}
+				disabled={err != null}
+				message={tr('status.unsaved')}
+				error={errorTextMsg}
+				onDiscard={onDiscard}
+				discardLabel={tr('action.discard')}
+				onSave={onApply}
+				saveLabel={saveLabel}
+			/>
+		</div>
 	);
 }

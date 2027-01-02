@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
-	CopyButton,
+	Badge,
+	LogViewer,
 	SectionCard,
 	SettingRow,
 	StreamTaskPanel,
@@ -79,16 +79,9 @@ export function MaintenanceTab({
 }: MaintenanceTabProps) {
 	const updating = streamStatus === 'running';
 	const hasDiagOrLogs = diagChecks.length > 0 || logsOpen;
-	const logPreRef = useRef<HTMLPreElement | null>(null);
 
 	const requiredRulesets = rulesets.filter(r => r.required);
 	const readyRequired = requiredRulesets.filter(r => r.exists).length;
-
-	useEffect(() => {
-		if (logsOpen && logPreRef.current) {
-			logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
-		}
-	}, [logsOpen, runtimeLogs]);
 
 	return (
 		<div class="space-y-4">
@@ -98,15 +91,12 @@ export function MaintenanceTab({
 				actions={
 					<div class="flex flex-wrap items-center gap-2">
 						{requiredRulesets.length > 0 && (
-							<span
-								class="sight-badge"
-								data-tone={readyRequired === requiredRulesets.length ? 'success' : 'warning'}
-							>
+							<Badge tone={readyRequired === requiredRulesets.length ? 'success' : 'warning'}>
 								{tr('rules.ready_badge', {
 									ready: readyRequired,
 									total: requiredRulesets.length,
 								})}
-							</span>
+							</Badge>
 						)}
 						<button
 							type="button"
@@ -182,15 +172,11 @@ export function MaintenanceTab({
 											<td class="text-xs text-text">{descKey ? tr(descKey) : item.id}</td>
 											<td class="whitespace-nowrap">
 												{item.exists ? (
-													<span class="sight-badge" data-tone="success">
-														{tr('rules.status_ready')}
-													</span>
+													<Badge tone="success">{tr('rules.status_ready')}</Badge>
 												) : item.required ? (
-													<span class="sight-badge" data-tone="warning">
-														{tr('rules.status_missing')}
-													</span>
+													<Badge tone="warning">{tr('rules.status_missing')}</Badge>
 												) : (
-													<span class="sight-badge">{tr('rules.status_optional')}</span>
+													<Badge>{tr('rules.status_optional')}</Badge>
 												)}
 											</td>
 											<td class="whitespace-nowrap text-right tabular-nums text-xs text-muted">
@@ -238,7 +224,7 @@ export function MaintenanceTab({
 									>
 										<div class="truncate text-xs text-muted">{key ? tr(key) : item.name}</div>
 										<div class="mt-1.5">
-											<span class="sight-badge" data-tone={item.ok ? 'success' : 'danger'}>
+											<Badge tone={item.ok ? 'success' : 'danger'}>
 												{item.ok
 													? item.name === 'proxy_connectivity' && (item.latency_ms ?? 0) > 0
 														? tr('nodes.latency_ms', { ms: item.latency_ms ?? 0 })
@@ -246,7 +232,7 @@ export function MaintenanceTab({
 													: item.name === 'br_netfilter_compat'
 														? tr('diag.br_netfilter_conflict')
 														: tr('diag.fail')}
-											</span>
+											</Badge>
 										</div>
 									</div>
 								);
@@ -255,11 +241,19 @@ export function MaintenanceTab({
 					)}
 
 					{logsOpen && (
-						<div class="sight-hp-log-wrap">
-							<div class="sight-hp-log-bar">
-								<span class="text-xs font-medium text-heading">{tr('action.load_logs')}</span>
-								<div class="flex items-center gap-1.5">
-									{runtimeLogs.length > 0 && <CopyButton text={runtimeLogs.join('\n')} />}
+						<LogViewer
+							lines={runtimeLogs}
+							title={tr('action.load_logs')}
+							status="idle"
+							searchable
+							levelFilter
+							autoFollow
+							copyable
+							exportFilename="homeproxy.log"
+							maxHeight="max(20rem, calc(100dvh - 26rem))"
+							emptyMessage={tr('logs.empty')}
+							headerActions={
+								<>
 									<button
 										type="button"
 										disabled={logsLoading}
@@ -268,18 +262,16 @@ export function MaintenanceTab({
 									>
 										{tr('action.refresh')}
 									</button>
-									<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={onClearRuntimeLogs}>
-										{tr('action.clear')}
+									<button
+										type="button"
+										class={BTN_DEFAULT_SM_CLS}
+										onClick={onClearRuntimeLogs}
+									>
+										{tr('common.close')}
 									</button>
-								</div>
-							</div>
-							<pre
-								ref={logPreRef}
-								class={`sight-hp-log ${runtimeLogs.length === 0 ? 'sight-hp-log-empty' : ''}`}
-							>
-								{runtimeLogs.length > 0 ? runtimeLogs.join('\n') : tr('logs.empty')}
-							</pre>
-						</div>
+								</>
+							}
+						/>
 					)}
 				</div>
 			</SectionCard>

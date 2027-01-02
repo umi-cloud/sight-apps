@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
 	Callout,
 	FormField,
 	INPUT_CLS,
@@ -38,28 +39,39 @@ export function DomainCheckTab({
 	const [inputError, setInputError] = useState<string | null>(null);
 	const [checking, setChecking] = useState(false);
 	const [checkResult, setCheckResult] = useState<CheckDomainResult | null>(null);
+	const [recent, setRecent] = useState<CheckDomainResult[]>([]);
 
-	const runCheck = async (e?: Event) => {
-		e?.preventDefault();
-		const target = checkInput.trim();
+	const recordResult = (res: CheckDomainResult) => {
+		setCheckResult(res);
+		setRecent(prev => [res, ...prev.filter(item => item.domain !== res.domain)].slice(0, 5));
+	};
+
+	const executeLookup = async (rawDomain: string) => {
+		const target = rawDomain.trim();
 		const invalid = validateSingleDomain(target);
 		if (invalid) {
 			setInputError(tr(invalid));
 			return;
 		}
 		setInputError(null);
+		setCheckInput(target);
 		setChecking(true);
 		try {
 			const res = await onCheck(target);
-			if (res) setCheckResult(res);
+			if (res) recordResult(res);
 		} finally {
 			setChecking(false);
 		}
 	};
 
+	const runCheck = async (e?: Event) => {
+		e?.preventDefault();
+		await executeLookup(checkInput);
+	};
+
 	const runQuick = async (domain: string, action: 'block' | 'allow' | 'unallow') => {
 		const res = await onQuickAction(domain, action);
-		if (res) setCheckResult(res);
+		if (res) recordResult(res);
 	};
 
 	return (
@@ -88,6 +100,35 @@ export function DomainCheckTab({
 						</div>
 					</FormField>
 				</form>
+
+				{recent.length > 0 && (
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="text-xs text-muted">{tr('check.recent')}</span>
+						{recent.map(item => (
+							<button
+								key={item.domain}
+								type="button"
+								disabled={checking}
+								class="inline-flex cursor-pointer rounded-full border-0 bg-transparent p-0 transition-opacity hover:opacity-80 disabled:opacity-50"
+								onClick={() => void executeLookup(item.domain)}
+							>
+								<Badge
+									dot
+									mono
+									tone={
+										item.result === 'allowed'
+											? 'success'
+											: item.result === 'blocked'
+												? 'warning'
+												: 'info'
+									}
+								>
+									{item.domain}
+								</Badge>
+							</button>
+						))}
+					</div>
+				)}
 
 				{checkResult && (
 					<Callout

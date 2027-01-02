@@ -1,10 +1,10 @@
 import {
-	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	INPUT_CLS,
 	SectionCard,
 	SettingRow,
+	StickySaveBar,
 	Switch,
 	TEXTAREA_CLS,
 	ToggleGroup,
@@ -44,133 +44,135 @@ export function SettingsTab({
 	const badBlocked = dirty ? findInvalidCustomDomain(cfg.blocked_custom) : null;
 	const badAllowed = dirty ? findInvalidCustomDomain(cfg.allowed_custom) : null;
 	const hasError = badBlocked != null || badAllowed != null;
+	const delegatedToHomeProxy = effectiveMode === 'singbox_ruleset';
+	const saveLabel = tr(enabled ? 'action.apply' : 'action.save');
 
 	return (
-		<SectionCard
-			title={tr('section.config')}
-			icon={<SlidersIcon />}
-			actions={
-				<div class="flex flex-wrap items-center gap-2">
-					{dirty && (
-						<>
-							<span class="sight-badge" data-tone="warning">
-								{tr('status.unsaved')}
-							</span>
-							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
-								{tr('action.discard')}
-							</button>
-						</>
-					)}
+		<div class="space-y-4">
+			<SectionCard
+				title={tr('section.config')}
+				icon={<SlidersIcon />}
+				actions={
 					<button
 						type="button"
 						disabled={busy || !dirty || hasError}
 						class={BTN_PRIMARY_CLS}
 						onClick={onApply}
 					>
-						{tr(enabled ? 'action.apply' : 'action.save')}
+						{saveLabel}
 					</button>
-				</div>
-			}
-		>
-			<div class="space-y-5">
-				<div>
-					<SettingRow label={tr('field.mode')} description={tr('field.mode_desc')}>
-						<ToggleGroup<AdblockMode>
-							value={cfg.mode}
-							onChange={mode => onChange({ ...cfg, mode })}
-							items={[
-								{ id: 'auto', label: tr('mode.auto') },
-								{ id: 'dnsmasq', label: tr('mode.dnsmasq') },
-								{ id: 'singbox_ruleset', label: tr('mode.singbox_ruleset') },
-							]}
-						/>
-					</SettingRow>
-
-					<SettingRow label={tr('field.schedule')} description={tr('field.schedule_desc')}>
-						<div class="flex flex-wrap items-center gap-2">
-							<ToggleGroup<AdblockSchedule>
-								value={cfg.schedule}
-								onChange={schedule => onChange({ ...cfg, schedule })}
+				}
+			>
+				<div class="space-y-5">
+					<div>
+						<SettingRow label={tr('field.mode')} description={tr('field.mode_desc')}>
+							<ToggleGroup<AdblockMode>
+								value={cfg.mode}
+								onChange={mode => onChange({ ...cfg, mode })}
 								items={[
-									{ id: 'off', label: tr('schedule.off') },
-									{ id: 'daily', label: tr('schedule.daily') },
-									{ id: 'weekly', label: tr('schedule.weekly') },
+									{ id: 'auto', label: tr('mode.auto') },
+									{ id: 'dnsmasq', label: tr('mode.dnsmasq') },
+									{ id: 'singbox_ruleset', label: tr('mode.singbox_ruleset') },
 								]}
 							/>
-							{cfg.schedule !== 'off' && (
-								<label class="inline-flex items-center gap-1.5 text-xs text-muted">
-									<span>{tr('field.schedule_hour')}</span>
-									<input
-										type="number"
-										min={0}
-										max={23}
-										class={`${INPUT_CLS} sight-ab-hour-input font-mono tabular-nums`}
-										value={cfg.schedule_hour}
-										onInput={e =>
-											onChange({
-												...cfg,
-												schedule_hour: Math.min(
-													23,
-													Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
-												),
-											})
-										}
-									/>
-								</label>
+						</SettingRow>
+
+						<SettingRow label={tr('field.schedule')} description={tr('field.schedule_desc')}>
+							<div class="flex flex-wrap items-center gap-2">
+								<ToggleGroup<AdblockSchedule>
+									value={cfg.schedule}
+									onChange={schedule => onChange({ ...cfg, schedule })}
+									items={[
+										{ id: 'off', label: tr('schedule.off') },
+										{ id: 'daily', label: tr('schedule.daily') },
+										{ id: 'weekly', label: tr('schedule.weekly') },
+									]}
+								/>
+								{cfg.schedule !== 'off' && (
+									<label class="inline-flex items-center gap-1.5 text-xs text-muted">
+										<span>{tr('field.schedule_hour')}</span>
+										<input
+											type="number"
+											min={0}
+											max={23}
+											class={`${INPUT_CLS} sight-ab-hour-input font-mono tabular-nums`}
+											value={cfg.schedule_hour}
+											onInput={e =>
+												onChange({
+													...cfg,
+													schedule_hour: Math.min(
+														23,
+														Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
+													),
+												})
+											}
+										/>
+									</label>
+								)}
+							</div>
+						</SettingRow>
+
+						<SettingRow
+							label={tr('field.force_dns')}
+							description={tr(
+								delegatedToHomeProxy ? 'field.force_dns_delegated' : 'field.force_dns_desc',
 							)}
-						</div>
-					</SettingRow>
+						>
+							<Switch
+								checked={cfg.force_dns}
+								disabled={delegatedToHomeProxy}
+								onChange={checked => onChange({ ...cfg, force_dns: checked })}
+								ariaLabel={tr('field.force_dns')}
+							/>
+						</SettingRow>
+					</div>
 
-					<SettingRow
-						label={tr('field.force_dns')}
-						description={tr(
-							effectiveMode === 'singbox_ruleset'
-								? 'field.force_dns_delegated'
-								: 'field.force_dns_desc',
-						)}
-					>
-						<Switch
-							checked={cfg.force_dns}
-							onChange={checked => onChange({ ...cfg, force_dns: checked })}
-							ariaLabel={tr('field.force_dns')}
-						/>
-					</SettingRow>
+					<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
+						<FormField
+							label={tr('field.blocked_custom')}
+							hint={tr('field.multiline_hint')}
+							error={badBlocked ? tr('error.invalid_domain_item', { domain: badBlocked }) : undefined}
+						>
+							<textarea
+								rows={3}
+								class={`${TEXTAREA_CLS} font-mono`}
+								placeholder={'ads.example.com\ntracker.example.net'}
+								value={cfg.blocked_custom}
+								onInput={e =>
+									onChange({ ...cfg, blocked_custom: (e.target as HTMLTextAreaElement).value })
+								}
+							/>
+						</FormField>
+
+						<FormField
+							label={tr('field.allowed_custom')}
+							hint={tr('field.multiline_hint')}
+							error={badAllowed ? tr('error.invalid_domain_item', { domain: badAllowed }) : undefined}
+						>
+							<textarea
+								rows={3}
+								class={`${TEXTAREA_CLS} font-mono`}
+								placeholder="api.example.com"
+								value={cfg.allowed_custom}
+								onInput={e =>
+									onChange({ ...cfg, allowed_custom: (e.target as HTMLTextAreaElement).value })
+								}
+							/>
+						</FormField>
+					</div>
 				</div>
+			</SectionCard>
 
-				<div class="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
-					<FormField
-						label={tr('field.blocked_custom')}
-						hint={tr('field.multiline_hint')}
-						error={badBlocked ? tr('error.invalid_domain_item', { domain: badBlocked }) : undefined}
-					>
-						<textarea
-							rows={3}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder={'ads.example.com\ntracker.example.net'}
-							value={cfg.blocked_custom}
-							onInput={e =>
-								onChange({ ...cfg, blocked_custom: (e.target as HTMLTextAreaElement).value })
-							}
-						/>
-					</FormField>
-
-					<FormField
-						label={tr('field.allowed_custom')}
-						hint={tr('field.multiline_hint')}
-						error={badAllowed ? tr('error.invalid_domain_item', { domain: badAllowed }) : undefined}
-					>
-						<textarea
-							rows={3}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder="api.example.com"
-							value={cfg.allowed_custom}
-							onInput={e =>
-								onChange({ ...cfg, allowed_custom: (e.target as HTMLTextAreaElement).value })
-							}
-						/>
-					</FormField>
-				</div>
-			</div>
-		</SectionCard>
+			<StickySaveBar
+				dirty={dirty}
+				busy={busy}
+				disabled={hasError}
+				message={tr('status.unsaved')}
+				onDiscard={onDiscard}
+				discardLabel={tr('action.discard')}
+				onSave={onApply}
+				saveLabel={saveLabel}
+			/>
+		</div>
 	);
 }

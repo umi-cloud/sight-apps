@@ -2,7 +2,7 @@
   "id": "docker",
   "version": "2.5.0",
   "sdk": 1,
-  "minSdkMinor": 0,
+  "minSdkMinor": 1,
   "description": {
     "en": "Manage containers, images, volumes, networks, Compose stacks, live logs, and exec terminals.",
     "zh-CN": "管理容器、镜像、存储卷、网络、Compose 编排、实时日志与交互终端。"

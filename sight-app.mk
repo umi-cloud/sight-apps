@@ -7,7 +7,7 @@
 #   SIGHT_APP_TITLE        包标题（必填）
 #   SIGHT_APP_ARCH         包架构，默认 all（形态 1 编排类）；形态 2 微应用由构包脚本注入目标架构
 #   SIGHT_APP_DEPENDS      附加依赖；+sight 会自动附加
-#   SIGHT_APP_MIN_SIGHT    所需最低 sight 宿主版本，默认 0.4.0
+#   SIGHT_APP_MIN_SIGHT    所需最低 sight 宿主版本，默认 0.5.0
 #   SIGHT_APP_LICENSE      许可证，默认 GPL-2.0-only
 #   SIGHT_APP_BINARY       可选，形态 2 预编译可执行路径（装到 /usr/libexec/sight/$(SIGHT_APP_ID)，缺失时直接失败）
 #   SIGHT_APP_SHARED_UCODE 设为 1 时将仓库 shared/ucode/*.uc 打包至 /usr/share/sight/$(SIGHT_APP_ID)/
@@ -17,7 +17,7 @@
 #   SIGHT_APP_POSTRM_EXTRA 可选，卸载后附加清理命令（单行 POSIX sh）
 
 SIGHT_APPS_ROOT:=$(realpath $(dir $(lastword $(MAKEFILE_LIST))))
-SIGHT_APP_MIN_SIGHT?=0.4.0
+SIGHT_APP_MIN_SIGHT?=0.5.0
 SIGHT_APP_LICENSE?=GPL-2.0-only
 SIGHT_APP_ARCH?=all
 

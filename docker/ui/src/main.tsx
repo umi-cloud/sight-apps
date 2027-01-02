@@ -3,7 +3,9 @@ import './page.css';
 import {
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
 	ConfirmModal,
+	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatCard,
@@ -11,6 +13,7 @@ import {
 	Tabs,
 	createAppApi,
 	createTranslator,
+	errorText,
 	formatBytes,
 	formatNumber,
 	pushToast,
@@ -21,8 +24,8 @@ import {
 	useRequestSeq,
 	type AppMountProps,
 	type StreamTaskStatus,
+	type TabItem,
 } from '@sight/sdk';
-import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { ContainerDetailDrawer } from './components/ContainerDetailDrawer';
 import { CreateContainerDrawer, EMPTY_CREATE_DRAFT } from './components/CreateContainerDrawer';
 import { ExecDrawer } from './components/ExecDrawer';
@@ -261,7 +264,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -273,7 +276,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				setDetail(d);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -287,7 +290,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				setShowCreate(true);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -338,7 +341,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -353,7 +356,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			);
 			setMarketResults(res.results ?? []);
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setMarketError(msg);
 			pushToast(msg, 'danger');
 		} finally {
@@ -483,7 +486,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -508,7 +511,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				}
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -564,7 +567,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				saved = true;
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 		return saved;
@@ -621,7 +624,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				await loadCurrent(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -715,19 +718,23 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				pushToast(tr('action.done'), 'success');
 				await loadCurrent(false);
 			} catch (err) {
-				const msg = formatAppError(err);
+				const msg = errorText(err);
 				setConfirmError(msg);
 				pushToast(msg, 'danger');
 			}
 		});
 
-	const visibleTabs = daemonRunning
+	const visibleTabs: TabItem[] = daemonRunning
 		? [
-				{ id: 'containers', label: tr('tab.containers') },
-				{ id: 'images', label: tr('tab.images') },
-				{ id: 'volumes', label: tr('tab.volumes') },
-				{ id: 'networks', label: tr('tab.networks') },
-				{ id: 'compose', label: tr('tab.compose') },
+				{ id: 'containers', label: tr('tab.containers'), count: status?.containers_total },
+				{ id: 'images', label: tr('tab.images'), count: status?.images_total },
+				{
+					id: 'volumes',
+					label: tr('tab.volumes'),
+					count: volumes.length > 0 ? volumes.length : undefined,
+				},
+				{ id: 'networks', label: tr('tab.networks'), count: status?.networks_total },
+				{ id: 'compose', label: tr('tab.compose'), count: status?.compose_total },
 				{ id: 'settings', label: tr('tab.settings') },
 			]
 		: [
@@ -745,9 +752,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status?.running && (
-						<span class="sight-badge" data-tone="info">
+						<Badge tone="info">
 							{tr('daemon.running', { version: status.version ?? '—' })}
-						</span>
+						</Badge>
 					)
 				}
 				actions={
@@ -790,7 +797,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && (
-				<AppErrorBanner
+				<ErrorBanner
 					error={error}
 					onRetry={() => void loadCurrent(false)}
 					onDismiss={() => setError(null)}
@@ -820,50 +827,39 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 			{status && status.running && (
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-					<button
-						type="button"
-						class="sight-docker-stat-btn"
+					<StatCard
+						label={tr('summary.containers')}
+						value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
+						progress={
+							status.containers_total > 0
+								? Math.round((status.containers_running / status.containers_total) * 100)
+								: null
+						}
+						icon={<BoxIcon />}
 						onClick={() => setTab('containers')}
-					>
-						<StatCard
-							label={tr('summary.containers')}
-							value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
-							icon={<BoxIcon />}
-						/>
-					</button>
-					<button
-						type="button"
-						class="sight-docker-stat-btn"
+						active={activeTab === 'containers'}
+					/>
+					<StatCard
+						label={tr('summary.images')}
+						value={formatNumber(status.images_total)}
+						icon={<DiscIcon />}
 						onClick={() => setTab('images')}
-					>
-						<StatCard
-							label={tr('summary.images')}
-							value={formatNumber(status.images_total)}
-							icon={<DiscIcon />}
-						/>
-					</button>
-					<button
-						type="button"
-						class="sight-docker-stat-btn"
+						active={activeTab === 'images'}
+					/>
+					<StatCard
+						label={tr('summary.networks')}
+						value={formatNumber(status.networks_total)}
+						icon={<NetworkIcon />}
 						onClick={() => setTab('networks')}
-					>
-						<StatCard
-							label={tr('summary.networks')}
-							value={formatNumber(status.networks_total)}
-							icon={<NetworkIcon />}
-						/>
-					</button>
-					<button
-						type="button"
-						class="sight-docker-stat-btn"
+						active={activeTab === 'networks'}
+					/>
+					<StatCard
+						label={tr('summary.compose')}
+						value={formatNumber(status.compose_total)}
+						icon={<StackIcon />}
 						onClick={() => setTab('compose')}
-					>
-						<StatCard
-							label={tr('summary.compose')}
-							value={formatNumber(status.compose_total)}
-							icon={<StackIcon />}
-						/>
-					</button>
+						active={activeTab === 'compose'}
+					/>
 				</div>
 			)}
 

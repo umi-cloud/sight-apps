@@ -10,9 +10,9 @@ import {
 	runUcodeScriptAsync,
 	runUcodeScriptSync,
 } from '../../../shared/test/ucode';
+import { formatDuration } from '@sight/sdk/lib';
 import {
 	filterNodes,
-	formatDurationShort,
 	isDevicesDirty,
 	isRoutingDirty,
 	parseShareLink,
@@ -144,10 +144,10 @@ describe('sight-homeproxy logic & ucode engine', () => {
 		];
 		expect(filterNodes(sampleNodes, 'tokyo', 'all').map(n => n.id)).toEqual(['1']);
 		expect(filterNodes(sampleNodes, '', 'trojan').map(n => n.id)).toEqual(['2']);
-		expect(formatDurationShort(0)).toBe('—');
-		expect(formatDurationShort(45)).toBe('45s');
-		expect(formatDurationShort(3725)).toBe('1h 2m');
-		expect(formatDurationShort(90061)).toBe('1d 1h');
+		expect(formatDuration(0)).toBe('0s');
+		expect(formatDuration(45)).toBe('45s');
+		expect(formatDuration(3725)).toBe('1h 2m');
+		expect(formatDuration(90061, 'zh-CN')).toBe('1 天 1 小时');
 
 		// IPv6 字面量应去掉外层方括号
 		const vlessIpv6 = parseShareLink('vless://uuid-123@[2001:db8::1]:8443?sni=cdn.example.com#IPv6-HK');

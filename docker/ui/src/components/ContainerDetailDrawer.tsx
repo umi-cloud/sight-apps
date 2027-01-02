@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import {
 	BTN_DEFAULT_CLS,
+	Badge,
 	CopyButton,
 	DescriptionList,
 	Drawer,
+	Skeleton,
 	Switch,
 	formatBytes,
 	useRequestSeq,
@@ -85,14 +87,15 @@ export function ContainerDetailDrawer({
 	return (
 		<Drawer
 			open={detail != null}
+			size="lg"
 			title={detail ? tr('detail.title', { name: detail.name }) : ''}
 			badge={
 				detail && (
-					<span class="sight-badge" data-tone={containerStateTone(detail.state)}>
+					<Badge tone={containerStateTone(detail.state)}>
 						{CONTAINER_STATE_KEYS[detail.state.toLowerCase()]
 							? tr(CONTAINER_STATE_KEYS[detail.state.toLowerCase()]!)
 							: detail.state}
-					</span>
+					</Badge>
 				)
 			}
 			onClose={onClose}
@@ -136,7 +139,7 @@ export function ContainerDetailDrawer({
 									label={tr('stats.auto_refresh')}
 								/>
 							</div>
-							{stats && (
+							{stats ? (
 								<DescriptionList
 									cols={2}
 									items={[
@@ -157,12 +160,26 @@ export function ContainerDetailDrawer({
 										},
 									]}
 								/>
+							) : (
+								statsLoading && <Skeleton class="h-24 w-full rounded-lg" />
 							)}
 						</div>
 					)}
 					<DescriptionList
 						cols={2}
 						items={[
+							{
+								label: tr('detail.image'),
+								value: detail.image || '—',
+								mono: true,
+								copyText: detail.image || undefined,
+							},
+							{
+								label: tr('detail.id'),
+								value: detail.id.slice(0, 12) || '—',
+								mono: true,
+								copyText: detail.id || undefined,
+							},
 							{
 								label: tr('detail.restart_policy'),
 								value:

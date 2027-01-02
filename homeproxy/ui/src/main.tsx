@@ -4,15 +4,19 @@ import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
 	Callout,
 	ConfirmModal,
+	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatusHero,
 	Tabs,
 	createAppApi,
 	createTranslator,
+	errorText,
 	formatBytes,
+	formatDuration,
 	pushToast,
 	useBusySet,
 	useDraftConfig,
@@ -22,7 +26,6 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
-import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { NodeDrawer } from './components/NodeDrawer';
 import {
 	GlobeIcon,
@@ -31,7 +34,6 @@ import {
 	SquareIcon,
 } from './icons';
 import {
-	formatDurationShort,
 	isDevicesDirty,
 	isRoutingDirty,
 	validateDeviceConfig,
@@ -73,7 +75,7 @@ const ROUTING_MODE_KEYS: Record<RoutingMode, string> = {
 	direct: 'mode.direct',
 };
 
-export default function HomeProxyAppPage({ dict }: AppMountProps) {
+export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 	const tr = createTranslator(dict);
 
 	const [tab, setTab] = useQueryTab<HomeProxyTab>(HP_TABS, 'nodes');
@@ -170,7 +172,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -199,7 +201,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -325,7 +327,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 					pushToast(tr('status.connectivity_fail'), 'warning');
 				}
 			} catch (err) {
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -338,7 +340,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -357,7 +359,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr(kind === 'sub' ? 'subs.deleted' : 'nodes.deleted'), 'success');
 				await loadAll(false);
 			} catch (err) {
-				const msg = formatAppError(err);
+				const msg = errorText(err);
 				setConfirmError(msg);
 				pushToast(msg, 'danger');
 			}
@@ -380,7 +382,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr('subs.schedule_saved'), 'success');
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -401,7 +403,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				pushToast(tr('rules.schedule_saved'), 'success');
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -421,7 +423,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 		if (ok && syncAfter && mountedRef.current) {
@@ -549,7 +551,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				setLogsOpen(true);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -625,15 +627,11 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status && (
-						<span
-							class="sight-badge"
-							data-tone={status.running ? 'success' : undefined}
-							data-dot={!status.running ? '' : undefined}
-						>
+						<Badge tone={status.running ? 'success' : 'neutral'} dot={!status.running}>
 							{tr(status.running ? 'status.singbox_running' : 'status.singbox_stopped', {
 								version: status.singbox_version || '—',
 							})}
-						</span>
+						</Badge>
 					)
 				}
 				actions={
@@ -650,7 +648,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && (
-				<AppErrorBanner
+				<ErrorBanner
 					error={error}
 					onRetry={() => void loadAll(false)}
 					onDismiss={() => setError(null)}
@@ -680,7 +678,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 											? formatBytes(status.rss_bytes)
 											: '',
 										status.running && status.uptime_secs > 0
-											? tr('status.uptime', { duration: formatDurationShort(status.uptime_secs) })
+											? tr('status.uptime', { duration: formatDuration(status.uptime_secs, locale) })
 											: '',
 										tr('status.rules_count', { count: status.rules_count }),
 									]
@@ -766,8 +764,8 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 				<>
 					<Tabs
 						items={[
-							{ id: 'nodes', label: tr('tab.nodes') },
-							{ id: 'subscriptions', label: tr('tab.subscriptions') },
+							{ id: 'nodes', label: tr('tab.nodes'), count: nodes.length },
+							{ id: 'subscriptions', label: tr('tab.subscriptions'), count: subs.length },
 							{ id: 'routing', label: tr('tab.routing') },
 							{ id: 'devices', label: tr('tab.devices') },
 							{ id: 'maintenance', label: tr('tab.maintenance') },

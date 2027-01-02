@@ -1,7 +1,7 @@
 // 供离线 Vitest 单测直接加载的 @sight/sdk/lib 镜像实现，与宿主 web/src/sdk/lib.ts 保持一致。
 
 export const SDK_VERSION = 1;
-export const SDK_MINOR = 0;
+export const SDK_MINOR = 1;
 
 const APP_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const IPV4_RE = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
@@ -133,6 +133,31 @@ export function formatRateBps(bps: number): string {
 	if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`;
 	if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} Kbps`;
 	return `${Math.round(bps)} bps`;
+}
+
+export function formatDuration(secs: number, locale?: string): string {
+	const isZh = Boolean(locale?.toLowerCase().startsWith('zh'));
+	if (!Number.isFinite(secs) || secs <= 0) return isZh ? '0 秒' : '0s';
+	const s = Math.round(secs);
+	if (s >= 86400) {
+		const days = Math.floor(s / 86400);
+		const hours = Math.floor((s % 86400) / 3600);
+		if (isZh) return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+		return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+	}
+	if (s >= 3600) {
+		const hours = Math.floor(s / 3600);
+		const mins = Math.floor((s % 3600) / 60);
+		if (isZh) return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
+		return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+	}
+	if (s >= 60) {
+		const mins = Math.floor(s / 60);
+		const rem = s % 60;
+		if (isZh) return rem > 0 ? `${mins} 分钟 ${rem} 秒` : `${mins} 分钟`;
+		return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+	}
+	return isZh ? `${s} 秒` : `${s}s`;
 }
 
 export type ErrorCategory =

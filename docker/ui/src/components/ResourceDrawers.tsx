@@ -5,9 +5,9 @@ import {
 	Drawer,
 	FormField,
 	INPUT_CLS,
+	errorText,
 	pushToast,
 } from '@sight/sdk';
-import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import { validateNetworkDraft } from '../logic';
 
 interface CreateNetworkDrawerProps {
@@ -54,7 +54,7 @@ export function CreateNetworkDrawer({
 			await onSubmit({ name, driver, subnet, gateway });
 			onClose();
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}
@@ -174,7 +174,7 @@ export function CreateVolumeDrawer({
 			await onSubmit({ name, driver });
 			onClose();
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}

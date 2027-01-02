@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import './page.css';
 import {
+	ActionMenu,
 	BTN_DEFAULT_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
+	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
 	StatusHero,
@@ -10,6 +13,7 @@ import {
 	Tabs,
 	createAppApi,
 	createTranslator,
+	errorText,
 	formatDateTime,
 	formatNumber,
 	pushToast,
@@ -21,13 +25,13 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
-import { AppErrorBanner, formatAppError } from '../../../shared/ui/AppErrorBanner';
 import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
 import {
 	findInvalidCustomDomain,
 	isSettingsDirty,
 	isSourcesDirty,
 	mutateDomainLists,
+	splitSources,
 	type AdblockConfig,
 	type AdblockStatus,
 } from './logic';
@@ -128,7 +132,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -140,7 +144,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -162,7 +166,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				await loadStatusOnly();
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 			}
 		});
 
@@ -254,7 +258,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				return await api.action<CheckDomainResult>('check_domain', { domain });
 			} catch (err) {
 				setError(err);
-				pushToast(formatAppError(err), 'danger');
+				pushToast(errorText(err), 'danger');
 				return null;
 			}
 		});
@@ -278,7 +282,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 					savedOk = true;
 				} catch (err) {
 					setError(err);
-					pushToast(formatAppError(err), 'danger');
+					pushToast(errorText(err), 'danger');
 				}
 			});
 			if (!savedOk) return;
@@ -349,6 +353,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		status?.effective_mode === 'singbox_ruleset'
 			? tr('mode.singbox_ruleset')
 			: tr('mode.dnsmasq');
+	const enabledSourcesCount = (() => {
+		const raw = (cfg ?? savedCfg)?.sources;
+		if (raw == null) return undefined;
+		const { presets, customList } = splitSources(raw);
+		return presets.length + customList.length;
+	})();
 
 	return (
 		<div class="space-y-4">
@@ -357,9 +367,9 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				description={tr('subtitle')}
 				badge={
 					status && (
-						<span class="sight-badge" data-tone="info">
+						<Badge tone="info">
 							{tr('status.mode_badge', { mode: effectiveModeLabel })}
-						</span>
+						</Badge>
 					)
 				}
 				actions={
@@ -376,7 +386,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 			/>
 
 			{error != null && (
-				<AppErrorBanner
+				<ErrorBanner
 					error={error}
 					onRetry={() => void loadAll(false)}
 					onDismiss={() => setError(null)}
@@ -431,32 +441,28 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 											{tr('action.resume')}
 										</button>
 									) : (
-										<div class="inline-flex flex-wrap items-center gap-1.5">
-											<button
-												type="button"
-												disabled={lockMutations}
-												class={BTN_DEFAULT_CLS}
-												onClick={() => void handlePause(5)}
-											>
-												{tr('action.pause_5')}
-											</button>
-											<button
-												type="button"
-												disabled={lockMutations}
-												class={BTN_DEFAULT_CLS}
-												onClick={() => void handlePause(15)}
-											>
-												{tr('action.pause_15')}
-											</button>
-											<button
-												type="button"
-												disabled={lockMutations}
-												class={BTN_DEFAULT_CLS}
-												onClick={() => void handlePause(30)}
-											>
-												{tr('action.pause_30')}
-											</button>
-										</div>
+										<ActionMenu
+											label={tr('action.pause')}
+											triggerClass={BTN_DEFAULT_CLS}
+											disabled={lockMutations}
+											items={[
+												{
+													id: 'pause-5',
+													label: tr('action.pause_5'),
+													onSelect: () => void handlePause(5),
+												},
+												{
+													id: 'pause-15',
+													label: tr('action.pause_15'),
+													onSelect: () => void handlePause(15),
+												},
+												{
+													id: 'pause-30',
+													label: tr('action.pause_30'),
+													onSelect: () => void handlePause(30),
+												},
+											]}
+										/>
 									))}
 								<button
 									type="button"
@@ -493,7 +499,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				<>
 					<Tabs
 						items={[
-							{ id: 'sources', label: tr('tab.sources') },
+							{ id: 'sources', label: tr('tab.sources'), count: enabledSourcesCount },
 							{ id: 'settings', label: tr('tab.settings') },
 							{ id: 'check', label: tr('tab.check') },
 						]}

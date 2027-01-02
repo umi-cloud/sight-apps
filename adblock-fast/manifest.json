@@ -2,7 +2,7 @@
   "id": "adblock-fast",
   "version": "2.5.0",
   "sdk": 1,
-  "minSdkMinor": 0,
+  "minSdkMinor": 1,
   "provides": ["dns"],
   "description": {
     "en": "DNS ad blocker supporting standalone dnsmasq filtering, HomeProxy sing-box ruleset coordination, scheduled updates, and timed pause.",

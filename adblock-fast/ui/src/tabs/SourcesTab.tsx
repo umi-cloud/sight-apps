@@ -4,10 +4,12 @@ import {
 	BTN_DEFAULT_CLS,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
+	Badge,
 	Callout,
 	FormField,
 	INPUT_CLS,
 	SectionCard,
+	StickySaveBar,
 	Switch,
 	formatNumber,
 } from '@sight/sdk';
@@ -64,25 +66,23 @@ export function SourcesTab({
 		if (!stat) return null;
 		if (stat.ok) {
 			return (
-				<span class="sight-badge shrink-0" data-tone="success">
+				<Badge tone="success" class="shrink-0">
 					{tr('sources.stat_count', { count: formatNumber(stat.count) })}
-				</span>
+				</Badge>
 			);
 		}
 		if (stat.cached) {
 			return (
-				<span
-					class="sight-badge shrink-0"
-					data-tone="warning"
-					title={stat.error || undefined}
-				>
-					{tr('sources.stat_cached', { count: formatNumber(stat.count) })}
+				<span title={stat.error || undefined} class="shrink-0">
+					<Badge tone="warning">
+						{tr('sources.stat_cached', { count: formatNumber(stat.count) })}
+					</Badge>
 				</span>
 			);
 		}
 		return (
-			<span class="sight-badge shrink-0" data-tone="danger" title={stat.error || undefined}>
-				{tr('sources.stat_failed')}
+			<span title={stat.error || undefined} class="shrink-0">
+				<Badge tone="danger">{tr('sources.stat_failed')}</Badge>
 			</span>
 		);
 	};
@@ -153,52 +153,43 @@ export function SourcesTab({
 	};
 
 	return (
-		<SectionCard
-			title={tr('section.sources')}
-			icon={<ListIcon />}
-			actions={
-				<div class="flex flex-wrap items-center gap-2">
-					<span class="sight-badge" data-tone={enabledCount > 0 ? 'info' : 'warning'}>
-						{tr('sources.enabled_count', { count: enabledCount })}
-					</span>
-					{dirty && (
-						<>
-							<span class="sight-badge" data-tone="warning">
-								{tr('status.unsaved')}
-							</span>
-							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onDiscard}>
-								{tr('action.discard')}
-							</button>
-						</>
-					)}
-					{dirty && enabledCount > 0 ? (
-						<>
-							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onApply}>
-								{tr('action.save_only')}
-							</button>
+		<div class="space-y-4">
+			<SectionCard
+				title={tr('section.sources')}
+				icon={<ListIcon />}
+				actions={
+					<div class="flex flex-wrap items-center gap-2">
+						<Badge tone={enabledCount > 0 ? 'info' : 'warning'}>
+							{tr('sources.enabled_count', { count: enabledCount })}
+						</Badge>
+						{dirty && enabledCount > 0 ? (
+							<>
+								<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onApply}>
+									{tr('action.save_only')}
+								</button>
+								<button
+									type="button"
+									disabled={busy}
+									class={BTN_PRIMARY_CLS}
+									onClick={onSaveAndUpdate}
+								>
+									{tr('action.save_and_update')}
+								</button>
+							</>
+						) : (
 							<button
 								type="button"
-								disabled={busy}
+								disabled={busy || !dirty}
 								class={BTN_PRIMARY_CLS}
-								onClick={onSaveAndUpdate}
+								onClick={onApply}
 							>
-								{tr('action.save_and_update')}
+								{tr(enabled ? 'action.apply' : 'action.save')}
 							</button>
-						</>
-					) : (
-						<button
-							type="button"
-							disabled={busy || !dirty}
-							class={BTN_PRIMARY_CLS}
-							onClick={onApply}
-						>
-							{tr(enabled ? 'action.apply' : 'action.save')}
-						</button>
-					)}
-				</div>
-			}
-			flush
-		>
+						)}
+					</div>
+				}
+				flush
+			>
 			{enabledCount === 0 && (
 				<div class="border-b border-border-subtle px-5 py-3">
 					<Callout tone="warning">{tr('sources.none_warning')}</Callout>
@@ -217,7 +208,7 @@ export function SourcesTab({
 							<div class="min-w-0">
 								<div class="flex flex-wrap items-center gap-2">
 									<span class="truncate font-semibold text-heading">{meta.name}</span>
-									<span class="sight-badge shrink-0">{tr('sources.preset')}</span>
+									<Badge class="shrink-0">{tr('sources.preset')}</Badge>
 									{checked && renderStatBadge(src)}
 								</div>
 								<div class="mt-0.5 truncate font-mono text-xs text-muted" title={meta.url}>
@@ -291,9 +282,9 @@ export function SourcesTab({
 											<span class="truncate font-semibold text-heading" title={item.name}>
 												{item.name}
 											</span>
-											<span class="sight-badge shrink-0" data-tone="info">
+											<Badge tone="info" class="shrink-0">
 												{tr('sources.custom')}
-											</span>
+											</Badge>
 											{renderStatBadge(item.url)}
 										</div>
 										<div class="mt-0.5 truncate font-mono text-xs text-muted" title={item.url}>
@@ -305,9 +296,9 @@ export function SourcesTab({
 										<span class="truncate font-mono text-heading" title={item.url}>
 											{item.url}
 										</span>
-										<span class="sight-badge shrink-0" data-tone="info">
+										<Badge tone="info" class="shrink-0">
 											{tr('sources.custom')}
-										</span>
+										</Badge>
 										{renderStatBadge(item.url)}
 									</div>
 								)}
@@ -372,6 +363,28 @@ export function SourcesTab({
 					</FormField>
 				</div>
 			</form>
-		</SectionCard>
+			</SectionCard>
+
+			<StickySaveBar
+				dirty={dirty}
+				busy={busy}
+				message={tr('status.unsaved')}
+				onDiscard={onDiscard}
+				discardLabel={tr('action.discard')}
+				onSave={enabledCount > 0 ? onSaveAndUpdate : onApply}
+				saveLabel={
+					enabledCount > 0
+						? tr('action.save_and_update')
+						: tr(enabled ? 'action.apply' : 'action.save')
+				}
+				extraActions={
+					enabledCount > 0 ? (
+						<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onApply}>
+							{tr('action.save_only')}
+						</button>
+					) : undefined
+				}
+			/>
+		</div>
 	);
 }

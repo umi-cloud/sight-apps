@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { BTN_DEFAULT_CLS, CopyButton, Drawer, formatNumber } from '@sight/sdk';
+import { useEffect, useState } from 'preact/hooks';
+import {
+	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
+	Badge,
+	Drawer,
+	LogViewer,
+	formatNumber,
+} from '@sight/sdk';
 import type { DockerContainer } from '../logic';
 
 interface LogsDrawerProps {
@@ -11,14 +18,12 @@ interface LogsDrawerProps {
 
 export function LogsDrawer({ tr, target, wsUrl, onClose }: LogsDrawerProps) {
 	const [logLines, setLogLines] = useState<string[]>([]);
-	const [follow, setFollow] = useState(true);
 	const [disconnected, setDisconnected] = useState(false);
-	const preRef = useRef<HTMLPreElement | null>(null);
+	const [reconnectSeq, setReconnectSeq] = useState(0);
 
 	useEffect(() => {
 		if (!target) return;
 		setLogLines([]);
-		setFollow(true);
 		setDisconnected(false);
 		const url = wsUrl(`/containers/${encodeURIComponent(target.id)}/logs?tail=200`);
 		const ws = new WebSocket(url);
@@ -41,73 +46,40 @@ export function LogsDrawer({ tr, target, wsUrl, onClose }: LogsDrawerProps) {
 		return () => {
 			ws.close();
 		};
-	}, [target, wsUrl]);
-
-	useEffect(() => {
-		if (follow && preRef.current) {
-			preRef.current.scrollTop = preRef.current.scrollHeight;
-		}
-	}, [logLines, follow]);
-
-	const exportLogs = () => {
-		if (!target || logLines.length === 0) return;
-		const blob = new Blob([`${logLines.join('\n')}\n`], { type: 'text/plain;charset=utf-8' });
-		const href = URL.createObjectURL(blob);
-		const a = document.createElement('a');
-		a.href = href;
-		a.download = `${target.name || target.short_id}.log`;
-		document.body.appendChild(a);
-		a.click();
-		a.remove();
-		URL.revokeObjectURL(href);
-	};
+	}, [target, wsUrl, reconnectSeq]);
 
 	return (
 		<Drawer
 			open={target != null}
+			size="lg"
 			title={target ? tr('logs.title', { name: target.name }) : ''}
-			badge={
-				<div class="flex items-center gap-1.5">
-					<span class="sight-badge">{tr('logs.lines', { count: formatNumber(logLines.length) })}</span>
-					{disconnected && (
-						<span class="sight-badge" data-tone="warning">
-							{tr('logs.disconnected')}
-						</span>
-					)}
-				</div>
-			}
+			badge={<Badge>{tr('logs.lines', { count: formatNumber(logLines.length) })}</Badge>}
 			onClose={onClose}
 			footer={
-				<div class="flex w-full flex-wrap items-center justify-between gap-2">
-					<button
-						type="button"
-						class={BTN_DEFAULT_CLS}
-						onClick={() => setFollow(prev => !prev)}
-					>
-						{follow ? tr('logs.pause_follow') : tr('logs.resume_follow')}
-					</button>
-					<div class="flex gap-2">
-						{logLines.length > 0 && (
-							<>
-								<button type="button" class={BTN_DEFAULT_CLS} onClick={exportLogs}>
-									{tr('action.export_logs')}
-								</button>
-								<CopyButton text={logLines.join('\n')} />
-							</>
-						)}
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={() => setLogLines([])}>
-							{tr('action.clear')}
-						</button>
-						<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
-							{tr('common.close')}
-						</button>
-					</div>
-				</div>
+				<button type="button" class={BTN_DEFAULT_CLS} onClick={onClose}>
+					{tr('common.close')}
+				</button>
 			}
 		>
-			<pre ref={preRef} class="sight-docker-terminal sight-docker-terminal-logs">
-				{logLines.length > 0 ? logLines.join('\n') : disconnected ? tr('logs.disconnected') : tr('logs.empty')}
-			</pre>
+			<LogViewer
+				lines={logLines}
+				status={disconnected ? 'disconnected' : 'live'}
+				onReconnect={() => setReconnectSeq(s => s + 1)}
+				searchable
+				levelFilter
+				autoFollow
+				copyable
+				exportFilename={target ? `${target.name || target.short_id}.log` : undefined}
+				maxHeight="max(22rem, calc(100dvh - 14.5rem))"
+				emptyMessage={tr('logs.empty')}
+				headerActions={
+					logLines.length > 0 ? (
+						<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={() => setLogLines([])}>
+							{tr('action.clear')}
+						</button>
+					) : undefined
+				}
+			/>
 		</Drawer>
 	);
 }

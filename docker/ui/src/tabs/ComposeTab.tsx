@@ -4,6 +4,7 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Badge,
 	Callout,
 	EmptyState,
 	FormField,
@@ -20,6 +21,61 @@ import {
 	type DockerComposeFile,
 	type DockerComposeStack,
 } from '../logic';
+
+const COMPOSE_TEMPLATES = [
+	{
+		key: 'compose.tpl_nginx',
+		project: 'nginx-web',
+		content: [
+			'services:',
+			'  web:',
+			'    image: nginx:alpine',
+			'    restart: unless-stopped',
+			'    ports:',
+			'      - "8080:80"',
+			'    volumes:',
+			'      - ./html:/usr/share/nginx/html:ro',
+		].join('\n'),
+	},
+	{
+		key: 'compose.tpl_openlist',
+		project: 'openlist',
+		content: [
+			'services:',
+			'  openlist:',
+			'    image: openlistteam/openlist:latest',
+			'    restart: unless-stopped',
+			'    ports:',
+			'      - "5244:5244"',
+			'    environment:',
+			'      - TZ=Asia/Shanghai',
+			'    volumes:',
+			'      - ./data:/opt/openlist/data',
+		].join('\n'),
+	},
+	{
+		key: 'compose.tpl_qbittorrent',
+		project: 'qbittorrent',
+		content: [
+			'services:',
+			'  qbittorrent:',
+			'    image: lscr.io/linuxserver/qbittorrent:latest',
+			'    restart: unless-stopped',
+			'    ports:',
+			'      - "8081:8080"',
+			'      - "6881:6881"',
+			'      - "6881:6881/udp"',
+			'    environment:',
+			'      - PUID=0',
+			'      - PGID=0',
+			'      - TZ=Asia/Shanghai',
+			'      - WEBUI_PORT=8080',
+			'    volumes:',
+			'      - ./config:/config',
+			'      - /mnt/downloads:/downloads',
+		].join('\n'),
+	},
+] as const;
 
 interface ComposeTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -106,12 +162,9 @@ export function ComposeTab({
 														{st.project}
 													</div>
 													<div class="mt-0.5">
-														<span
-															class="sight-badge"
-															data-tone={st.running === st.total ? 'success' : 'warning'}
-														>
+														<Badge tone={st.running === st.total ? 'success' : 'warning'}>
 															{tr('compose.running', { running: st.running, total: st.total })}
-														</span>
+														</Badge>
 													</div>
 												</td>
 												<td
@@ -239,6 +292,23 @@ export function ComposeTab({
 							})}
 						</div>
 					)}
+
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="text-xs text-muted">{tr('compose.templates')}</span>
+						{COMPOSE_TEMPLATES.map(tpl => (
+							<button
+								key={tpl.project}
+								type="button"
+								class={BTN_DEFAULT_SM_CLS}
+								onClick={() => {
+									onChangeName(tpl.project);
+									onChangeYaml(tpl.content);
+								}}
+							>
+								{tr(tpl.key)}
+							</button>
+						))}
+					</div>
 
 					<FormField
 						label={tr('compose.name')}

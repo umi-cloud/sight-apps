@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'preact/hooks';
 import {
-	BTN_DANGER_GHOST_CLS,
+	ActionMenu,
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Badge,
 	EmptyState,
 	SectionCard,
 	SortableTh,
@@ -11,6 +12,7 @@ import {
 	Toolbar,
 	sortCollator,
 	toggleSort,
+	type ActionMenuItem,
 	type SortState,
 } from '@sight/sdk';
 import { BoxIcon } from '../icons';
@@ -156,9 +158,9 @@ export function ContainersTab({
 											{c.image}
 										</td>
 										<td class="whitespace-nowrap">
-											<span class="sight-badge" data-tone={containerStateTone(c.state)}>
+											<Badge tone={containerStateTone(c.state)}>
 												{stateKey ? tr(stateKey) : c.state}
-											</span>
+											</Badge>
 											{c.status && (
 												<div class="mt-0.5 text-xs text-muted">{c.status}</div>
 											)}
@@ -193,7 +195,32 @@ export function ContainersTab({
 										</td>
 										<td class="whitespace-nowrap text-right">
 											<div class="inline-flex items-center justify-end gap-1">
-												{stoppable ? (
+												{running ? (
+													<>
+														<button
+															type="button"
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onExec(c)}
+														>
+															{tr('action.exec')}
+														</button>
+														<button
+															type="button"
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onLogs(c)}
+														>
+															{tr('action.logs')}
+														</button>
+														<button
+															type="button"
+															disabled={rowBusy}
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onAction(c.id, 'stop')}
+														>
+															{tr('action.stop')}
+														</button>
+													</>
+												) : stoppable ? (
 													<>
 														<button
 															type="button"
@@ -203,59 +230,69 @@ export function ContainersTab({
 														>
 															{tr('action.stop')}
 														</button>
-														{running && (
-															<>
-																<button
-																	type="button"
-																	disabled={rowBusy}
-																	class={BTN_DEFAULT_SM_CLS}
-																	onClick={() => onAction(c.id, 'restart')}
-																>
-																	{tr('action.restart')}
-																</button>
-																<button
-																	type="button"
-																	class={BTN_DEFAULT_SM_CLS}
-																	onClick={() => onExec(c)}
-																>
-																	{tr('action.exec')}
-																</button>
-															</>
-														)}
+														<button
+															type="button"
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onLogs(c)}
+														>
+															{tr('action.logs')}
+														</button>
 													</>
 												) : (
-													<button
-														type="button"
-														disabled={rowBusy}
-														class={BTN_PRIMARY_SM_CLS}
-														onClick={() => onAction(c.id, 'start')}
-													>
-														{tr('action.start')}
-													</button>
+													<>
+														<button
+															type="button"
+															disabled={rowBusy}
+															class={BTN_PRIMARY_SM_CLS}
+															onClick={() => onAction(c.id, 'start')}
+														>
+															{tr('action.start')}
+														</button>
+														<button
+															type="button"
+															class={BTN_DEFAULT_SM_CLS}
+															onClick={() => onLogs(c)}
+														>
+															{tr('action.logs')}
+														</button>
+													</>
 												)}
-												<button
-													type="button"
-													class={BTN_DEFAULT_SM_CLS}
-													onClick={() => onLogs(c)}
-												>
-													{tr('action.logs')}
-												</button>
-												<button
-													type="button"
-													disabled={isBusy(`edit:${c.id}`)}
-													class={BTN_DEFAULT_SM_CLS}
-													onClick={() => onEdit(c.id)}
-												>
-													{tr('action.edit')}
-												</button>
-												<button
-													type="button"
-													disabled={rowBusy}
-													class={BTN_DANGER_GHOST_CLS}
-													onClick={() => onRemove(c)}
-												>
-													{tr('action.remove')}
-												</button>
+												<ActionMenu
+													ariaLabel={tr('action.more')}
+													items={
+														[
+															...(running
+																? [
+																		{
+																			id: 'restart',
+																			label: tr('action.restart'),
+																			disabled: rowBusy,
+																			onSelect: () => onAction(c.id, 'restart'),
+																		} as ActionMenuItem,
+																	]
+																: []),
+															{
+																id: 'edit',
+																label: tr('action.edit'),
+																disabled: isBusy(`edit:${c.id}`),
+																onSelect: () => onEdit(c.id),
+															},
+															{
+																id: 'detail',
+																label: tr('action.detail'),
+																onSelect: () => onInspect(c.id),
+															},
+															{ kind: 'divider' },
+															{
+																id: 'remove',
+																label: tr('action.remove'),
+																tone: 'danger',
+																disabled: rowBusy,
+																onSelect: () => onRemove(c),
+															},
+														] satisfies ActionMenuItem[]
+													}
+												/>
 											</div>
 										</td>
 									</tr>

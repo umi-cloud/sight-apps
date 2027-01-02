@@ -8,11 +8,12 @@ import {
 	SecretInput,
 	Switch,
 	TEXTAREA_CLS,
+	errorText,
 	isValidPort,
 	pushToast,
 } from '@sight/sdk';
-import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
+	parseShareLink,
 	usesPasswordAuth,
 	type HomeProxyNode,
 	type NodeSecurity,
@@ -163,6 +164,29 @@ export function NodeDrawer({
 		});
 	};
 
+	const handleFillFromLink = () => {
+		const raw = shareLink.trim();
+		if (!raw) return;
+		const parsed = parseShareLink(raw);
+		if (!parsed) {
+			setImportError(tr('error.parse_link_failed'));
+			return;
+		}
+		setImportError(null);
+		setPortError(null);
+		setSubmitError(null);
+		setDraft({
+			...EMPTY_NODE_DRAFT,
+			...parsed,
+			ss_method: parsed.ss_method || '2022-blake3-aes-128-gcm',
+			security: parsed.security ?? (parsed.type === 'shadowsocks' ? 'none' : 'tls'),
+			transport: parsed.transport ?? 'tcp',
+			insecure: Boolean(parsed.insecure),
+		});
+		setPortText(String(parsed.server_port || 443));
+		setShareLink('');
+	};
+
 	const handleImportLink = async () => {
 		const raw = shareLink.trim();
 		if (!raw) return;
@@ -171,7 +195,7 @@ export function NodeDrawer({
 		try {
 			await onImportLinks(raw);
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setImportError(msg);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
@@ -210,7 +234,7 @@ export function NodeDrawer({
 				editingNode?.id ?? null,
 			);
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}
@@ -219,6 +243,7 @@ export function NodeDrawer({
 	return (
 		<Drawer
 			open={open}
+			size="lg"
 			title={editingNode ? tr('action.edit_node') : tr('action.add_node')}
 			dirty={dirty}
 			error={submitError}
@@ -261,7 +286,15 @@ export function NodeDrawer({
 										if (importError) setImportError(null);
 									}}
 								/>
-								<div class="flex justify-end">
+								<div class="flex flex-wrap justify-end gap-2">
+									<button
+										type="button"
+										disabled={busy || shareLink.trim() === ''}
+										class={BTN_DEFAULT_CLS}
+										onClick={handleFillFromLink}
+									>
+										{tr('action.fill_form')}
+									</button>
 									<button
 										type="submit"
 										disabled={busy || shareLink.trim() === ''}

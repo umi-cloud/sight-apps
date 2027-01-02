@@ -5,15 +5,16 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	Callout,
+	DirPicker,
 	Disclosure,
 	Drawer,
 	FormField,
 	INPUT_CLS,
 	Switch,
 	TEXTAREA_CLS,
+	errorText,
 	pushToast,
 } from '@sight/sdk';
-import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
 	formatBindRows,
 	formatEnvRows,
@@ -82,12 +83,14 @@ export function CreateContainerDrawer({
 		message: string;
 	} | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
+	const [pickingBindIdx, setPickingBindIdx] = useState<number | null>(null);
 
 	useEffect(() => {
 		if (!open) return;
 		setDraft(initialDraft);
 		setFieldError(null);
 		setSubmitError(null);
+		setPickingBindIdx(null);
 	}, [open, initialDraft]);
 
 	const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
@@ -131,6 +134,8 @@ export function CreateContainerDrawer({
 
 	const removeBind = (idx: number) => {
 		setDraft(prev => ({ ...prev, binds: prev.binds.filter((_, i) => i !== idx) }));
+		if (pickingBindIdx === idx) setPickingBindIdx(null);
+		else if (pickingBindIdx != null && pickingBindIdx > idx) setPickingBindIdx(pickingBindIdx - 1);
 		if (fieldError?.field === 'binds') setFieldError(null);
 	};
 
@@ -188,7 +193,7 @@ export function CreateContainerDrawer({
 				env: formatEnvRows(draft.env),
 			});
 		} catch (err) {
-			const msg = formatAppError(err);
+			const msg = errorText(err);
 			setSubmitError(msg);
 			pushToast(msg, 'danger');
 		}
@@ -197,6 +202,7 @@ export function CreateContainerDrawer({
 	return (
 		<Drawer
 			open={open}
+			size="lg"
 			title={isEditing ? tr('edit.title', { name: editingName ?? '' }) : tr('create.title')}
 			dirty={dirty}
 			error={submitError}
@@ -305,6 +311,15 @@ export function CreateContainerDrawer({
 							<Callout tone="warning">{tr('create.ports_host_hint')}</Callout>
 						) : (
 							<div class="space-y-2">
+								{draft.ports.length > 0 && (
+									<div class="sight-docker-port-row sight-docker-row-head">
+										<span>{tr('create.col_port_host')}</span>
+										<span class="sight-docker-row-sep" />
+										<span>{tr('create.col_port_container')}</span>
+										<span>{tr('create.port_proto')}</span>
+										<span />
+									</div>
+								)}
 								{draft.ports.map((row, idx) => (
 									<div key={idx} class="sight-docker-port-row">
 										<input
@@ -318,7 +333,7 @@ export function CreateContainerDrawer({
 												updatePort(idx, { host: (e.target as HTMLInputElement).value })
 											}
 										/>
-										<span class="text-xs text-muted">→</span>
+										<span class="sight-docker-row-sep text-xs text-muted">→</span>
 										<input
 											type="text"
 											inputmode="numeric"
@@ -369,48 +384,78 @@ export function CreateContainerDrawer({
 						asGroup
 					>
 						<div class="space-y-2">
+							{draft.binds.length > 0 && (
+								<div class="sight-docker-bind-row sight-docker-row-head">
+									<span>{tr('create.col_bind_host')}</span>
+									<span />
+									<span class="sight-docker-row-sep" />
+									<span>{tr('create.col_bind_container')}</span>
+									<span>{tr('create.bind_mode')}</span>
+									<span />
+								</div>
+							)}
 							{draft.binds.map((row, idx) => (
-								<div key={idx} class="sight-docker-bind-row">
-									<input
-										type="text"
-										class={`${INPUT_CLS} font-mono`}
-										placeholder={tr('create.bind_host_ph')}
-										aria-label={tr('create.bind_host_ph')}
-										value={row.host}
-										onInput={e => updateBind(idx, { host: (e.target as HTMLInputElement).value })}
-									/>
-									<span class="text-xs text-muted">→</span>
-									<input
-										type="text"
-										class={`${INPUT_CLS} font-mono`}
-										placeholder={tr('create.bind_container_ph')}
-										aria-label={tr('create.bind_container_ph')}
-										value={row.container}
-										onInput={e =>
-											updateBind(idx, { container: (e.target as HTMLInputElement).value })
-										}
-									/>
-									<select
-										class={INPUT_CLS}
-										value={row.readonly ? 'ro' : 'rw'}
-										aria-label={tr('create.bind_mode')}
-										onChange={e =>
-											updateBind(idx, {
-												readonly: (e.target as HTMLSelectElement).value === 'ro',
-											})
-										}
-									>
-										<option value="rw">{tr('create.bind_rw')}</option>
-										<option value="ro">{tr('create.bind_ro')}</option>
-									</select>
-									<button
-										type="button"
-										class={BTN_DANGER_GHOST_CLS}
-										aria-label={tr('action.remove')}
-										onClick={() => removeBind(idx)}
-									>
-										×
-									</button>
+								<div key={idx} class="space-y-2">
+									<div class="sight-docker-bind-row">
+										<input
+											type="text"
+											class={`${INPUT_CLS} font-mono`}
+											placeholder={tr('create.bind_host_ph')}
+											aria-label={tr('create.bind_host_ph')}
+											value={row.host}
+											onInput={e => updateBind(idx, { host: (e.target as HTMLInputElement).value })}
+										/>
+										<button
+											type="button"
+											class={BTN_DEFAULT_SM_CLS}
+											onClick={() => setPickingBindIdx(prev => (prev === idx ? null : idx))}
+										>
+											{tr('action.browse_dir')}
+										</button>
+										<span class="sight-docker-row-sep text-xs text-muted">→</span>
+										<input
+											type="text"
+											class={`${INPUT_CLS} font-mono`}
+											placeholder={tr('create.bind_container_ph')}
+											aria-label={tr('create.bind_container_ph')}
+											value={row.container}
+											onInput={e =>
+												updateBind(idx, { container: (e.target as HTMLInputElement).value })
+											}
+										/>
+										<select
+											class={INPUT_CLS}
+											value={row.readonly ? 'ro' : 'rw'}
+											aria-label={tr('create.bind_mode')}
+											onChange={e =>
+												updateBind(idx, {
+													readonly: (e.target as HTMLSelectElement).value === 'ro',
+												})
+											}
+										>
+											<option value="rw">{tr('create.bind_rw')}</option>
+											<option value="ro">{tr('create.bind_ro')}</option>
+										</select>
+										<button
+											type="button"
+											class={BTN_DANGER_GHOST_CLS}
+											aria-label={tr('action.remove')}
+											onClick={() => removeBind(idx)}
+										>
+											×
+										</button>
+									</div>
+									{pickingBindIdx === idx && (
+										<div class="rounded-lg border border-border-subtle bg-surface-muted p-3">
+											<DirPicker
+												value={row.host}
+												onChange={path => updateBind(idx, { host: path })}
+												writableOnly={!row.readonly}
+												showInput={false}
+												onError={msg => pushToast(msg, 'danger')}
+											/>
+										</div>
+									)}
 								</div>
 							))}
 							<div>
@@ -428,6 +473,14 @@ export function CreateContainerDrawer({
 						asGroup
 					>
 						<div class="space-y-2">
+							{draft.env.length > 0 && (
+								<div class="sight-docker-env-row sight-docker-row-head">
+									<span>{tr('create.col_env_key')}</span>
+									<span class="sight-docker-row-sep" />
+									<span>{tr('create.col_env_val')}</span>
+									<span />
+								</div>
+							)}
 							{draft.env.map((row, idx) => (
 								<div key={idx} class="sight-docker-env-row">
 									<input
@@ -438,7 +491,7 @@ export function CreateContainerDrawer({
 										value={row.key}
 										onInput={e => updateEnv(idx, { key: (e.target as HTMLInputElement).value })}
 									/>
-									<span class="text-xs text-muted">=</span>
+									<span class="sight-docker-row-sep text-xs text-muted">=</span>
 									<input
 										type="text"
 										class={`${INPUT_CLS} font-mono`}

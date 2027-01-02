@@ -24,6 +24,7 @@ declare module '@sight/sdk/lib' {
 	export function isValidHostname(raw: string): boolean;
 	export function isValidUciName(raw: string): boolean;
 	export function formatBytes(bytes: number): string;
+	export function formatDuration(secs: number, locale?: string): string;
 	export function formatRateBps(bps: number): string;
 	export function classifyApiError(err: unknown): ErrorCategory;
 	export function createTranslator(

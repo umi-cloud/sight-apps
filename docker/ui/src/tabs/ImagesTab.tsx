@@ -5,6 +5,7 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Badge,
 	Callout,
 	EmptyState,
 	FormField,
@@ -205,14 +206,14 @@ export function ImagesTab({
 																{item.name}
 															</span>
 															{item.is_official && (
-																<span class="sight-badge shrink-0" data-tone="info">
+																<Badge tone="info" class="shrink-0">
 																	{tr('market.official')}
-																</span>
+																</Badge>
 															)}
 															{pulled && (
-																<span class="sight-badge shrink-0" data-tone="success">
+																<Badge tone="success" class="shrink-0">
 																	{tr('market.pulled')}
-																</span>
+																</Badge>
 															)}
 														</div>
 													</td>

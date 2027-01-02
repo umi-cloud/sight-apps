@@ -70,6 +70,16 @@ declare module '@sight/sdk' {
 		children: ComponentChildren;
 	}): JSX.Element;
 
+	export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+
+	export function Badge(props: {
+		tone?: BadgeTone;
+		dot?: boolean;
+		mono?: boolean;
+		class?: string;
+		children: ComponentChildren;
+	}): JSX.Element;
+
 	export function StatCard(props: {
 		label: string;
 		value: ComponentChildren;
@@ -78,6 +88,8 @@ declare module '@sight/sdk' {
 		tone?: 'normal' | 'warning' | 'danger';
 		progress?: number | null;
 		sub?: ComponentChildren;
+		onClick?: () => void;
+		active?: boolean;
 	}): JSX.Element;
 
 	export function SettingRow(props: {
@@ -90,6 +102,7 @@ declare module '@sight/sdk' {
 	export function ErrorBanner(props: {
 		error: unknown;
 		onRetry?: () => void;
+		onDismiss?: () => void;
 	}): JSX.Element;
 
 	export function Callout(props: {
@@ -242,10 +255,13 @@ declare module '@sight/sdk' {
 		actions?: ComponentChildren;
 	}): JSX.Element;
 
+	export type DrawerSize = 'sm' | 'md' | 'lg';
+
 	export function Drawer(props: {
 		open: boolean;
 		title: string;
 		badge?: ComponentChildren;
+		size?: DrawerSize;
 		dirty?: boolean;
 		error?: string | null;
 		onClearError?: () => void;
@@ -286,6 +302,105 @@ declare module '@sight/sdk' {
 
 	export function StreamTaskPanel(props: StreamTaskPanelProps): JSX.Element | null;
 
+	export type ActionMenuItem =
+		| {
+				kind?: 'item';
+				id?: string;
+				label: string;
+				icon?: ComponentChildren;
+				tone?: 'default' | 'danger';
+				disabled?: boolean;
+				onSelect: () => void;
+		  }
+		| { kind: 'divider' };
+
+	export interface ActionMenuProps {
+		items: readonly ActionMenuItem[];
+		label?: string;
+		icon?: ComponentChildren;
+		trigger?: ComponentChildren;
+		triggerClass?: string;
+		ariaLabel?: string;
+		align?: 'left' | 'right';
+		disabled?: boolean;
+	}
+
+	export function ActionMenu(props: ActionMenuProps): JSX.Element | null;
+
+	export interface StickySaveBarProps {
+		dirty: boolean;
+		busy?: boolean;
+		disabled?: boolean;
+		message?: string;
+		error?: string | null;
+		onDiscard?: () => void;
+		discardLabel?: string;
+		onSave: () => void;
+		saveLabel?: string;
+		extraActions?: ComponentChildren;
+		preventLeave?: boolean;
+	}
+
+	export function StickySaveBar(props: StickySaveBarProps): JSX.Element | null;
+
+	export type LogViewerStatus = 'live' | 'paused' | 'disconnected' | 'idle';
+
+	export interface LogViewerProps {
+		lines: readonly string[];
+		title?: string;
+		status?: LogViewerStatus;
+		onReconnect?: () => void;
+		searchable?: boolean;
+		levelFilter?: boolean;
+		autoFollow?: boolean;
+		copyable?: boolean;
+		exportFilename?: string;
+		maxHeight?: string;
+		emptyMessage?: string;
+		headerActions?: ComponentChildren;
+	}
+
+	export function LogViewer(props: LogViewerProps): JSX.Element;
+
+	export interface FileRootInfo {
+		path: string;
+		label: string;
+		device: string;
+		fs_type: string;
+		read_only: boolean;
+		total_bytes: number;
+		free_bytes: number;
+	}
+
+	export interface HostDirEntry {
+		path: string;
+		name: string;
+		mtime: number;
+	}
+
+	export interface HostDirList {
+		roots: FileRootInfo[];
+		current_root: string;
+		path: string;
+		parent: string | null;
+		read_only: boolean;
+		dirs: HostDirEntry[];
+		truncated: boolean;
+	}
+
+	export interface DirPickerProps {
+		value: string;
+		onChange: (nextPath: string) => void;
+		roots?: readonly FileRootInfo[];
+		writableOnly?: boolean;
+		disabled?: boolean;
+		showInput?: boolean;
+		placeholder?: string;
+		onError?: (msg: string) => void;
+	}
+
+	export function DirPicker(props: DirPickerProps): JSX.Element;
+
 	export const locale: Signal<Locale>;
 	export function getLocale(): Locale;
 	export function t(key: string, params?: Record<string, string | number>): string;
@@ -325,6 +440,7 @@ declare module '@sight/sdk' {
 		markSaved: (next: T) => void;
 	}
 	export function useDraftConfig<T>(): DraftState<T>;
+	export function useBeforeUnload(dirty: boolean): void;
 
 	export interface AppStreamCallbacks {
 		onFrame: (frame: Record<string, unknown>) => void;
@@ -426,6 +542,7 @@ declare module '@sight/sdk' {
 			meta?: { app_id?: string; action?: string },
 		) => Promise<{ ticket: string; expires_in_secs: number }>;
 		uploadFile: typeof upload;
+		listDirs: (path?: string) => Promise<HostDirList>;
 	};
 
 	export function subscribe(opts: EventsSocketOptions): { close: () => void };

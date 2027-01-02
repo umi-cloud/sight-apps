@@ -208,20 +208,6 @@ export function isDevicesDirty(saved: HomeProxyConfig | null, draft: HomeProxyCo
 	return saved.device_mode !== draft.device_mode || saved.device_ips !== draft.device_ips;
 }
 
-/** 将秒数格式化为紧凑运行时长（如 45s、12m、2h 15m、3d 4h）。 */
-export function formatDurationShort(secs: number): string {
-	if (!Number.isFinite(secs) || secs <= 0) return '—';
-	const total = Math.floor(secs);
-	const d = Math.floor(total / 86400);
-	const h = Math.floor((total % 86400) / 3600);
-	const m = Math.floor((total % 3600) / 60);
-	const s = total % 60;
-	if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
-	if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
-	if (m > 0) return `${m}m`;
-	return `${s}s`;
-}
-
 function decodeBase64Utf8(raw: string): string | null {
 	const cleaned = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
 	if (!cleaned) return '';
