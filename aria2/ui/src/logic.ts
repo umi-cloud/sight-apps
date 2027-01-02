@@ -285,6 +285,12 @@ export function formatSpeedBytes(bytesPerSec: number): string {
 	return `${formatBytes(bytesPerSec)}/s`;
 }
 
+export function splitUnitText(formatted: string): { value: string; unit?: string } {
+	const idx = formatted.indexOf(' ');
+	if (idx <= 0) return { value: formatted };
+	return { value: formatted.slice(0, idx), unit: formatted.slice(idx + 1) };
+}
+
 export function buildRpcEndpoint(rpcPort: number, hostname?: string): string {
 	const host = hostname?.trim() || '127.0.0.1';
 	const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;

@@ -8,6 +8,7 @@ import {
 	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
+	StatCard,
 	StatusHero,
 	StreamTaskPanel,
 	Tabs,
@@ -16,6 +17,7 @@ import {
 	errorText,
 	formatBytes,
 	formatDuration,
+	formatNumber,
 	getLocale,
 	pushToast,
 	useBusySet,
@@ -28,10 +30,20 @@ import {
 } from '@sight/sdk';
 import { AddTaskDrawer, type AddTorrentPayload, type AddUriPayload } from './components/AddTaskDrawer';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
-import { DownloadCloudIcon, PlusIcon, PowerIcon, RefreshIcon } from './icons';
+import {
+	ArrowDownIcon,
+	ArrowUpIcon,
+	DownloadCloudIcon,
+	HardDriveIcon,
+	ListIcon,
+	PlusIcon,
+	PowerIcon,
+	RefreshIcon,
+} from './icons';
 import {
 	formatSpeedBytes,
 	isConfigDirty,
+	splitUnitText,
 	validateConfigDraft,
 	type Aria2Config,
 	type Aria2Status,
@@ -40,7 +52,7 @@ import {
 	type Aria2TasksResponse,
 } from './logic';
 import { SettingsTab } from './tabs/SettingsTab';
-import { TasksTab } from './tabs/TasksTab';
+import { TasksTab, type TaskGroup } from './tabs/TasksTab';
 
 const api = createAppApi('aria2');
 type Aria2Tab = 'tasks' | 'settings';
@@ -51,6 +63,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 	const loc = getLocale();
 
 	const [tab, setTab] = useQueryTab<Aria2Tab>(ARIA2_TABS, 'tasks');
+	const [taskGroup, setTaskGroup] = useState<TaskGroup>('active');
 	const [status, setStatus] = useState<Aria2Status | null>(null);
 	const [activeTasks, setActiveTasks] = useState<Aria2Task[]>([]);
 	const [waitingTasks, setWaitingTasks] = useState<Aria2Task[]>([]);
@@ -418,27 +431,53 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 		if (!status) return '';
 		const parts: string[] = [];
 		if (status.running) {
-			parts.push(
-				tr('status.task_summary', {
-					active: status.num_active,
-					waiting: status.num_waiting,
-					stopped: status.num_stopped,
-				}),
-			);
 			if (status.rss_bytes > 0) parts.push(formatBytes(status.rss_bytes));
 			if (status.uptime_secs > 0) {
 				parts.push(tr('status.uptime', { time: formatDuration(status.uptime_secs, loc) }));
 			}
+			parts.push(tr('status.dir_summary', { dir: status.download_dir }));
+			if (status.trackers_count > 0) {
+				parts.push(tr('trackers.count_badge', { count: status.trackers_count }));
+			}
 		} else {
 			parts.push(tr('status.dir_summary', { dir: status.download_dir }));
-		}
-		if (status.free_bytes > 0) {
-			parts.push(tr('status.free_space', { free: formatBytes(status.free_bytes) }));
 		}
 		return parts.join(' · ');
 	})();
 
 	const activeAndWaitingCount = (status?.num_active ?? 0) + (status?.num_waiting ?? 0);
+	const activeUploadCount = activeTasks.filter(item => item.upload_speed > 0).length;
+	const failedCount = stoppedTasks.filter(item => item.status === 'error').length;
+	const dlLimit = savedCfg?.max_overall_download_limit?.trim() || '';
+	const ulLimit = savedCfg?.max_overall_upload_limit?.trim() || '';
+	const dlSpeedParts = status?.running
+		? splitUnitText(formatSpeedBytes(status.download_speed))
+		: { value: '—' };
+	const ulSpeedParts = status?.running
+		? splitUnitText(formatSpeedBytes(status.upload_speed))
+		: { value: '—' };
+	const storageParts =
+		status && status.total_bytes > 0
+			? splitUnitText(formatBytes(status.free_bytes))
+			: { value: '—' };
+	const storageUsedPct =
+		status && status.total_bytes > 0
+			? Math.min(
+					100,
+					Math.max(0, Math.round(((status.total_bytes - status.free_bytes) / status.total_bytes) * 100)),
+				)
+			: null;
+	const storageTone =
+		storageUsedPct != null && storageUsedPct >= 90
+			? 'danger'
+			: status?.download_dir_on_flash || (storageUsedPct != null && storageUsedPct >= 80)
+				? 'warning'
+				: 'normal';
+
+	const openTaskGroup = (nextGroup: TaskGroup) => {
+		setTab('tasks');
+		setTaskGroup(nextGroup);
+	};
 
 	return (
 		<div class="space-y-4">
@@ -482,7 +521,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 				/>
 			)}
 
-			{loading && !status && <PageSkeleton cards={2} />}
+			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && !status.binary_found && (
 				<Callout tone="danger" title={tr('warn.binary_missing_title')}>
@@ -524,7 +563,9 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 						}
 						badge={
 							status.running
-								? `↓ ${formatSpeedBytes(status.download_speed)} · ↑ ${formatSpeedBytes(status.upload_speed)}`
+								? tr(status.rpc_allow_lan ? 'status.rpc_lan' : 'status.rpc_local', {
+										port: status.rpc_port,
+									})
 								: undefined
 						}
 						subtitle={heroSubtitle}
@@ -581,6 +622,95 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							setStreamLogs([]);
 						}}
 					/>
+
+					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+						<StatCard
+							label={tr('card.download_speed')}
+							value={dlSpeedParts.value}
+							unit={dlSpeedParts.unit}
+							sub={
+								<span class="truncate">
+									{!status.running
+										? tr('status.stopped')
+										: dlLimit
+											? tr('card.dl_limit_sub', { active: status.num_active, limit: dlLimit })
+											: tr('card.dl_active_sub', { active: status.num_active })}
+								</span>
+							}
+							icon={<ArrowDownIcon />}
+							onClick={() => openTaskGroup('active')}
+						/>
+						<StatCard
+							label={tr('card.upload_speed')}
+							value={ulSpeedParts.value}
+							unit={ulSpeedParts.unit}
+							sub={
+								<span class="truncate">
+									{!status.running
+										? tr('status.stopped')
+										: ulLimit
+											? tr('card.ul_limit_sub', { limit: ulLimit })
+											: activeUploadCount > 0
+												? tr('card.ul_active_sub', { count: activeUploadCount })
+												: tr('card.limit_none')}
+								</span>
+							}
+							icon={<ArrowUpIcon />}
+							onClick={() => openTaskGroup('active')}
+						/>
+						<StatCard
+							label={tr('card.queue')}
+							value={status.running ? formatNumber(activeAndWaitingCount) : '—'}
+							unit={status.running ? tr('card.unit_tasks') : undefined}
+							sub={
+								<span class="truncate">
+									{!status.running
+										? tr('card.queue_idle')
+										: failedCount > 0
+											? tr('card.queue_failed_sub', {
+													waiting: status.num_waiting,
+													stopped: status.num_stopped,
+													failed: failedCount,
+												})
+											: tr('card.queue_sub', {
+													waiting: status.num_waiting,
+													stopped: status.num_stopped,
+												})}
+								</span>
+							}
+							tone={status.running && failedCount > 0 ? 'warning' : 'normal'}
+							icon={<ListIcon />}
+							onClick={() =>
+								openTaskGroup(
+									status.num_active > 0
+										? 'active'
+										: status.num_waiting > 0
+											? 'waiting'
+											: status.num_stopped > 0
+												? 'stopped'
+												: 'active',
+								)
+							}
+							active={tab === 'tasks'}
+						/>
+						<StatCard
+							label={tr('card.storage')}
+							value={storageParts.value}
+							unit={storageParts.unit}
+							sub={
+								<span class="truncate" title={status.download_dir}>
+									{status.total_bytes > 0
+										? tr('card.storage_sub', { total: formatBytes(status.total_bytes) })
+										: status.download_dir}
+								</span>
+							}
+							progress={storageUsedPct}
+							tone={storageTone}
+							icon={<HardDriveIcon />}
+							onClick={() => setTab('settings')}
+							active={tab === 'settings'}
+						/>
+					</div>
 				</div>
 			)}
 
@@ -605,6 +735,8 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							running={status.running}
 							loading={tasksLoading}
 							busy={lockMutations}
+							group={taskGroup}
+							onChangeGroup={setTaskGroup}
 							activeTasks={activeTasks}
 							waitingTasks={waitingTasks}
 							stoppedTasks={stoppedTasks}

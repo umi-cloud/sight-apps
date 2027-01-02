@@ -10,6 +10,7 @@ import {
 	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
+	StatCard,
 	StatusHero,
 	Tabs,
 	createAppApi,
@@ -17,6 +18,7 @@ import {
 	errorText,
 	formatBytes,
 	formatDuration,
+	formatNumber,
 	pushToast,
 	useBusySet,
 	useDraftConfig,
@@ -29,8 +31,11 @@ import {
 import { NodeDrawer } from './components/NodeDrawer';
 import {
 	GlobeIcon,
+	LayersIcon,
 	PlayIcon,
 	RefreshIcon,
+	RouteIcon,
+	RssIcon,
 	SquareIcon,
 } from './icons';
 import {
@@ -38,6 +43,7 @@ import {
 	isRoutingDirty,
 	validateDeviceConfig,
 	validateRoutingConfig,
+	type DeviceMode,
 	type DiagnoseCheck,
 	type HomeProxyConfig,
 	type HomeProxyNode,
@@ -73,6 +79,18 @@ const ROUTING_MODE_KEYS: Record<RoutingMode, string> = {
 	bypass_cn: 'mode.bypass_cn',
 	global: 'mode.global',
 	direct: 'mode.direct',
+};
+
+const DEVICE_MODE_KEYS: Record<DeviceMode, string> = {
+	all: 'device.all',
+	whitelist: 'device.whitelist',
+	blacklist: 'device.blacklist',
+};
+
+const SUB_SCHEDULE_KEYS: Record<SubSchedule, string> = {
+	off: 'subs.schedule_off',
+	daily: 'subs.schedule_daily',
+	weekly: 'subs.schedule_weekly',
 };
 
 export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
@@ -619,6 +637,10 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 		nodes.find(n => n.id === activeNodeId)?.label ??
 		(savedCfg?.server ? `${savedCfg.server}:${savedCfg.server_port}` : '');
 	const canStart = nodes.length > 0 || Boolean(savedCfg?.server?.trim());
+	const requiredRulesets = (status?.rulesets ?? []).filter(r => r.required);
+	const readyRequiredRulesets = requiredRulesets.filter(r => r.exists).length;
+	const subSchedule: SubSchedule = savedCfg?.sub_schedule ?? cfg?.sub_schedule ?? 'off';
+	const deviceMode: DeviceMode = savedCfg?.device_mode ?? cfg?.device_mode ?? 'all';
 
 	return (
 		<div class="space-y-4">
@@ -655,7 +677,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 				/>
 			)}
 
-			{loading && !status && <PageSkeleton cards={2} />}
+			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && (
 				<div class="space-y-3">
@@ -663,7 +685,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 						tone={status.running ? 'success' : 'neutral'}
 						icon={<GlobeIcon />}
 						title={status.running ? tr('status.running') : tr('status.stopped')}
-						badge={tr(ROUTING_MODE_KEYS[status.routing_mode])}
+						badge={tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy'])}
 						subtitle={
 							!canStart && !status.running
 								? tr('status.add_node_first')
@@ -673,14 +695,12 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 											: activeNodeLabel
 												? tr('status.active_node', { name: activeNodeLabel })
 												: '',
-										tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy']),
 										status.running && status.rss_bytes > 0
 											? formatBytes(status.rss_bytes)
 											: '',
 										status.running && status.uptime_secs > 0
 											? tr('status.uptime', { duration: formatDuration(status.uptime_secs, locale) })
 											: '',
-										tr('status.rules_count', { count: status.rules_count }),
 									]
 										.filter(Boolean)
 										.join(' · ')
@@ -757,6 +777,75 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 								{tr('status.rules_missing_desc')}
 							</Callout>
 						)}
+
+					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+						<StatCard
+							label={tr('card.nodes')}
+							value={formatNumber(nodes.length)}
+							unit={tr('card.unit_items')}
+							sub={
+								<span
+									class="truncate"
+									title={
+										(savedCfg?.outbound_mode ?? status.outbound_mode) === 'urltest'
+											? tr('outbound.urltest')
+											: activeNodeLabel || tr('card.no_active_node')
+									}
+								>
+									{(savedCfg?.outbound_mode ?? status.outbound_mode) === 'urltest'
+										? tr('outbound.urltest')
+										: activeNodeLabel || tr('card.no_active_node')}
+								</span>
+							}
+							icon={<GlobeIcon />}
+							onClick={() => setTab('nodes')}
+							active={tab === 'nodes'}
+						/>
+						<StatCard
+							label={tr('card.subscriptions')}
+							value={formatNumber(subs.length)}
+							unit={tr('card.unit_items')}
+							sub={
+								<span class="truncate">
+									{tr('card.sub_schedule', { sched: tr(SUB_SCHEDULE_KEYS[subSchedule]) })}
+								</span>
+							}
+							icon={<RssIcon />}
+							onClick={() => setTab('subscriptions')}
+							active={tab === 'subscriptions'}
+						/>
+						<StatCard
+							label={tr('card.routing')}
+							value={tr(ROUTING_MODE_KEYS[status.routing_mode])}
+							sub={<span class="truncate">{tr(DEVICE_MODE_KEYS[deviceMode])}</span>}
+							icon={<RouteIcon />}
+							onClick={() => setTab('routing')}
+							active={tab === 'routing' || tab === 'devices'}
+						/>
+						<StatCard
+							label={tr('card.rulesets')}
+							value={
+								requiredRulesets.length > 0
+									? `${readyRequiredRulesets} / ${requiredRulesets.length}`
+									: formatNumber(status.rules_count)
+							}
+							tone={
+								requiredRulesets.length > 0 && readyRequiredRulesets < requiredRulesets.length
+									? 'warning'
+									: 'normal'
+							}
+							sub={
+								<span class="truncate">
+									{status.rules_count > 0
+										? tr('status.rules_count', { count: status.rules_count })
+										: tr('rules.status_missing')}
+								</span>
+							}
+							icon={<LayersIcon />}
+							onClick={() => setTab('maintenance')}
+							active={tab === 'maintenance'}
+						/>
+					</div>
 				</div>
 			)}
 

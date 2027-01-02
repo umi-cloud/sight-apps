@@ -44,6 +44,8 @@ interface TasksTabProps {
 	running: boolean;
 	loading: boolean;
 	busy: boolean;
+	group: TaskGroup;
+	onChangeGroup: (next: TaskGroup) => void;
 	activeTasks: readonly Aria2Task[];
 	waitingTasks: readonly Aria2Task[];
 	stoppedTasks: readonly Aria2Task[];
@@ -61,6 +63,8 @@ export function TasksTab({
 	running,
 	loading,
 	busy,
+	group,
+	onChangeGroup,
 	activeTasks,
 	waitingTasks,
 	stoppedTasks,
@@ -69,7 +73,6 @@ export function TasksTab({
 	onTaskAction,
 	onStartService,
 }: TasksTabProps) {
-	const [group, setGroup] = useState<TaskGroup>('active');
 	const [query, setQuery] = useState('');
 	const [confirmDelete, setConfirmDelete] = useState<Aria2Task | null>(null);
 
@@ -141,7 +144,7 @@ export function TasksTab({
 						filters={
 							<ToggleGroup<TaskGroup>
 								value={group}
-								onChange={setGroup}
+								onChange={onChangeGroup}
 								items={[
 									{
 										id: 'active',

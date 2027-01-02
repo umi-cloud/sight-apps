@@ -8,6 +8,7 @@ import {
 	ErrorBanner,
 	PageHeader,
 	PageSkeleton,
+	StatCard,
 	StatusHero,
 	StreamTaskPanel,
 	Tabs,
@@ -25,14 +26,24 @@ import {
 	type AppMountProps,
 	type StreamTaskStatus,
 } from '@sight/sdk';
-import { DownloadIcon, PowerIcon, RefreshIcon, ShieldIcon } from './icons';
+import {
+	ClockIcon,
+	DownloadIcon,
+	ListIcon,
+	PowerIcon,
+	RefreshIcon,
+	ShieldIcon,
+	SlidersIcon,
+} from './icons';
 import {
 	findInvalidCustomDomain,
 	isSettingsDirty,
 	isSourcesDirty,
 	mutateDomainLists,
+	parseCustomDomains,
 	splitSources,
 	type AdblockConfig,
+	type AdblockSchedule,
 	type AdblockStatus,
 } from './logic';
 import { DomainCheckTab, type CheckDomainResult } from './tabs/DomainCheckTab';
@@ -42,6 +53,11 @@ import { SourcesTab } from './tabs/SourcesTab';
 const api = createAppApi('adblock-fast');
 type AdblockTab = 'sources' | 'settings' | 'check';
 const ADBLOCK_TABS: readonly AdblockTab[] = ['sources', 'settings', 'check'];
+const SCHEDULE_KEYS: Record<AdblockSchedule, string> = {
+	off: 'schedule.off',
+	daily: 'schedule.daily',
+	weekly: 'schedule.weekly',
+};
 
 export default function AdblockFastAppPage({ dict }: AppMountProps) {
 	const tr = createTranslator(dict);
@@ -359,6 +375,13 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		const { presets, customList } = splitSources(raw);
 		return presets.length + customList.length;
 	})();
+	const statValues = Object.values(status?.source_stats ?? {});
+	const okSourcesCount = statValues.filter(s => s.ok).length;
+	const failedSourcesCount = statValues.filter(s => !s.ok).length;
+	const customBlockedCount = parseCustomDomains(savedCfg?.blocked_custom ?? '').length;
+	const customAllowedCount = parseCustomDomains(savedCfg?.allowed_custom ?? '').length;
+	const activeSchedule: AdblockSchedule = savedCfg?.schedule ?? 'off';
+	const scheduleHourText = String(savedCfg?.schedule_hour ?? 4).padStart(2, '0');
 
 	return (
 		<div class="space-y-4">
@@ -393,10 +416,10 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 				/>
 			)}
 
-			{loading && !status && <PageSkeleton cards={2} />}
+			{loading && !status && <PageSkeleton cards={4} />}
 
 			{status && (
-				<div class="space-y-2.5">
+				<div class="space-y-3">
 					<StatusHero
 						tone={!status.enabled ? 'neutral' : status.paused ? 'warning' : 'success'}
 						icon={<ShieldIcon />}
@@ -409,16 +432,12 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 										})
 									: tr('status.on')
 						}
-						badge={tr('status.domains_badge', { count: formatNumber(status.blocked_domains) })}
-						subtitle={`${
+						badge={effectiveModeLabel}
+						subtitle={
 							status.homeproxy_active
 								? tr('status.homeproxy_detected')
 								: tr('status.homeproxy_idle')
-						}${
-							status.last_updated_ts > 0
-								? ` · ${tr('status.last_updated', { time: formatDateTime(status.last_updated_ts) })}`
-								: ''
-						}`}
+						}
 						actions={
 							<div class="flex flex-wrap items-center gap-1.5">
 								<button
@@ -492,6 +511,71 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							setLogs([]);
 						}}
 					/>
+
+					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+						<StatCard
+							label={tr('card.blocked_domains')}
+							value={formatNumber(status.blocked_domains)}
+							unit={tr('card.unit_entries')}
+							sub={
+								<span class="truncate">
+									{status.last_updated_ts > 0
+										? tr('status.last_updated', { time: formatDateTime(status.last_updated_ts) })
+										: tr('card.not_updated')}
+								</span>
+							}
+							icon={<ShieldIcon />}
+							onClick={() => setTab('check')}
+							active={tab === 'check'}
+						/>
+						<StatCard
+							label={tr('card.sources')}
+							value={formatNumber(enabledSourcesCount ?? 0)}
+							unit={tr('card.unit_sources')}
+							sub={
+								<span class="truncate">
+									{failedSourcesCount > 0
+										? tr('card.sources_failed', { count: failedSourcesCount })
+										: statValues.length > 0
+											? tr('card.sources_ok', { count: okSourcesCount })
+											: tr('card.not_updated')}
+								</span>
+							}
+							tone={failedSourcesCount > 0 || (enabledSourcesCount ?? 0) === 0 ? 'warning' : 'normal'}
+							icon={<ListIcon />}
+							onClick={() => setTab('sources')}
+							active={tab === 'sources'}
+						/>
+						<StatCard
+							label={tr('card.custom_rules')}
+							value={formatNumber(customBlockedCount + customAllowedCount)}
+							unit={tr('card.unit_entries')}
+							sub={
+								<span class="truncate">
+									{tr('card.custom_sub', {
+										blocked: customBlockedCount,
+										allowed: customAllowedCount,
+									})}
+								</span>
+							}
+							icon={<SlidersIcon />}
+							onClick={() => setTab('settings')}
+							active={tab === 'settings'}
+						/>
+						<StatCard
+							label={tr('card.schedule')}
+							value={tr(SCHEDULE_KEYS[activeSchedule])}
+							sub={
+								<span class="truncate">
+									{activeSchedule !== 'off'
+										? tr('card.schedule_hour_sub', { hour: scheduleHourText })
+										: tr('card.schedule_manual')}
+								</span>
+							}
+							icon={<ClockIcon />}
+							onClick={() => setTab('settings')}
+						/>
+					</div>
 				</div>
 			)}
 
