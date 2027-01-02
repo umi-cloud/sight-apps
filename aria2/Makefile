@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-aria2
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 SIGHT_APP_ID:=aria2
 SIGHT_APP_TITLE:=Aria2 Offline Downloader for Sight

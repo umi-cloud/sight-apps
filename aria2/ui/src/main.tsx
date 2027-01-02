@@ -9,7 +9,6 @@ import {
 	PageHeader,
 	PageSkeleton,
 	StatCard,
-	StatusHero,
 	StreamTaskPanel,
 	Tabs,
 	createAppApi,
@@ -33,7 +32,6 @@ import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import {
 	ArrowDownIcon,
 	ArrowUpIcon,
-	DownloadCloudIcon,
 	HardDriveIcon,
 	ListIcon,
 	PlusIcon,
@@ -52,7 +50,7 @@ import {
 	type Aria2TasksResponse,
 } from './logic';
 import { SettingsTab } from './tabs/SettingsTab';
-import { TasksTab, type TaskGroup } from './tabs/TasksTab';
+import { TasksTab } from './tabs/TasksTab';
 
 const api = createAppApi('aria2');
 type Aria2Tab = 'tasks' | 'settings';
@@ -63,7 +61,6 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 	const loc = getLocale();
 
 	const [tab, setTab] = useQueryTab<Aria2Tab>(ARIA2_TABS, 'tasks');
-	const [taskGroup, setTaskGroup] = useState<TaskGroup>('active');
 	const [status, setStatus] = useState<Aria2Status | null>(null);
 	const [activeTasks, setActiveTasks] = useState<Aria2Task[]>([]);
 	const [waitingTasks, setWaitingTasks] = useState<Aria2Task[]>([]);
@@ -437,7 +434,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 			}
 			parts.push(tr('status.dir_summary', { dir: status.download_dir }));
 			if (status.trackers_count > 0) {
-				parts.push(tr('trackers.count_badge', { count: status.trackers_count }));
+				parts.push(tr('status.trackers_summary', { count: status.trackers_count }));
 			}
 		} else {
 			parts.push(tr('status.dir_summary', { dir: status.download_dir }));
@@ -474,42 +471,88 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 				? 'warning'
 				: 'normal';
 
-	const openTaskGroup = (nextGroup: TaskGroup) => {
-		setTab('tasks');
-		setTaskGroup(nextGroup);
-	};
-
 	return (
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
-				description={tr('subtitle')}
+				description={heroSubtitle || tr('subtitle')}
 				badge={
-					status?.version ? <Badge tone="info">{`Aria2 ${status.version}`}</Badge> : undefined
+					status && (
+						<>
+							<Badge
+								tone={!status.running ? 'neutral' : status.rpc_reachable ? 'success' : 'warning'}
+								dot
+							>
+								{status.version
+									? `Aria2 ${status.version} · ${
+											!status.running
+												? tr('status.stopped')
+												: status.rpc_reachable
+													? tr('status.running')
+													: tr('status.rpc_starting')
+										}`
+									: !status.running
+										? tr('status.stopped')
+										: status.rpc_reachable
+											? tr('status.running')
+											: tr('status.rpc_starting')}
+							</Badge>
+							{status.running && (
+								<Badge tone="info">
+									{tr(status.rpc_allow_lan ? 'status.rpc_lan' : 'status.rpc_local', {
+										port: status.rpc_port,
+									})}
+								</Badge>
+							)}
+						</>
+					)
 				}
 				actions={
-					<div class="flex flex-wrap items-center gap-2">
-						{status?.running && (
-							<button
-								type="button"
-								class={BTN_PRIMARY_CLS}
-								disabled={lockMutations}
-								onClick={() => setAddOpen(true)}
-							>
-								<PlusIcon />
-								{tr('action.new_task')}
-							</button>
-						)}
-						<button
-							type="button"
-							class={BTN_DEFAULT_CLS}
-							disabled={loading}
-							onClick={() => void loadAll(false)}
-						>
-							<RefreshIcon />
-							{tr('action.refresh')}
-						</button>
-					</div>
+					status ? (
+						<div class="flex flex-wrap items-center gap-2">
+							{status.running ? (
+								<>
+									<button
+										type="button"
+										class={BTN_PRIMARY_CLS}
+										disabled={lockMutations}
+										onClick={() => setAddOpen(true)}
+									>
+										<PlusIcon />
+										{tr('action.new_task')}
+									</button>
+									<button
+										type="button"
+										class={BTN_DEFAULT_CLS}
+										disabled={lockMutations}
+										onClick={() => void handleService('restart')}
+									>
+										<RefreshIcon />
+										{tr('action.restart')}
+									</button>
+									<button
+										type="button"
+										class={BTN_DEFAULT_CLS}
+										disabled={lockMutations}
+										onClick={() => void handleService('stop')}
+									>
+										<PowerIcon />
+										{tr('action.stop')}
+									</button>
+								</>
+							) : (
+								<button
+									type="button"
+									class={BTN_PRIMARY_CLS}
+									disabled={lockMutations || !status.binary_found}
+									onClick={() => void handleService('start')}
+								>
+									<PowerIcon />
+									{tr('action.start')}
+								</button>
+							)}
+						</div>
+					) : undefined
 				}
 			/>
 
@@ -550,63 +593,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 			)}
 
 			{status && (
-				<div class="space-y-2.5">
-					<StatusHero
-						tone={!status.running ? 'neutral' : status.rpc_reachable ? 'success' : 'warning'}
-						icon={<DownloadCloudIcon />}
-						title={
-							!status.running
-								? tr('status.stopped')
-								: status.rpc_reachable
-									? tr('status.running')
-									: tr('status.rpc_starting')
-						}
-						badge={
-							status.running
-								? tr(status.rpc_allow_lan ? 'status.rpc_lan' : 'status.rpc_local', {
-										port: status.rpc_port,
-									})
-								: undefined
-						}
-						subtitle={heroSubtitle}
-						actions={
-							<div class="flex flex-wrap items-center gap-1.5">
-								{status.running ? (
-									<>
-										<button
-											type="button"
-											class={BTN_DEFAULT_CLS}
-											disabled={lockMutations}
-											onClick={() => void handleService('restart')}
-										>
-											<RefreshIcon />
-											{tr('action.restart')}
-										</button>
-										<button
-											type="button"
-											class={BTN_DEFAULT_CLS}
-											disabled={lockMutations}
-											onClick={() => void handleService('stop')}
-										>
-											<PowerIcon />
-											{tr('action.stop')}
-										</button>
-									</>
-								) : (
-									<button
-										type="button"
-										class={BTN_PRIMARY_CLS}
-										disabled={lockMutations || !status.binary_found}
-										onClick={() => void handleService('start')}
-									>
-										<PowerIcon />
-										{tr('action.start')}
-									</button>
-								)}
-							</div>
-						}
-					/>
-
+				<div class="space-y-3">
 					<StreamTaskPanel
 						status={streamStatus}
 						percent={streamPercent}
@@ -638,7 +625,6 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 								</span>
 							}
 							icon={<ArrowDownIcon />}
-							onClick={() => openTaskGroup('active')}
 						/>
 						<StatCard
 							label={tr('card.upload_speed')}
@@ -656,7 +642,6 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 								</span>
 							}
 							icon={<ArrowUpIcon />}
-							onClick={() => openTaskGroup('active')}
 						/>
 						<StatCard
 							label={tr('card.queue')}
@@ -680,18 +665,6 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							}
 							tone={status.running && failedCount > 0 ? 'warning' : 'normal'}
 							icon={<ListIcon />}
-							onClick={() =>
-								openTaskGroup(
-									status.num_active > 0
-										? 'active'
-										: status.num_waiting > 0
-											? 'waiting'
-											: status.num_stopped > 0
-												? 'stopped'
-												: 'active',
-								)
-							}
-							active={tab === 'tasks'}
 						/>
 						<StatCard
 							label={tr('card.storage')}
@@ -699,16 +672,17 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							unit={storageParts.unit}
 							sub={
 								<span class="truncate" title={status.download_dir}>
-									{status.total_bytes > 0
-										? tr('card.storage_sub', { total: formatBytes(status.total_bytes) })
+									{status.total_bytes > 0 && storageUsedPct != null
+										? tr('card.storage_sub', {
+												pct: storageUsedPct,
+												total: formatBytes(status.total_bytes),
+											})
 										: status.download_dir}
 								</span>
 							}
 							progress={storageUsedPct}
 							tone={storageTone}
 							icon={<HardDriveIcon />}
-							onClick={() => setTab('settings')}
-							active={tab === 'settings'}
 						/>
 					</div>
 				</div>
@@ -735,8 +709,6 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							running={status.running}
 							loading={tasksLoading}
 							busy={lockMutations}
-							group={taskGroup}
-							onChangeGroup={setTaskGroup}
 							activeTasks={activeTasks}
 							waitingTasks={waitingTasks}
 							stoppedTasks={stoppedTasks}

@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sight-adblock-fast
 PKG_VERSION:=2.5.0
-PKG_RELEASE:=18
+PKG_RELEASE:=19
 
 SIGHT_APP_ID:=adblock-fast
 SIGHT_APP_TITLE:=Adblock-Fast for Sight

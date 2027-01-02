@@ -36,7 +36,6 @@ import {
 	DiscIcon,
 	NetworkIcon,
 	PlusIcon,
-	RefreshIcon,
 	StackIcon,
 } from './icons';
 import {
@@ -758,41 +757,30 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					)
 				}
 				actions={
-					<div class="flex flex-wrap gap-2">
-						{daemonRunning && (
-							<>
-								<button
-									type="button"
-									class={BTN_PRIMARY_CLS}
-									onClick={() => {
-										setEditingTarget(null);
-										setCreatePreset(EMPTY_CREATE_DRAFT);
-										setShowCreate(true);
-									}}
-								>
-									<PlusIcon />
-									{tr('action.create')}
-								</button>
-								<button
-									type="button"
-									class={BTN_DEFAULT_CLS}
-									disabled={busy.isBusy('prune')}
-									onClick={() => void handlePrune()}
-								>
-									{tr('action.prune')}
-								</button>
-							</>
-						)}
-						<button
-							type="button"
-							class={BTN_DEFAULT_CLS}
-							disabled={loading}
-							onClick={() => void loadCurrent(false)}
-						>
-							<RefreshIcon />
-							{tr('action.refresh')}
-						</button>
-					</div>
+					daemonRunning ? (
+						<div class="flex flex-wrap gap-2">
+							<button
+								type="button"
+								class={BTN_PRIMARY_CLS}
+								onClick={() => {
+									setEditingTarget(null);
+									setCreatePreset(EMPTY_CREATE_DRAFT);
+									setShowCreate(true);
+								}}
+							>
+								<PlusIcon />
+								{tr('action.create')}
+							</button>
+							<button
+								type="button"
+								class={BTN_DEFAULT_CLS}
+								disabled={busy.isBusy('prune')}
+								onClick={() => void handlePrune()}
+							>
+								{tr('action.prune')}
+							</button>
+						</div>
+					) : undefined
 				}
 			/>
 
@@ -826,14 +814,20 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			)}
 
 			{status && status.running && (
-				<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+				<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
 					<StatCard
 						label={tr('summary.containers')}
 						value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
-						progress={
-							status.containers_total > 0
-								? Math.round((status.containers_running / status.containers_total) * 100)
-								: null
+						sub={
+							<span class="truncate">
+								{status.containers_total === 0
+									? tr('summary.containers_empty')
+									: status.containers_running === status.containers_total
+										? tr('summary.containers_all_running')
+										: tr('summary.containers_stopped', {
+												count: Math.max(0, status.containers_total - status.containers_running),
+											})}
+							</span>
 						}
 						icon={<BoxIcon />}
 						onClick={() => setTab('containers')}
@@ -842,6 +836,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					<StatCard
 						label={tr('summary.images')}
 						value={formatNumber(status.images_total)}
+						unit={tr('summary.unit_items')}
 						icon={<DiscIcon />}
 						onClick={() => setTab('images')}
 						active={activeTab === 'images'}
@@ -849,6 +844,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					<StatCard
 						label={tr('summary.networks')}
 						value={formatNumber(status.networks_total)}
+						unit={tr('summary.unit_items')}
 						icon={<NetworkIcon />}
 						onClick={() => setTab('networks')}
 						active={activeTab === 'networks'}
@@ -856,6 +852,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					<StatCard
 						label={tr('summary.compose')}
 						value={formatNumber(status.compose_total)}
+						unit={tr('summary.unit_items')}
 						icon={<StackIcon />}
 						onClick={() => setTab('compose')}
 						active={activeTab === 'compose'}

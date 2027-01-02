@@ -9,7 +9,6 @@ import {
 	PageHeader,
 	PageSkeleton,
 	StatCard,
-	StatusHero,
 	StreamTaskPanel,
 	Tabs,
 	createAppApi,
@@ -31,7 +30,6 @@ import {
 	DownloadIcon,
 	ListIcon,
 	PowerIcon,
-	RefreshIcon,
 	ShieldIcon,
 	SlidersIcon,
 } from './icons';
@@ -387,24 +385,89 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
-				description={tr('subtitle')}
+				description={
+					status
+						? status.homeproxy_active
+							? tr('status.homeproxy_detected')
+							: tr('status.homeproxy_idle')
+						: tr('subtitle')
+				}
 				badge={
 					status && (
-						<Badge tone="info">
-							{tr('status.mode_badge', { mode: effectiveModeLabel })}
-						</Badge>
+						<>
+							<Badge
+								tone={!status.enabled ? 'neutral' : status.paused ? 'warning' : 'success'}
+								dot
+							>
+								{!status.enabled
+									? tr('status.off')
+									: status.paused
+										? tr('status.paused', {
+												mins: Math.max(1, Math.ceil(status.pause_remaining_secs / 60)),
+											})
+										: tr('status.on')}
+							</Badge>
+							<Badge tone="info">{effectiveModeLabel}</Badge>
+						</>
 					)
 				}
 				actions={
-					<button
-						type="button"
-						class={BTN_DEFAULT_CLS}
-						disabled={loading}
-						onClick={() => void loadAll(false)}
-					>
-						<RefreshIcon />
-						{tr('action.refresh')}
-					</button>
+					status ? (
+						<div class="flex flex-wrap items-center gap-2">
+							<button
+								type="button"
+								disabled={lockMutations}
+								class={BTN_DEFAULT_CLS}
+								onClick={() => void handleUpdateLists()}
+							>
+								<DownloadIcon />
+								{tr('action.update_lists')}
+							</button>
+							{status.enabled &&
+								(status.paused ? (
+									<button
+										type="button"
+										disabled={lockMutations}
+										class={BTN_PRIMARY_CLS}
+										onClick={() => void handlePause(0)}
+									>
+										{tr('action.resume')}
+									</button>
+								) : (
+									<ActionMenu
+										label={tr('action.pause')}
+										triggerClass={BTN_DEFAULT_CLS}
+										disabled={lockMutations}
+										items={[
+											{
+												id: 'pause-5',
+												label: tr('action.pause_5'),
+												onSelect: () => void handlePause(5),
+											},
+											{
+												id: 'pause-15',
+												label: tr('action.pause_15'),
+												onSelect: () => void handlePause(15),
+											},
+											{
+												id: 'pause-30',
+												label: tr('action.pause_30'),
+												onSelect: () => void handlePause(30),
+											},
+										]}
+									/>
+								))}
+							<button
+								type="button"
+								disabled={lockMutations}
+								class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
+								onClick={() => void handleToggle()}
+							>
+								<PowerIcon />
+								{status.enabled ? tr('action.disable') : tr('action.enable')}
+							</button>
+						</div>
+					) : undefined
 				}
 			/>
 
@@ -420,82 +483,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 
 			{status && (
 				<div class="space-y-3">
-					<StatusHero
-						tone={!status.enabled ? 'neutral' : status.paused ? 'warning' : 'success'}
-						icon={<ShieldIcon />}
-						title={
-							!status.enabled
-								? tr('status.off')
-								: status.paused
-									? tr('status.paused', {
-											mins: Math.max(1, Math.ceil(status.pause_remaining_secs / 60)),
-										})
-									: tr('status.on')
-						}
-						badge={effectiveModeLabel}
-						subtitle={
-							status.homeproxy_active
-								? tr('status.homeproxy_detected')
-								: tr('status.homeproxy_idle')
-						}
-						actions={
-							<div class="flex flex-wrap items-center gap-1.5">
-								<button
-									type="button"
-									disabled={lockMutations}
-									class={BTN_DEFAULT_CLS}
-									onClick={() => void handleUpdateLists()}
-								>
-									<DownloadIcon />
-									{tr('action.update_lists')}
-								</button>
-								{status.enabled &&
-									(status.paused ? (
-										<button
-											type="button"
-											disabled={lockMutations}
-											class={BTN_PRIMARY_CLS}
-											onClick={() => void handlePause(0)}
-										>
-											{tr('action.resume')}
-										</button>
-									) : (
-										<ActionMenu
-											label={tr('action.pause')}
-											triggerClass={BTN_DEFAULT_CLS}
-											disabled={lockMutations}
-											items={[
-												{
-													id: 'pause-5',
-													label: tr('action.pause_5'),
-													onSelect: () => void handlePause(5),
-												},
-												{
-													id: 'pause-15',
-													label: tr('action.pause_15'),
-													onSelect: () => void handlePause(15),
-												},
-												{
-													id: 'pause-30',
-													label: tr('action.pause_30'),
-													onSelect: () => void handlePause(30),
-												},
-											]}
-										/>
-									))}
-								<button
-									type="button"
-									disabled={lockMutations}
-									class={status.enabled ? BTN_DEFAULT_CLS : BTN_PRIMARY_CLS}
-									onClick={() => void handleToggle()}
-								>
-									<PowerIcon />
-									{status.enabled ? tr('action.disable') : tr('action.enable')}
-								</button>
-							</div>
-						}
-					/>
-
 					<StreamTaskPanel
 						status={streamStatus}
 						percent={percent}
@@ -519,14 +506,14 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							unit={tr('card.unit_entries')}
 							sub={
 								<span class="truncate">
-									{status.last_updated_ts > 0
-										? tr('status.last_updated', { time: formatDateTime(status.last_updated_ts) })
-										: tr('card.not_updated')}
+									{!status.enabled
+										? tr('card.blocking_off')
+										: status.last_updated_ts > 0
+											? tr('status.last_updated', { time: formatDateTime(status.last_updated_ts) })
+											: tr('card.not_updated')}
 								</span>
 							}
 							icon={<ShieldIcon />}
-							onClick={() => setTab('check')}
-							active={tab === 'check'}
 						/>
 						<StatCard
 							label={tr('card.sources')}
@@ -543,8 +530,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							}
 							tone={failedSourcesCount > 0 || (enabledSourcesCount ?? 0) === 0 ? 'warning' : 'normal'}
 							icon={<ListIcon />}
-							onClick={() => setTab('sources')}
-							active={tab === 'sources'}
 						/>
 						<StatCard
 							label={tr('card.custom_rules')}
@@ -559,8 +544,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								</span>
 							}
 							icon={<SlidersIcon />}
-							onClick={() => setTab('settings')}
-							active={tab === 'settings'}
 						/>
 						<StatCard
 							label={tr('card.schedule')}
@@ -573,7 +556,6 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 								</span>
 							}
 							icon={<ClockIcon />}
-							onClick={() => setTab('settings')}
 						/>
 					</div>
 				</div>

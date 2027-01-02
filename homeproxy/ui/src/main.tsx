@@ -11,7 +11,6 @@ import {
 	PageHeader,
 	PageSkeleton,
 	StatCard,
-	StatusHero,
 	Tabs,
 	createAppApi,
 	createTranslator,
@@ -642,30 +641,86 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 	const subSchedule: SubSchedule = savedCfg?.sub_schedule ?? cfg?.sub_schedule ?? 'off';
 	const deviceMode: DeviceMode = savedCfg?.device_mode ?? cfg?.device_mode ?? 'all';
 
+	const headerSummary = (() => {
+		if (!status) return tr('subtitle');
+		if (!canStart && !status.running) return tr('status.add_node_first');
+		if (!status.running) return tr('subtitle');
+		return [
+			status.rss_bytes > 0 ? formatBytes(status.rss_bytes) : '',
+			status.uptime_secs > 0
+				? tr('status.uptime', { duration: formatDuration(status.uptime_secs, locale) })
+				: '',
+		]
+			.filter(Boolean)
+			.join(' · ');
+	})();
+
 	return (
 		<div class="space-y-4">
 			<PageHeader
 				title={tr('title')}
-				description={tr('subtitle')}
+				description={headerSummary || tr('subtitle')}
 				badge={
 					status && (
-						<Badge tone={status.running ? 'success' : 'neutral'} dot={!status.running}>
-							{tr(status.running ? 'status.singbox_running' : 'status.singbox_stopped', {
-								version: status.singbox_version || '—',
-							})}
-						</Badge>
+						<>
+							<Badge tone={status.running ? 'success' : 'neutral'} dot>
+								{tr(status.running ? 'status.singbox_running' : 'status.singbox_stopped', {
+									version: status.singbox_version || '—',
+								})}
+							</Badge>
+							<Badge tone="info">
+								{tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy'])}
+							</Badge>
+						</>
 					)
 				}
 				actions={
-					<button
-						type="button"
-						class={BTN_DEFAULT_CLS}
-						disabled={loading}
-						onClick={() => void loadAll(false)}
-					>
-						<RefreshIcon />
-						{tr('action.refresh')}
-					</button>
+					status ? (
+						<div class="flex flex-wrap items-center gap-2">
+							{status.running ? (
+								<>
+									<button
+										type="button"
+										disabled={busy.anyBusy}
+										class={BTN_DEFAULT_CLS}
+										onClick={() => void handleTestConnectivity()}
+									>
+										{tr('action.test_connectivity')}
+									</button>
+									<button
+										type="button"
+										disabled={busy.anyBusy || !canStart}
+										title={!canStart ? tr('status.add_node_first') : undefined}
+										class={BTN_DEFAULT_CLS}
+										onClick={() => void runService('restart')}
+									>
+										<RefreshIcon />
+										{tr('action.restart')}
+									</button>
+									<button
+										type="button"
+										disabled={busy.anyBusy}
+										class={BTN_DEFAULT_CLS}
+										onClick={() => void runService('stop')}
+									>
+										<SquareIcon />
+										{tr('action.stop')}
+									</button>
+								</>
+							) : (
+								<button
+									type="button"
+									disabled={busy.anyBusy || !canStart}
+									title={!canStart ? tr('status.add_node_first') : undefined}
+									class={BTN_PRIMARY_CLS}
+									onClick={() => void runService('start')}
+								>
+									<PlayIcon />
+									{tr('action.start')}
+								</button>
+							)}
+						</div>
+					) : undefined
 				}
 			/>
 
@@ -681,78 +736,6 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 
 			{status && (
 				<div class="space-y-3">
-					<StatusHero
-						tone={status.running ? 'success' : 'neutral'}
-						icon={<GlobeIcon />}
-						title={status.running ? tr('status.running') : tr('status.stopped')}
-						badge={tr(PROXY_MODE_KEYS[savedCfg?.proxy_mode ?? status.proxy_mode ?? 'redirect_tproxy'])}
-						subtitle={
-							!canStart && !status.running
-								? tr('status.add_node_first')
-								: [
-										(savedCfg?.outbound_mode ?? status.outbound_mode) === 'urltest'
-											? tr('status.outbound_urltest')
-											: activeNodeLabel
-												? tr('status.active_node', { name: activeNodeLabel })
-												: '',
-										status.running && status.rss_bytes > 0
-											? formatBytes(status.rss_bytes)
-											: '',
-										status.running && status.uptime_secs > 0
-											? tr('status.uptime', { duration: formatDuration(status.uptime_secs, locale) })
-											: '',
-									]
-										.filter(Boolean)
-										.join(' · ')
-						}
-						actions={
-							<div class="flex flex-wrap gap-1.5">
-								{status.running ? (
-									<>
-										<button
-											type="button"
-											disabled={busy.anyBusy}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void handleTestConnectivity()}
-										>
-											{tr('action.test_connectivity')}
-										</button>
-										<button
-											type="button"
-											disabled={busy.anyBusy}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void runService('stop')}
-										>
-											<SquareIcon />
-											{tr('action.stop')}
-										</button>
-										<button
-											type="button"
-											disabled={busy.anyBusy || !canStart}
-											title={!canStart ? tr('status.add_node_first') : undefined}
-											class={BTN_DEFAULT_CLS}
-											onClick={() => void runService('restart')}
-										>
-											<RefreshIcon />
-											{tr('action.restart')}
-										</button>
-									</>
-								) : (
-									<button
-										type="button"
-										disabled={busy.anyBusy || !canStart}
-										title={!canStart ? tr('status.add_node_first') : undefined}
-										class={BTN_PRIMARY_CLS}
-										onClick={() => void runService('start')}
-									>
-										<PlayIcon />
-										{tr('action.start')}
-									</button>
-								)}
-							</div>
-						}
-					/>
-
 					{status.running &&
 						status.rules_count === 0 &&
 						savedCfg?.routing_mode !== 'global' &&
@@ -820,7 +803,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 							sub={<span class="truncate">{tr(DEVICE_MODE_KEYS[deviceMode])}</span>}
 							icon={<RouteIcon />}
 							onClick={() => setTab('routing')}
-							active={tab === 'routing' || tab === 'devices'}
+							active={tab === 'routing'}
 						/>
 						<StatCard
 							label={tr('card.rulesets')}
