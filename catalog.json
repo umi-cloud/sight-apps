@@ -35,8 +35,8 @@
         "zh-CN": "Docker"
       },
       "description": {
-        "en": "Manage containers, images, networks, Compose stacks, live logs, and exec terminals.",
-        "zh-CN": "管理容器、镜像、网络、Compose 编排、实时日志与交互终端。"
+        "en": "Manage containers, images, volumes, networks, Compose stacks, live logs, and exec terminals.",
+        "zh-CN": "管理容器、镜像、存储卷、网络、Compose 编排、实时日志与交互终端。"
       }
     },
     {
@@ -55,7 +55,7 @@
       },
       "description": {
         "en": "Lightweight sing-box proxy orchestrator with multi-node, subscription sync, routing rules, and LAN device access control.",
-        "zh-CN": "轻量 sing-box 代理编排应用，支持多节点管理、订阅拉取、分流规则与局域网设备控制。"
+        "zh-CN": "轻量 sing-box 代理编排应用，支持多节点管理、订阅同步、分流规则与局域网设备控制。"
       }
     }
   ]
