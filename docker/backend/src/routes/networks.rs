@@ -1,5 +1,5 @@
 use super::{api_error, docker_error_response, DockerState};
-use crate::docker::{is_valid_docker_id, is_valid_resource_name, parse_networks};
+use crate::docker::{is_valid_docker_id, is_valid_resource_name, parse_networks_with_containers};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -20,10 +20,27 @@ pub struct CreateNetworkReq {
 }
 
 pub async fn list_networks(State(state): State<Arc<DockerState>>) -> Response {
-    match state.client.get_json("/networks").await {
-        Ok(val) => Json(json!({ "networks": parse_networks(&val) })).into_response(),
+    let (nets_res, containers_res) = tokio::join!(
+        state.client.get_json("/networks"),
+        state.client.get_json("/containers/json?all=1")
+    );
+    match nets_res {
+        Ok(val) => Json(json!({
+            "networks": parse_networks_with_containers(&val, containers_res.ok().as_ref())
+        }))
+        .into_response(),
         Err(err) => docker_error_response(err),
     }
+}
+
+/// 为新建自定义 bridge 网络生成固定 15 字符 `docker-<8hex>` 接口名，使 OpenWrt fw4 与 HomeProxy `docker*` 规则自动放通。
+fn custom_bridge_ifname(name: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in name.as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("docker-{hash:08x}")
 }
 
 pub async fn create_network(
@@ -53,6 +70,11 @@ pub async fn create_network(
         "Name": name,
         "Driver": driver,
     });
+    if driver == "bridge" {
+        payload["Options"] = json!({
+            "com.docker.network.bridge.name": custom_bridge_ifname(name),
+        });
+    }
     let subnet = req.subnet.trim();
     let gateway = req.gateway.trim();
     if !subnet.is_empty() {
@@ -110,5 +132,21 @@ pub async fn remove_network(
     match state.client.delete_path(&format!("/networks/{id}")).await {
         Ok(()) => Json(json!({ "ok": true, "id": id })).into_response(),
         Err(err) => docker_error_response(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_valid_docker_prefixed_bridge_ifname() {
+        let ifname = custom_bridge_ifname("app-media-stack-long-network-name");
+        assert!(ifname.starts_with("docker-"));
+        assert_eq!(ifname.len(), 15);
+        assert!(ifname
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        assert_ne!(custom_bridge_ifname("net-a"), custom_bridge_ifname("net-b"));
     }
 }

@@ -82,7 +82,7 @@
   "field.proxy_mode": "透明代理模式",
   "field.proxy_mode_desc": "默认采用 TCP Redirect + UDP TProxy（兼顾硬件加速与 Docker 兼容），也可选用 TUN 虚拟网卡。",
   "field.proxy_router": "代理路由器本机出站",
-  "field.proxy_router_desc": "让路由器本机发起的网络请求（如 Docker 搜索与拉取镜像、规则更新、命令行 curl）也按分流规则走代理。",
+  "field.proxy_router_desc": "让路由器本机发起的网络请求（如 Docker 搜索与拉取镜像、规则更新、命令行 curl）及 Docker 桥接容器的 DNS 与出站流量按分流规则走代理。",
   "field.routing_mode": "分流模式",
   "field.routing_mode_desc": "控制国内外与常见网站的默认分流策略。",
   "field.security": "传输安全",

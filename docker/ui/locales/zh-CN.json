@@ -42,6 +42,8 @@
   "compose.stream_done": "Compose 操作完成",
   "compose.stream_failed": "Compose 操作失败",
   "compose.stream_running": "正在执行 Compose 操作…",
+  "compose.unavailable_desc": "当前系统未检测到 docker-compose 插件，无法直接部署编排文件。您仍可保存 compose.yaml 或管理已有栈；如需一键部署，请先在路由器安装 docker-compose（例如 apk add docker-compose）。",
+  "compose.unavailable_title": "未安装 Docker Compose",
   "compose.workdir": "工作目录",
   "containers.actions": "操作",
   "containers.empty": "暂无容器",

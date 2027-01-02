@@ -336,6 +336,14 @@ mod tests {
                             "Status": "Up 2 hours",
                             "Created": 1735600000,
                             "Ports": [{ "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp" }],
+                            "NetworkSettings": {
+                                "Networks": {
+                                    "bridge": {
+                                        "NetworkID": "net1234567890abc",
+                                        "IPAddress": "172.17.0.2"
+                                    }
+                                }
+                            },
                             "Labels": {
                                 "com.docker.compose.project": "media",
                                 "com.docker.compose.service": "web",
@@ -482,14 +490,14 @@ mod tests {
             .route(
                 "/networks",
                 get(|| async {
+                    // 模拟 Docker 29+ 省略 Containers 字段的真实返回结构
                     Json(json!([
                         {
                             "Id": "net1234567890abc",
                             "Name": "bridge",
                             "Driver": "bridge",
                             "Scope": "local",
-                            "Internal": false,
-                            "Containers": { "abcdef1234567890": {} }
+                            "Internal": false
                         }
                     ]))
                 }),
@@ -813,6 +821,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(recreated["id"], "new1234567890");
         assert_eq!(recreated["replaced_id"], "abcdef1234567890");
+
+        // Docker 29+ /networks 省略 Containers 时，仍从容器列表统计准确接入数
+        let (status, nets) = send_req_with_body(&app, Method::GET, "/networks", true, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(nets["networks"][0]["name"], "bridge");
+        assert_eq!(nets["networks"][0]["containers_count"], 1);
 
         // 拒绝删除内置网络（即使传入 hex ID）
         let (status, _) = send_req_with_body(

@@ -12,6 +12,7 @@
 #   SIGHT_APP_BINARY       可选，形态 2 预编译可执行路径（装到 /usr/libexec/sight/$(SIGHT_APP_ID)，缺失时直接失败）
 #   SIGHT_APP_SHARED_UCODE 设为 1 时将仓库 shared/ucode/*.uc 打包至 /usr/share/sight/$(SIGHT_APP_ID)/
 #   SIGHT_APP_INIT_SCRIPT  可选，对应的 /etc/init.d/<name> 脚本名（postinst 自动 enable，prerm 自动 stop + disable）
+#   SIGHT_APP_POSTINST_EXTRA 可选，安装/升级后附加命令（单行 POSIX sh）
 #   SIGHT_APP_PRERM_EXTRA  可选，卸载前附加清理命令（单行 POSIX sh）
 #   SIGHT_APP_POSTRM_EXTRA 可选，卸载后附加清理命令（单行 POSIX sh）
 
@@ -71,6 +72,7 @@ define Package/$(PKG_NAME)/postinst
 if [ -n "$(SIGHT_APP_INIT_SCRIPT)" ] && [ -x "/etc/init.d/$(SIGHT_APP_INIT_SCRIPT)" ]; then
 	/etc/init.d/$(SIGHT_APP_INIT_SCRIPT) enable 2>/dev/null || true
 fi
+$(SIGHT_APP_POSTINST_EXTRA)
 killall -HUP sightd 2>/dev/null || /etc/init.d/sight reload 2>/dev/null || true
 exit 0
 endef

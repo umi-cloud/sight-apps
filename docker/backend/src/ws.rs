@@ -664,25 +664,36 @@ async fn handle_pull_json_line(ws: &mut WebSocket, raw: &str) -> bool {
     true
 }
 
-/// 解析可用 Compose 命令（优先 `docker compose`，次选独立 `docker-compose`）。
-pub fn resolve_compose_command() -> Option<(&'static str, Vec<&'static str>)> {
-    let has_plugin = [
-        "/usr/libexec/docker/cli-plugins/docker-compose",
-        "/usr/lib/docker/cli-plugins/docker-compose",
-        "/usr/local/lib/docker/cli-plugins/docker-compose",
-    ]
-    .iter()
-    .any(|p| std::path::Path::new(p).is_file());
-    if has_plugin && std::path::Path::new("/usr/bin/docker").is_file() {
+fn resolve_compose_command_from(
+    plugin_paths: &[&str],
+    docker_bin: &str,
+    standalone_bins: &[&'static str],
+) -> Option<(&'static str, Vec<&'static str>)> {
+    let has_plugin = plugin_paths
+        .iter()
+        .any(|p| std::path::Path::new(p).is_file());
+    if has_plugin && std::path::Path::new(docker_bin).is_file() {
         return Some(("/usr/bin/docker", vec!["compose"]));
     }
-    if std::path::Path::new("/usr/bin/docker-compose").is_file() {
-        return Some(("/usr/bin/docker-compose", vec![]));
-    }
-    if std::path::Path::new("/usr/bin/docker").is_file() {
-        return Some(("/usr/bin/docker", vec!["compose"]));
+    for bin in standalone_bins {
+        if std::path::Path::new(bin).is_file() {
+            return Some((bin, vec![]));
+        }
     }
     None
+}
+
+/// 解析可用 Compose 命令（仅在检测到真实 `docker-compose` 插件或独立二进制时返回可用，避免仅装 `docker` CLI 时误判）。
+pub fn resolve_compose_command() -> Option<(&'static str, Vec<&'static str>)> {
+    resolve_compose_command_from(
+        &[
+            "/usr/libexec/docker/cli-plugins/docker-compose",
+            "/usr/lib/docker/cli-plugins/docker-compose",
+            "/usr/local/lib/docker/cli-plugins/docker-compose",
+        ],
+        "/usr/bin/docker",
+        &["/usr/bin/docker-compose", "/usr/local/bin/docker-compose"],
+    )
 }
 
 pub fn build_compose_command(
@@ -908,5 +919,43 @@ mod tests {
         assert_eq!(flushed.len(), 1);
         assert_eq!(flushed[0].1.len(), MAX_LINE_BYTES);
         assert_eq!(long_tty.len(), 100);
+    }
+
+    #[test]
+    fn detects_compose_only_when_plugin_or_binary_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "sight-docker-compose-detect-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let fake_docker = dir.join("docker");
+        std::fs::write(&fake_docker, "#!/bin/sh\n").unwrap();
+        let missing_plugin = dir.join("no-plugin");
+
+        // 仅有 docker CLI 而无 compose 插件与独立二进制时，必须返回 None
+        assert_eq!(
+            resolve_compose_command_from(
+                &[missing_plugin.to_str().unwrap()],
+                fake_docker.to_str().unwrap(),
+                &[],
+            ),
+            None
+        );
+
+        // 存在 cli-plugin 时返回 docker compose
+        let fake_plugin = dir.join("docker-compose-plugin");
+        std::fs::write(&fake_plugin, "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_compose_command_from(
+                &[fake_plugin.to_str().unwrap()],
+                fake_docker.to_str().unwrap(),
+                &[],
+            ),
+            Some(("/usr/bin/docker", vec!["compose"]))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

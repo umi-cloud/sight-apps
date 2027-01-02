@@ -220,7 +220,7 @@ pub async fn down_compose_project(
         );
     }
     let file_path = state.compose_dir.join(&project).join("compose.yaml");
-    if file_path.is_file() {
+    if file_path.is_file() && ws::resolve_compose_command().is_some() {
         let mut cmd = match ws::build_compose_command(
             state.client.socket_path(),
             &project,

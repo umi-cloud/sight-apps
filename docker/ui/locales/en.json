@@ -42,6 +42,8 @@
   "compose.stream_done": "Compose operation completed",
   "compose.stream_failed": "Compose operation failed",
   "compose.stream_running": "Running Compose operation...",
+  "compose.unavailable_desc": "No docker-compose CLI or plugin was detected on this router, so deploying Compose files is disabled. You can still save compose.yaml files or manage existing stacks; install docker-compose (e.g. apk add docker-compose) to enable deployment.",
+  "compose.unavailable_title": "Docker Compose Not Installed",
   "compose.workdir": "Working Dir",
   "containers.actions": "Actions",
   "containers.empty": "No containers found",

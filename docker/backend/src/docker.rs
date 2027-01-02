@@ -1047,10 +1047,35 @@ pub fn parse_images(val: &Value) -> Vec<ImageSummary> {
         .collect()
 }
 
-pub fn parse_networks(val: &Value) -> Vec<NetworkSummary> {
+/// 解析网络列表并在 Docker 29+ 省略 `Containers` 字段时，回退从 `/containers/json?all=1` 统计各网络接入容器数。
+pub fn parse_networks_with_containers(
+    val: &Value,
+    containers_val: Option<&Value>,
+) -> Vec<NetworkSummary> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
     };
+    let mut count_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count_by_name: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(containers) = containers_val.and_then(Value::as_array) {
+        for c in containers {
+            if let Some(nets) = c
+                .pointer("/NetworkSettings/Networks")
+                .and_then(Value::as_object)
+            {
+                for (net_name, net_info) in nets {
+                    *count_by_name.entry(net_name.clone()).or_insert(0) += 1;
+                    if let Some(net_id) = net_info
+                        .get("NetworkID")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        *count_by_id.entry(net_id.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
     arr.iter()
         .map(|item| {
             let id = item
@@ -1078,10 +1103,16 @@ pub fn parse_networks(val: &Value) -> Vec<NetworkSummary> {
                 .get("Internal")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let containers_count = item
+            let raw_count = item
                 .get("Containers")
                 .and_then(Value::as_object)
                 .map_or(0, |m| m.len());
+            let computed_count = count_by_id
+                .get(&id)
+                .copied()
+                .filter(|&n| n > 0)
+                .or_else(|| count_by_name.get(&name).copied())
+                .unwrap_or(0);
             NetworkSummary {
                 id,
                 short_id,
@@ -1089,7 +1120,7 @@ pub fn parse_networks(val: &Value) -> Vec<NetworkSummary> {
                 driver,
                 scope,
                 internal,
-                containers_count,
+                containers_count: raw_count.max(computed_count),
             }
         })
         .collect()

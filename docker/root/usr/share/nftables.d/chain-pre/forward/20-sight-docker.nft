@@ -1,0 +1,1 @@
+iifname "docker*" accept comment "!sight-docker: allow docker bridge outbound forward"

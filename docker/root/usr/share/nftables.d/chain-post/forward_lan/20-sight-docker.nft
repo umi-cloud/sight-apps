@@ -1,0 +1,1 @@
+oifname "docker*" accept comment "!sight-docker: allow lan to docker bridge"

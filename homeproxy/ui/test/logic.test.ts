@@ -413,7 +413,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			);
 
 			const nftText = fs.readFileSync(applied.nft_rules, 'utf8');
-			expect(nftText).toContain('iifname != { "br-iot", "br-lan" } return');
+			expect(nftText).toContain('iifname != { "br-iot", "br-lan" } iifname != "docker*" return');
 			expect(nftText).toContain('meta pkttype { broadcast, multicast } return');
 			expect(nftText).toContain('udp dport { 67, 68, 546, 547 } return');
 			expect(nftText).toContain('set cn_ipv4');
@@ -424,8 +424,8 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain('ip daddr @cn_ipv4 return');
 			// @proxy_ipv4 必须在 @cn_ipv4 return 之前命中，确保强制代理的 CN IP 不被绕过
 			expect(nftText.indexOf('ip daddr @proxy_ipv4')).toBeLessThan(nftText.indexOf('ip daddr @cn_ipv4 return'));
-			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持
-			expect(nftText).toContain('meta nfproto != ipv4 return');
+			// 设备白名单开启时，dns_redirect 必须拦截非 IPv4 防止排除设备的 IPv6 DNS 穿透劫持（docker* 豁免于 LAN 设备名单）
+			expect(nftText).toContain('iifname != "docker*" meta nfproto != ipv4 return');
 			// TCP 走 dstnat redirect :7892，路由器本机 DNS 与 TCP 出站走 dns_output / output_redirect，UDP 走 mangle tproxy :7893
 			expect(nftText).toContain('chain dns_output');
 			expect(nftText).toContain(
@@ -440,9 +440,9 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			expect(nftText).toContain(
 				'meta nfproto ipv4 meta l4proto udp tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept',
 			);
-			// 设备白名单含 CIDR 且同时作用于 dns_redirect、tcp_redirect 与 prerouting 三条 LAN 链（不限制本机 output_redirect）
+			// 设备白名单含 CIDR 且同时作用于 dns_redirect、tcp_redirect 与 prerouting 三条 LAN 链（不限制 docker* 与本机 output_redirect）
 			const cidrMatches =
-				nftText.match(/ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
+				nftText.match(/iifname != "docker\*" ip saddr != \{ 192\.168\.1\.10, 192\.168\.2\.0\/24 \} return/g) ?? [];
 			expect(cidrMatches.length).toBe(3);
 
 			// 关闭 proxy_router / allow_lan 并切换 ipv6_dns_mode=ipv4_only 与 dual_stack
@@ -451,6 +451,7 @@ describe('sight-homeproxy logic & ucode engine', () => {
 			const noRouterNft = fs.readFileSync(noRouterOut.nft_path, 'utf8');
 			expect(noRouterNft).not.toContain('chain output_redirect');
 			expect(noRouterNft).not.toContain('chain dns_output');
+			expect(noRouterNft).not.toContain('docker*');
 			const ipv4OnlyDoc = JSON.parse(fs.readFileSync(noRouterOut.config_path, 'utf8'));
 			expect(ipv4OnlyDoc.dns.strategy).toBe('ipv4_only');
 			expect(ipv4OnlyDoc.inbounds.find((i: { tag: string }) => i.tag === 'mixed-in').listen).toBe('127.0.0.1');

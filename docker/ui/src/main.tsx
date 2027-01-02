@@ -950,6 +950,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						<ComposeTab
 							tr={tr}
 							daemonRunning={daemonRunning}
+							composeAvailable={Boolean(status.compose_available)}
 							stacks={stacks}
 							files={composeFiles}
 							composeName={composeName}

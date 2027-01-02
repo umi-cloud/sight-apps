@@ -600,16 +600,21 @@ function create_renderer(c, paths, storage, parser) {
 			route: route_block,
 		};
 
-		// 构建 nftables 规则文本
+		// 构建 nftables 规则文本；开启代理路由器本机出站时同步纳入 Docker 网桥 (docker*) 的 DNS 与透明代理
+		let include_docker = (cfg.proxy_router !== false);
 		let lan_devs = c.detect_lan_devs(getenv('SIGHT_HOMEPROXY_LAN_DEVS'));
 		let lan_guard = c.format_nft_lan_guard(lan_devs);
+		let iif_guard = include_docker
+			? replace(lan_guard, / return$/, ' iifname != "docker*" return')
+			: lan_guard;
 		let device_rule = '';
 		if (length(device_ips) > 0) {
 			let ip_set = join(', ', device_ips);
+			let dev_prefix = include_docker ? '    iifname != "docker*" ' : '    ';
 			if (cfg.device_mode == 'blacklist')
-				device_rule = sprintf('    ip saddr { %s } return\n', ip_set);
+				device_rule = sprintf('%sip saddr { %s } return\n', dev_prefix, ip_set);
 			else if (cfg.device_mode == 'whitelist')
-				device_rule = sprintf('    ip saddr != { %s } return\n', ip_set);
+				device_rule = sprintf('%sip saddr != { %s } return\n', dev_prefix, ip_set);
 		}
 
 		let append_dns_output_chain = (lines) => {
@@ -633,11 +638,11 @@ function create_renderer(c, paths, storage, parser) {
 			push(nft_lines, '  chain dns_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 10; policy accept;');
 			push(nft_lines, '    meta mark 0x100 return');
-			push(nft_lines, lan_guard);
+			push(nft_lines, iif_guard);
 			push(nft_lines, '    meta pkttype { broadcast, multicast } return');
 			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
 			if (length(device_rule) > 0) {
-				push(nft_lines, '    meta nfproto != ipv4 return');
+				push(nft_lines, include_docker ? '    iifname != "docker*" meta nfproto != ipv4 return' : '    meta nfproto != ipv4 return');
 				push(nft_lines, trim(device_rule, '\n'));
 			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');
@@ -697,18 +702,18 @@ function create_renderer(c, paths, storage, parser) {
 			};
 			let append_lan_guard_rules = (lines) => {
 				push(lines, '    meta mark 0x100 return');
-				push(lines, lan_guard);
+				push(lines, iif_guard);
 				if (length(device_rule) > 0)
 					push(lines, trim(device_rule, '\n'));
 			};
 			push(nft_lines, '  chain dns_redirect {');
 			push(nft_lines, '    type nat hook prerouting priority dstnat - 10; policy accept;');
 			push(nft_lines, '    meta mark 0x100 return');
-			push(nft_lines, lan_guard);
+			push(nft_lines, iif_guard);
 			push(nft_lines, '    meta pkttype { broadcast, multicast } return');
 			push(nft_lines, '    udp dport { 67, 68, 546, 547 } return');
 			if (length(device_rule) > 0) {
-				push(nft_lines, '    meta nfproto != ipv4 return');
+				push(nft_lines, include_docker ? '    iifname != "docker*" meta nfproto != ipv4 return' : '    meta nfproto != ipv4 return');
 				push(nft_lines, trim(device_rule, '\n'));
 			}
 			push(nft_lines, '    meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 redirect to :5353');

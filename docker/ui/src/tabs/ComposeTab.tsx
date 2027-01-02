@@ -4,6 +4,7 @@ import {
 	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	BTN_PRIMARY_SM_CLS,
+	Callout,
 	EmptyState,
 	FormField,
 	INPUT_CLS,
@@ -23,6 +24,7 @@ import {
 interface ComposeTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
 	daemonRunning: boolean;
+	composeAvailable: boolean;
 	stacks: readonly DockerComposeStack[];
 	files: readonly DockerComposeFile[];
 	composeName: string;
@@ -44,6 +46,7 @@ interface ComposeTabProps {
 export function ComposeTab({
 	tr,
 	daemonRunning,
+	composeAvailable,
 	stacks,
 	files,
 	composeName,
@@ -72,6 +75,11 @@ export function ComposeTab({
 
 	return (
 		<div class="space-y-4">
+			{daemonRunning && !composeAvailable && (
+				<Callout tone="warning" title={tr('compose.unavailable_title')}>
+					{tr('compose.unavailable_desc')}
+				</Callout>
+			)}
 			{daemonRunning && (
 				<SectionCard title={tr('tab.compose')} icon={<StackIcon />} flush>
 					{stacks.length === 0 ? (
@@ -148,7 +156,7 @@ export function ComposeTab({
 															type="button"
 															disabled={rowBusy}
 															class={BTN_DANGER_GHOST_CLS}
-															onClick={() => onStackDown(st.project, fileSet.has(st.project))}
+															onClick={() => onStackDown(st.project, composeAvailable && fileSet.has(st.project))}
 														>
 															{tr('action.down')}
 														</button>
@@ -191,7 +199,7 @@ export function ComposeTab({
 						</button>
 						<button
 							type="button"
-							disabled={!daemonRunning || !canSubmit}
+							disabled={!daemonRunning || !composeAvailable || !canSubmit}
 							class={BTN_PRIMARY_CLS}
 							onClick={() => onSaveFile(true)}
 						>
