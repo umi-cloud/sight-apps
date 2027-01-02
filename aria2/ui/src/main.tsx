@@ -610,8 +610,9 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 						}}
 					/>
 
-					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+					<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
 						<StatCard
+							size="compact"
 							label={tr('card.download_speed')}
 							value={dlSpeedParts.value}
 							unit={dlSpeedParts.unit}
@@ -627,6 +628,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							icon={<ArrowDownIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.upload_speed')}
 							value={ulSpeedParts.value}
 							unit={ulSpeedParts.unit}
@@ -644,6 +646,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							icon={<ArrowUpIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.queue')}
 							value={status.running ? formatNumber(activeAndWaitingCount) : '—'}
 							unit={status.running ? tr('card.unit_tasks') : undefined}
@@ -667,6 +670,7 @@ export default function Aria2AppPage({ dict }: AppMountProps) {
 							icon={<ListIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.storage')}
 							value={storageParts.value}
 							unit={storageParts.unit}

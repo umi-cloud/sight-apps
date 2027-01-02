@@ -814,8 +814,9 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			)}
 
 			{status && status.running && (
-				<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+				<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
 					<StatCard
+						size="compact"
 						label={tr('summary.containers')}
 						value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
 						sub={
@@ -834,6 +835,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						active={activeTab === 'containers'}
 					/>
 					<StatCard
+						size="compact"
 						label={tr('summary.images')}
 						value={formatNumber(status.images_total)}
 						unit={tr('summary.unit_items')}
@@ -842,6 +844,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						active={activeTab === 'images'}
 					/>
 					<StatCard
+						size="compact"
 						label={tr('summary.networks')}
 						value={formatNumber(status.networks_total)}
 						unit={tr('summary.unit_items')}
@@ -850,6 +853,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 						active={activeTab === 'networks'}
 					/>
 					<StatCard
+						size="compact"
 						label={tr('summary.compose')}
 						value={formatNumber(status.compose_total)}
 						unit={tr('summary.unit_items')}

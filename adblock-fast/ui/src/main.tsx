@@ -499,8 +499,9 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 						}}
 					/>
 
-					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+					<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
 						<StatCard
+							size="compact"
 							label={tr('card.blocked_domains')}
 							value={formatNumber(status.blocked_domains)}
 							unit={tr('card.unit_entries')}
@@ -516,6 +517,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							icon={<ShieldIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.sources')}
 							value={formatNumber(enabledSourcesCount ?? 0)}
 							unit={tr('card.unit_sources')}
@@ -532,6 +534,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							icon={<ListIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.custom_rules')}
 							value={formatNumber(customBlockedCount + customAllowedCount)}
 							unit={tr('card.unit_entries')}
@@ -546,6 +549,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							icon={<SlidersIcon />}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.schedule')}
 							value={tr(SCHEDULE_KEYS[activeSchedule])}
 							sub={

@@ -80,7 +80,9 @@ declare module '@sight/sdk' {
 		children: ComponentChildren;
 	}): JSX.Element;
 
-	export function StatCard(props: {
+	export type StatCardSize = 'default' | 'compact';
+
+	export interface StatCardProps {
 		label: string;
 		value: ComponentChildren;
 		unit?: string;
@@ -90,7 +92,10 @@ declare module '@sight/sdk' {
 		sub?: ComponentChildren;
 		onClick?: () => void;
 		active?: boolean;
-	}): JSX.Element;
+		size?: StatCardSize;
+	}
+
+	export function StatCard(props: StatCardProps): JSX.Element;
 
 	export function SettingRow(props: {
 		label: string;

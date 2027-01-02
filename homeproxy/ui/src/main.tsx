@@ -761,8 +761,9 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 							</Callout>
 						)}
 
-					<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+					<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
 						<StatCard
+							size="compact"
 							label={tr('card.nodes')}
 							value={formatNumber(nodes.length)}
 							unit={tr('card.unit_items')}
@@ -785,6 +786,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 							active={tab === 'nodes'}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.subscriptions')}
 							value={formatNumber(subs.length)}
 							unit={tr('card.unit_items')}
@@ -798,6 +800,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 							active={tab === 'subscriptions'}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.routing')}
 							value={tr(ROUTING_MODE_KEYS[status.routing_mode])}
 							sub={<span class="truncate">{tr(DEVICE_MODE_KEYS[deviceMode])}</span>}
@@ -806,6 +809,7 @@ export default function HomeProxyAppPage({ dict, locale }: AppMountProps) {
 							active={tab === 'routing'}
 						/>
 						<StatCard
+							size="compact"
 							label={tr('card.rulesets')}
 							value={
 								requiredRulesets.length > 0
