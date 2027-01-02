@@ -400,6 +400,47 @@ pub struct ImageSearchItem {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ImageInspectMeta {
+    pub exposed_ports: Vec<String>,
+    pub volumes: Vec<String>,
+}
+
+pub fn parse_image_inspect(val: &Value) -> ImageInspectMeta {
+    let config = val.get("Config");
+    let mut exposed_ports: Vec<String> = config
+        .and_then(|c| c.get("ExposedPorts"))
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    exposed_ports.sort_by_key(|k| {
+        (
+            k.split('/')
+                .next()
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(u16::MAX),
+            k.clone(),
+        )
+    });
+
+    let mut volumes: Vec<String> = config
+        .and_then(|c| c.get("Volumes"))
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.keys()
+                .filter(|p| p.starts_with('/') && !p.contains(".."))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    volumes.sort();
+
+    ImageInspectMeta {
+        exposed_ports,
+        volumes,
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct VolumeSummary {
     pub name: String,
     pub driver: String,

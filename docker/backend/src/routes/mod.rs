@@ -94,6 +94,7 @@ pub fn build_router(state: Arc<DockerState>) -> Router {
         .route("/containers/{id}/logs", get(containers::ws_container_logs))
         .route("/containers/{id}/exec", get(containers::ws_container_exec))
         .route("/images", get(images::list_images))
+        .route("/images/inspect", get(images::inspect_image))
         .route("/images/search", get(images::search_images))
         .route("/images/pull", get(images::ws_pull_image))
         .route("/images/{id}", delete(images::remove_image))
@@ -450,6 +451,17 @@ mod tests {
                             "Created": 1735600000
                         }
                     ]))
+                }),
+            )
+            .route(
+                "/images/{name}/json",
+                get(|| async {
+                    Json(json!({
+                        "Config": {
+                            "ExposedPorts": { "443/tcp": {}, "80/tcp": {} },
+                            "Volumes": { "/var/log/nginx": {}, "/etc/nginx": {} }
+                        }
+                    }))
                 }),
             )
             .route(
@@ -904,6 +916,19 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(search["results"][0]["name"], "nginx");
+
+        // 镜像元信息提取默认暴露端口（按端口号升序）与挂载卷
+        let (status, meta) = send_req_with_body(
+            &app,
+            Method::GET,
+            "/images/inspect?image=nginx%3Aalpine",
+            true,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(meta["exposed_ports"], json!(["80/tcp", "443/tcp"]));
+        assert_eq!(meta["volumes"], json!(["/etc/nginx", "/var/log/nginx"]));
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&tmp);

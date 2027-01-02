@@ -2,7 +2,7 @@ use super::containers::ForceQuery;
 use super::{api_error, docker_error_response, DockerState};
 use crate::docker::{
     is_valid_docker_id, is_valid_image_ref, is_valid_search_term, normalize_search_term,
-    parse_image_search, parse_images, percent_encode_query, ImageSearchItem,
+    parse_image_inspect, parse_image_search, parse_images, percent_encode_query, ImageSearchItem,
 };
 use crate::ws;
 use axum::extract::ws::WebSocketUpgrade;
@@ -25,6 +25,29 @@ const MAX_PROXY_SEARCH_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Deserialize)]
 pub struct PullQuery {
     pub image: String,
+}
+
+pub async fn inspect_image(
+    State(state): State<Arc<DockerState>>,
+    Query(query): Query<PullQuery>,
+) -> Response {
+    let image = query.image.trim();
+    if !is_valid_image_ref(image) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "Invalid image reference",
+        );
+    }
+    let encoded = percent_encode_query(image);
+    match state
+        .client
+        .get_json(&format!("/images/{encoded}/json"))
+        .await
+    {
+        Ok(val) => Json(parse_image_inspect(&val)).into_response(),
+        Err(err) => docker_error_response(err),
+    }
 }
 
 #[derive(Deserialize)]

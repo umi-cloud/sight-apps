@@ -160,6 +160,17 @@ export function ImagesTab({
 						titleError={tr('images.pull_failed')}
 						logs={pullLogs}
 						errorMessage={pullError}
+						extraHeader={
+							pullStatus === 'done' && pullRef ? (
+								<button
+									type="button"
+									class={BTN_PRIMARY_SM_CLS}
+									onClick={() => onRunImage(pullRef)}
+								>
+									{tr('action.run_pulled_image')}
+								</button>
+							) : undefined
+						}
 						closeLabel={tr('action.clear')}
 						onClose={onClearPull}
 					/>
@@ -212,14 +223,27 @@ export function ImagesTab({
 														{formatNumber(item.star_count)}
 													</td>
 													<td class="whitespace-nowrap text-right">
-														<button
-															type="button"
-															disabled={pulling}
-															class={BTN_PRIMARY_SM_CLS}
-															onClick={() => onPullImage(item.name)}
-														>
-															{tr('action.pull')}
-														</button>
+														<div class="inline-flex items-center gap-1.5">
+															{pulled && (
+																<button
+																	type="button"
+																	class={BTN_DEFAULT_SM_CLS}
+																	onClick={() =>
+																		onRunImage(item.name.includes(':') ? item.name : `${item.name}:latest`)
+																	}
+																>
+																	{tr('action.run_image')}
+																</button>
+															)}
+															<button
+																type="button"
+																disabled={pulling}
+																class={BTN_PRIMARY_SM_CLS}
+																onClick={() => onPullImage(item.name)}
+															>
+																{tr('action.pull')}
+															</button>
+														</div>
 													</td>
 												</tr>
 											);

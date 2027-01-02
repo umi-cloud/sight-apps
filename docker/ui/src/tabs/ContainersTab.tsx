@@ -20,6 +20,7 @@ import {
 	containerStateTone,
 	filterContainers,
 	isRunningState,
+	parseClickablePort,
 	type ContainerAction,
 	type ContainerStateFilter,
 	type DockerContainer,
@@ -134,12 +135,18 @@ export function ContainersTab({
 								const stoppable = canStopState(c.state);
 								const rowBusy = isBusy(`container:${c.id}`);
 								const stateKey = CONTAINER_STATE_KEYS[c.state.toLowerCase()];
+								const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
 								return (
 									<tr key={c.id}>
 										<td>
-											<div class="max-w-[14rem] truncate font-medium text-heading" title={c.name}>
+											<button
+												type="button"
+												class="block max-w-[14rem] truncate text-left font-medium text-heading hover:underline"
+												title={`${c.name} (${tr('action.detail')})`}
+												onClick={() => onInspect(c.id)}
+											>
 												{c.name}
-											</div>
+											</button>
 											<div class="max-w-[14rem] truncate font-mono text-xs text-muted">
 												{c.short_id}
 												{c.compose_project ? ` · ${c.compose_project}` : ''}
@@ -160,7 +167,29 @@ export function ContainersTab({
 											class="max-w-[14rem] truncate font-mono text-xs text-muted"
 											title={c.ports.join(', ')}
 										>
-											{c.ports.length > 0 ? c.ports.join(', ') : '—'}
+											{c.ports.length > 0 ? (
+												<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+													{c.ports.map((p, idx) => {
+														const link = running ? parseClickablePort(p, hostname) : null;
+														return link ? (
+															<a
+																key={`${p}-${idx}`}
+																href={link.href}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="sight-docker-port-link"
+																title={link.href}
+															>
+																{link.label}
+															</a>
+														) : (
+															<span key={`${p}-${idx}`}>{p}</span>
+														);
+													})}
+												</div>
+											) : (
+												'—'
+											)}
 										</td>
 										<td class="whitespace-nowrap text-right">
 											<div class="inline-flex items-center justify-end gap-1">
@@ -218,13 +247,6 @@ export function ContainersTab({
 													onClick={() => onEdit(c.id)}
 												>
 													{tr('action.edit')}
-												</button>
-												<button
-													type="button"
-													class={BTN_DEFAULT_SM_CLS}
-													onClick={() => onInspect(c.id)}
-												>
-													{tr('action.detail')}
 												</button>
 												<button
 													type="button"

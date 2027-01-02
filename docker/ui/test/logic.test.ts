@@ -6,7 +6,11 @@ import {
 	detailToCreateDraft,
 	detailToEditDraft,
 	filterContainers,
+	formatBindRows,
+	formatEnvRows,
+	formatPortRows,
 	formatShellArgs,
+	imageMetaToCreateDraft,
 	isImagePulled,
 	isRunningState,
 	isValidComposeProject,
@@ -15,6 +19,7 @@ import {
 	isValidLogMaxFile,
 	isValidLogMaxSize,
 	isValidMirrorUrl,
+	parseClickablePort,
 	parseShellArgs,
 	primaryImageTag,
 	stripAnsi,
@@ -50,19 +55,46 @@ describe('sight-docker logic', () => {
 		};
 		const draft = detailToCreateDraft(detail);
 		expect(draft.network_mode).toBe('bridge');
-		expect(draft.ports).toBe('8080:80/tcp');
+		expect(draft.ports).toEqual([{ host: '8080', container: '80', proto: 'tcp' }]);
+		expect(formatPortRows(draft.ports)).toEqual(['8080:80/tcp']);
 		expect(draft.memory_mb).toBe('256');
 		expect(draft.cpus).toBe('1.5');
 		expect(draft.devices).toBe('/dev/net/tun');
-		expect(draft.binds).toBe('/opt/web:/usr/share/nginx/html:ro');
-		expect(draft.env).toBe('TZ=Asia/Shanghai');
+		expect(draft.binds).toEqual([
+			{ host: '/opt/web', container: '/usr/share/nginx/html', readonly: true },
+		]);
+		expect(formatBindRows(draft.binds)).toEqual(['/opt/web:/usr/share/nginx/html:ro']);
+		expect(draft.env).toEqual([{ key: 'TZ', value: 'Asia/Shanghai' }]);
+		expect(formatEnvRows(draft.env)).toEqual(['TZ=Asia/Shanghai']);
 		const editDraft = detailToEditDraft(detail);
 		expect(editDraft.name).toBe('nginx-web');
-		expect(editDraft.env).toBe('TZ=Asia/Shanghai\nDB_PASSWORD=***');
+		expect(editDraft.env).toEqual([
+			{ key: 'TZ', value: 'Asia/Shanghai' },
+			{ key: 'DB_PASSWORD', value: '***' },
+		]);
 		expect(canStopState('running')).toBe(true);
 		expect(canStopState('restarting')).toBe(true);
 		expect(canStopState('paused')).toBe(true);
 		expect(canStopState('exited')).toBe(false);
+
+		const metaDraft = imageMetaToCreateDraft('nginx:latest', {
+			exposed_ports: ['80/tcp', '443/tcp'],
+			volumes: ['/etc/nginx'],
+		});
+		expect(metaDraft.ports).toEqual([
+			{ host: '', container: '80', proto: 'tcp' },
+			{ host: '', container: '443', proto: 'tcp' },
+		]);
+		expect(metaDraft.binds).toEqual([{ host: '', container: '/etc/nginx', readonly: false }]);
+		expect(parseClickablePort('8080->80/tcp', '10.0.10.1')).toEqual({
+			label: '8080->80/tcp',
+			href: 'http://10.0.10.1:8080',
+		});
+		expect(parseClickablePort('8443->443/tcp', 'fd08::1')).toEqual({
+			label: '8443->443/tcp',
+			href: 'https://[fd08::1]:8443',
+		});
+		expect(parseClickablePort('53->53/udp', '10.0.10.1')).toBeNull();
 		expect(draft.cmd).toBe('nginx -g "daemon off;"');
 		expect(parseShellArgs(draft.cmd)).toEqual(['nginx', '-g', 'daemon off;']);
 		expect(formatShellArgs(['sh', '-c', 'echo "hi"'])).toBe('sh -c "echo \\"hi\\""');
@@ -157,33 +189,88 @@ describe('sight-docker logic', () => {
 		expect(
 			validateCreateContainerDraft({
 				image: 'nginx:alpine',
+				network_mode: 'bridge',
 				memory_mb: '256',
 				cpus: '0.5',
 				devices: '/dev/net/tun\n/dev/sda:/dev/sda:r',
+				ports: [
+					{ host: '8080', container: '80', proto: 'tcp' },
+					{ host: '', container: '443', proto: 'tcp' },
+				],
+				binds: [{ host: '/vcache/web', container: '/data', readonly: false }],
+				env: [{ key: 'TZ', value: 'Asia/Shanghai' }],
 			}),
 		).toBeNull();
 		expect(
 			validateCreateContainerDraft({
 				image: 'nginx:alpine',
+				network_mode: 'bridge',
+				memory_mb: '',
+				cpus: '',
+				devices: '',
+				ports: [{ host: '8080', container: '0', proto: 'tcp' }],
+				binds: [],
+				env: [],
+			}),
+		).toEqual({ field: 'ports', key: 'error.invalid_port_row' });
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				network_mode: 'bridge',
+				memory_mb: '',
+				cpus: '',
+				devices: '',
+				ports: [],
+				binds: [{ host: '/vcache/web', container: 'relative', readonly: false }],
+				env: [],
+			}),
+		).toEqual({ field: 'binds', key: 'error.invalid_bind_row' });
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				network_mode: 'bridge',
+				memory_mb: '',
+				cpus: '',
+				devices: '',
+				ports: [],
+				binds: [],
+				env: [{ key: 'BAD KEY', value: '1' }],
+			}),
+		).toEqual({ field: 'env', key: 'error.invalid_env_row' });
+		expect(
+			validateCreateContainerDraft({
+				image: 'nginx:alpine',
+				network_mode: 'bridge',
 				memory_mb: '2',
 				cpus: '',
 				devices: '',
+				ports: [],
+				binds: [],
+				env: [],
 			}),
 		).toEqual({ field: 'memory_mb', key: 'error.invalid_memory_mb' });
 		expect(
 			validateCreateContainerDraft({
 				image: 'nginx:alpine',
+				network_mode: 'bridge',
 				memory_mb: '',
 				cpus: '0',
 				devices: '',
+				ports: [],
+				binds: [],
+				env: [],
 			}),
 		).toEqual({ field: 'cpus', key: 'error.invalid_cpus' });
 		expect(
 			validateCreateContainerDraft({
 				image: 'nginx:alpine',
+				network_mode: 'bridge',
 				memory_mb: '',
 				cpus: '',
 				devices: '/etc/shadow',
+				ports: [],
+				binds: [],
+				env: [],
 			}),
 		).toEqual({
 			field: 'devices',

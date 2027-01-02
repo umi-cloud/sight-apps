@@ -39,6 +39,7 @@ import {
 import {
 	detailToCreateDraft,
 	detailToEditDraft,
+	imageMetaToCreateDraft,
 	isValidComposeProject,
 	isValidImageInput,
 	primaryImageTag,
@@ -51,6 +52,7 @@ import {
 	type DockerContainerDetail,
 	type DockerContainerStats,
 	type DockerImage,
+	type DockerImageInspect,
 	type DockerImageSearchItem,
 	type DockerNetwork,
 	type DockerSettings,
@@ -510,8 +512,24 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 			}
 		});
 
-	const handleSaveSettings = () =>
-		busy.runBusy('settings', async () => {
+	const handleRunImage = (tag: string) =>
+		busy.runBusy('run-image', async () => {
+			let meta: DockerImageInspect | null = null;
+			try {
+				meta = await api.request<DockerImageInspect>(
+					`/images/inspect?image=${encodeURIComponent(tag)}`,
+				);
+			} catch {
+				// 拉取标签或元信息不可用时回退普通空表单，不阻断创建流程
+			}
+			setEditingTarget(null);
+			setCreatePreset(imageMetaToCreateDraft(tag, meta));
+			setShowCreate(true);
+		});
+
+	const handleSaveSettings = async (): Promise<boolean> => {
+		let saved = false;
+		await busy.runBusy('settings', async () => {
 			const cur = settingsDraft ?? { mirrorsText: '', dataRoot: '', logMaxSize: '', logMaxFile: '' };
 			const err = validateSettingsDraft(cur.mirrorsText, cur.dataRoot, cur.logMaxSize, cur.logMaxFile);
 			if (err) {
@@ -543,11 +561,21 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 					logMaxFile,
 				});
 				pushToast(tr('settings.saved'), 'success');
+				saved = true;
 			} catch (err) {
 				setError(err);
 				pushToast(formatAppError(err), 'danger');
 			}
 		});
+		return saved;
+	};
+
+	const handleSaveAndRestartDaemon = async () => {
+		const ok = await handleSaveSettings();
+		if (ok) {
+			requestDaemonAction('restart');
+		}
+	};
 
 	const runDaemonAction = (action: 'start' | 'restart') =>
 		busy.runBusy('daemon', async () => {
@@ -792,26 +820,50 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 
 			{status && status.running && (
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-					<StatCard
-						label={tr('summary.containers')}
-						value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
-						icon={<BoxIcon />}
-					/>
-					<StatCard
-						label={tr('summary.images')}
-						value={formatNumber(status.images_total)}
-						icon={<DiscIcon />}
-					/>
-					<StatCard
-						label={tr('summary.networks')}
-						value={formatNumber(status.networks_total)}
-						icon={<NetworkIcon />}
-					/>
-					<StatCard
-						label={tr('summary.compose')}
-						value={formatNumber(status.compose_total)}
-						icon={<StackIcon />}
-					/>
+					<button
+						type="button"
+						class="sight-docker-stat-btn"
+						onClick={() => setTab('containers')}
+					>
+						<StatCard
+							label={tr('summary.containers')}
+							value={`${formatNumber(status.containers_running)} / ${formatNumber(status.containers_total)}`}
+							icon={<BoxIcon />}
+						/>
+					</button>
+					<button
+						type="button"
+						class="sight-docker-stat-btn"
+						onClick={() => setTab('images')}
+					>
+						<StatCard
+							label={tr('summary.images')}
+							value={formatNumber(status.images_total)}
+							icon={<DiscIcon />}
+						/>
+					</button>
+					<button
+						type="button"
+						class="sight-docker-stat-btn"
+						onClick={() => setTab('networks')}
+					>
+						<StatCard
+							label={tr('summary.networks')}
+							value={formatNumber(status.networks_total)}
+							icon={<NetworkIcon />}
+						/>
+					</button>
+					<button
+						type="button"
+						class="sight-docker-stat-btn"
+						onClick={() => setTab('compose')}
+					>
+						<StatCard
+							label={tr('summary.compose')}
+							value={formatNumber(status.compose_total)}
+							icon={<StackIcon />}
+						/>
+					</button>
 				</div>
 			)}
 
@@ -863,11 +915,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 								setPullError(null);
 								setPullLogs([]);
 							}}
-							onRunImage={tag => {
-								setEditingTarget(null);
-								setCreatePreset({ ...EMPTY_CREATE_DRAFT, image: tag });
-								setShowCreate(true);
-							}}
+							onRunImage={tag => void handleRunImage(tag)}
 							onRemoveImage={img =>
 								requestConfirmRemove({ kind: 'image', id: img.id, label: primaryImageTag(img) })
 							}
@@ -940,6 +988,7 @@ export default function DockerAppPage({ dict }: AppMountProps) {
 							onChange={setSettingsDraft}
 							onDiscard={resetSettingsDraft}
 							onSave={() => void handleSaveSettings()}
+							onSaveAndRestart={() => void handleSaveAndRestartDaemon()}
 							onDaemonAction={requestDaemonAction}
 						/>
 					)}

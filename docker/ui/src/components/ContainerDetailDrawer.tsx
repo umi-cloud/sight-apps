@@ -12,6 +12,7 @@ import {
 	CONTAINER_STATE_KEYS,
 	containerStateTone,
 	isRunningState,
+	parseClickablePort,
 	type DockerContainerDetail,
 	type DockerContainerStats,
 } from '../logic';
@@ -179,7 +180,34 @@ export function ContainerDetailDrawer({
 							},
 							{
 								label: tr('detail.ports'),
-								value: (detail.ports ?? []).join(', ') || '—',
+								value:
+									(detail.ports ?? []).length > 0 ? (
+										<span class="inline-flex flex-wrap gap-x-2 gap-y-0.5">
+											{detail.ports!.map((p, idx) => {
+												const hostname =
+													typeof window !== 'undefined' ? window.location.hostname : '';
+												const link = isRunningState(detail.state)
+													? parseClickablePort(p, hostname)
+													: null;
+												return link ? (
+													<a
+														key={`${p}-${idx}`}
+														href={link.href}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="sight-docker-port-link"
+														title={link.href}
+													>
+														{link.label}
+													</a>
+												) : (
+													<span key={`${p}-${idx}`}>{p}</span>
+												);
+											})}
+										</span>
+									) : (
+										'—'
+									),
 								mono: true,
 								copyText: (detail.ports ?? []).join('\n') || undefined,
 							},

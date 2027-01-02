@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
 	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
@@ -22,6 +22,7 @@ interface NodesTabProps {
 	nodes: readonly HomeProxyNode[];
 	activeNodeId: string;
 	latencies: Record<string, { ok: boolean; ms: number }>;
+	autoSortLatencySeq?: number;
 	testingAll: boolean;
 	busy: boolean;
 	isBusy: (key: string) => boolean;
@@ -38,6 +39,7 @@ export function NodesTab({
 	nodes,
 	activeNodeId,
 	latencies,
+	autoSortLatencySeq = 0,
 	testingAll,
 	busy,
 	isBusy,
@@ -54,6 +56,12 @@ export function NodesTab({
 		key: 'label',
 		dir: 'asc',
 	});
+
+	useEffect(() => {
+		if (autoSortLatencySeq > 0) {
+			setNodeSort({ key: 'latency', dir: 'asc' });
+		}
+	}, [autoSortLatencySeq]);
 
 	const sortedNodes = useMemo(() => {
 		const visible = filterNodes(nodes, nodeSearch, nodeTypeFilter);

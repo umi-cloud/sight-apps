@@ -26,6 +26,7 @@ interface SettingsTabProps {
 	onChange: (next: SettingsDraft) => void;
 	onDiscard: () => void;
 	onSave: () => void;
+	onSaveAndRestart: () => void;
 	onDaemonAction: (action: 'start' | 'restart') => void;
 }
 
@@ -39,6 +40,7 @@ export function SettingsTab({
 	onChange,
 	onDiscard,
 	onSave,
+	onSaveAndRestart,
 	onDaemonAction,
 }: SettingsTabProps) {
 	const err = dirty
@@ -83,11 +85,23 @@ export function SettingsTab({
 					</button>
 					<button
 						type="button"
-						disabled={daemonBusy}
+						disabled={daemonBusy || (dirty && daemonRunning && (busy || err != null))}
 						class={BTN_DEFAULT_CLS}
-						onClick={() => onDaemonAction(daemonRunning ? 'restart' : 'start')}
+						onClick={() => {
+							if (dirty && daemonRunning) {
+								onSaveAndRestart();
+							} else {
+								onDaemonAction(daemonRunning ? 'restart' : 'start');
+							}
+						}}
 					>
-						{tr(daemonRunning ? 'action.restart_daemon' : 'action.start_daemon')}
+						{tr(
+							dirty && daemonRunning
+								? 'action.save_and_restart_daemon'
+								: daemonRunning
+									? 'action.restart_daemon'
+									: 'action.start_daemon',
+						)}
 					</button>
 					<button
 						type="button"

@@ -113,6 +113,28 @@ export interface DockerImageSearchItem {
 	is_automated: boolean;
 }
 
+export interface DockerImageInspect {
+	exposed_ports: string[];
+	volumes: string[];
+}
+
+export interface PortRow {
+	host: string;
+	container: string;
+	proto: 'tcp' | 'udp';
+}
+
+export interface BindRow {
+	host: string;
+	container: string;
+	readonly: boolean;
+}
+
+export interface EnvRow {
+	key: string;
+	value: string;
+}
+
 export interface CreateContainerDraft {
 	image: string;
 	name: string;
@@ -123,9 +145,9 @@ export interface CreateContainerDraft {
 	cpus: string;
 	devices: string;
 	cmd: string;
-	ports: string;
-	binds: string;
-	env: string;
+	ports: PortRow[];
+	binds: BindRow[];
+	env: EnvRow[];
 }
 
 export type DockerTab = 'containers' | 'images' | 'volumes' | 'networks' | 'compose' | 'settings';
@@ -228,11 +250,130 @@ export function isValidDeviceMapping(raw: string): boolean {
 	return true;
 }
 
+export function parsePortSpecs(specs: readonly string[]): PortRow[] {
+	const out: PortRow[] = [];
+	for (const raw of specs) {
+		const s = raw.trim();
+		if (!s) continue;
+		const colon = s.indexOf(':');
+		if (colon < 0) continue;
+		const host = s.slice(0, colon).trim();
+		const rest = s.slice(colon + 1).trim();
+		const slash = rest.indexOf('/');
+		const container = (slash >= 0 ? rest.slice(0, slash) : rest).trim();
+		const protoRaw = (slash >= 0 ? rest.slice(slash + 1) : 'tcp').trim().toLowerCase();
+		out.push({
+			host,
+			container,
+			proto: protoRaw === 'udp' ? 'udp' : 'tcp',
+		});
+	}
+	return out;
+}
+
+export function formatPortRows(rows: readonly PortRow[]): string[] {
+	const out: string[] = [];
+	for (const row of rows) {
+		const host = row.host.trim();
+		const container = row.container.trim();
+		if (!host) continue;
+		out.push(`${host}:${container}/${row.proto}`);
+	}
+	return out;
+}
+
+export function parseBindSpecs(specs: readonly string[]): BindRow[] {
+	const out: BindRow[] = [];
+	for (const raw of specs) {
+		const s = raw.trim();
+		if (!s) continue;
+		const parts = s.split(':');
+		if (parts.length < 2) continue;
+		const last = parts[parts.length - 1]?.trim().toLowerCase();
+		const hasMode = parts.length >= 3 && (last === 'ro' || last === 'rw');
+		const host = parts[0]!.trim();
+		const container = (hasMode ? parts.slice(1, -1) : parts.slice(1)).join(':').trim();
+		out.push({ host, container, readonly: hasMode && last === 'ro' });
+	}
+	return out;
+}
+
+export function formatBindRows(rows: readonly BindRow[]): string[] {
+	const out: string[] = [];
+	for (const row of rows) {
+		const host = row.host.trim();
+		const container = row.container.trim();
+		if (!host) continue;
+		out.push(row.readonly ? `${host}:${container}:ro` : `${host}:${container}`);
+	}
+	return out;
+}
+
+export function parseEnvSpecs(specs: readonly string[]): EnvRow[] {
+	const out: EnvRow[] = [];
+	for (const raw of specs) {
+		const eq = raw.indexOf('=');
+		if (eq <= 0) continue;
+		out.push({ key: raw.slice(0, eq).trim(), value: raw.slice(eq + 1) });
+	}
+	return out;
+}
+
+export function formatEnvRows(rows: readonly EnvRow[]): string[] {
+	const out: string[] = [];
+	for (const row of rows) {
+		const key = row.key.trim();
+		if (!key) continue;
+		out.push(`${key}=${row.value}`);
+	}
+	return out;
+}
+
+function isValidPortNum(raw: string): boolean {
+	if (!/^\d{1,5}$/.test(raw)) return false;
+	const n = Number(raw);
+	return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
 export function validateCreateContainerDraft(
-	draft: Pick<CreateContainerDraft, 'image' | 'memory_mb' | 'cpus' | 'devices'>,
-): { field: 'image' | 'memory_mb' | 'cpus' | 'devices'; key: string; invalid?: string } | null {
+	draft: Pick<
+		CreateContainerDraft,
+		'image' | 'network_mode' | 'memory_mb' | 'cpus' | 'devices' | 'ports' | 'binds' | 'env'
+	>,
+): {
+	field: 'image' | 'ports' | 'binds' | 'env' | 'memory_mb' | 'cpus' | 'devices';
+	key: string;
+	invalid?: string;
+} | null {
 	if (!isValidImageInput(draft.image)) {
 		return { field: 'image', key: 'images.pull_invalid' };
+	}
+	if (draft.network_mode.trim() !== 'host') {
+		for (const row of draft.ports) {
+			const host = row.host.trim();
+			const container = row.container.trim();
+			// 留空宿主机端口表示跳过该预设端口不发布；一旦填写宿主机端口则两端均须为 1-65535 合法端口
+			if (!host) continue;
+			if (!isValidPortNum(host) || !isValidPortNum(container)) {
+				return { field: 'ports', key: 'error.invalid_port_row' };
+			}
+		}
+	}
+	for (const row of draft.binds) {
+		const host = row.host.trim();
+		const container = row.container.trim();
+		if (!host) continue;
+		if (!container || !container.startsWith('/') || host.includes('..') || container.includes('..')) {
+			return { field: 'binds', key: 'error.invalid_bind_row' };
+		}
+	}
+	for (const row of draft.env) {
+		const key = row.key.trim();
+		const val = row.value.trim();
+		if (!key && !val) continue;
+		if (!key || /[\s=]/.test(key)) {
+			return { field: 'env', key: 'error.invalid_env_row' };
+		}
 	}
 	const memStr = draft.memory_mb.trim();
 	if (memStr) {
@@ -259,6 +400,56 @@ export function validateCreateContainerDraft(
 		}
 	}
 	return null;
+}
+
+/** 将已发布的 TCP 宿主机端口（如 `8080->80/tcp`）转为可点击的访问链接。 */
+export function parseClickablePort(
+	portLabel: string,
+	hostname: string,
+): { label: string; href: string } | null {
+	const host = hostname.trim();
+	if (!host) return null;
+	const m = /^(\d+)->(\d+)\/tcp$/i.exec(portLabel.trim());
+	if (!m) return null;
+	const pubPort = m[1]!;
+	const contPort = m[2]!;
+	const scheme = pubPort === '443' || contPort === '443' ? 'https' : 'http';
+	const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+	return { label: portLabel, href: `${scheme}://${formattedHost}:${pubPort}` };
+}
+
+/** 根据镜像元信息生成新建容器表单预设：自动填入镜像声明的容器端口与挂载路径（宿主机侧留空供用户按需填写）。 */
+export function imageMetaToCreateDraft(
+	tag: string,
+	meta: DockerImageInspect | null,
+): CreateContainerDraft {
+	const ports: PortRow[] = (meta?.exposed_ports ?? []).slice(0, 8).map(spec => {
+		const [portPart, protoPart] = spec.split('/');
+		return {
+			host: '',
+			container: (portPart ?? '').trim(),
+			proto: protoPart?.toLowerCase() === 'udp' ? 'udp' : 'tcp',
+		};
+	});
+	const binds: BindRow[] = (meta?.volumes ?? []).slice(0, 8).map(vol => ({
+		host: '',
+		container: vol,
+		readonly: false,
+	}));
+	return {
+		image: tag,
+		name: '',
+		restart_policy: 'unless-stopped',
+		network_mode: 'bridge',
+		privileged: false,
+		memory_mb: '',
+		cpus: '',
+		devices: '',
+		cmd: '',
+		ports,
+		binds,
+		env: [],
+	};
 }
 
 export function validateSettingsDraft(
@@ -368,9 +559,9 @@ export function detailToCreateDraft(d: DockerContainerDetail): CreateContainerDr
 		cpus: d.cpus != null && d.cpus > 0 ? String(d.cpus) : '',
 		devices: (d.devices ?? []).join('\n'),
 		cmd: formatShellArgs(d.cmd),
-		ports: (d.port_specs ?? []).join('\n'),
-		binds: bindLines.join('\n'),
-		env: d.env.filter(e => !e.endsWith('=***')).join('\n'),
+		ports: parsePortSpecs(d.port_specs ?? []),
+		binds: parseBindSpecs(bindLines),
+		env: parseEnvSpecs(d.env.filter(e => !e.endsWith('=***'))),
 	};
 }
 
@@ -380,7 +571,7 @@ export function detailToEditDraft(d: DockerContainerDetail): CreateContainerDraf
 	return {
 		...base,
 		name: d.name,
-		env: d.env.join('\n'),
+		env: parseEnvSpecs(d.env),
 	};
 }
 

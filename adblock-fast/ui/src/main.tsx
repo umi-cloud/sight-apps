@@ -260,23 +260,28 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 		});
 
 	const handleUpdateLists = async () => {
+		if (lockMutations) return;
 		// 规则源有未保存勾选/新增时先落盘再拉取，避免按旧配置更新
 		if (sourcesDirty && cfg) {
-			try {
-				await api.action('apply', { sources: cfg.sources });
-				if (savedCfg) {
-					const nextSaved = { ...savedCfg, sources: cfg.sources };
-					if (settingsDirty) {
-						syncFromServer(nextSaved, false);
-					} else {
-						markSaved(nextSaved);
+			let savedOk = false;
+			await busy.runBusy('save-sources', async () => {
+				try {
+					await api.action('apply', { sources: cfg.sources });
+					if (savedCfg) {
+						const nextSaved = { ...savedCfg, sources: cfg.sources };
+						if (settingsDirty) {
+							syncFromServer(nextSaved, false);
+						} else {
+							markSaved(nextSaved);
+						}
 					}
+					savedOk = true;
+				} catch (err) {
+					setError(err);
+					pushToast(formatAppError(err), 'danger');
 				}
-			} catch (err) {
-				setError(err);
-				pushToast(formatAppError(err), 'danger');
-				return;
-			}
+			});
+			if (!savedOk) return;
 		}
 		closeStreamRef.current?.();
 		streamTerminalRef.current = false;
@@ -507,6 +512,7 @@ export default function AdblockFastAppPage({ dict }: AppMountProps) {
 							onChange={setDraft}
 							onDiscard={discardSources}
 							onApply={() => void saveSources()}
+							onSaveAndUpdate={() => void handleUpdateLists()}
 						/>
 					)}
 

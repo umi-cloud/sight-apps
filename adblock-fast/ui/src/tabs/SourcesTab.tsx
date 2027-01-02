@@ -33,6 +33,7 @@ interface SourcesTabProps {
 	onChange: (next: AdblockConfig) => void;
 	onDiscard: () => void;
 	onApply: () => void;
+	onSaveAndUpdate: () => void;
 }
 
 export function SourcesTab({
@@ -45,6 +46,7 @@ export function SourcesTab({
 	onChange,
 	onDiscard,
 	onApply,
+	onSaveAndUpdate,
 }: SourcesTabProps) {
 	const [newSourceName, setNewSourceName] = useState('');
 	const [newSourceUrl, setNewSourceUrl] = useState('');
@@ -169,14 +171,30 @@ export function SourcesTab({
 							</button>
 						</>
 					)}
-					<button
-						type="button"
-						disabled={busy || !dirty}
-						class={BTN_PRIMARY_CLS}
-						onClick={onApply}
-					>
-						{tr(enabled ? 'action.apply' : 'action.save')}
-					</button>
+					{dirty && enabledCount > 0 ? (
+						<>
+							<button type="button" disabled={busy} class={BTN_DEFAULT_CLS} onClick={onApply}>
+								{tr('action.save_only')}
+							</button>
+							<button
+								type="button"
+								disabled={busy}
+								class={BTN_PRIMARY_CLS}
+								onClick={onSaveAndUpdate}
+							>
+								{tr('action.save_and_update')}
+							</button>
+						</>
+					) : (
+						<button
+							type="button"
+							disabled={busy || !dirty}
+							class={BTN_PRIMARY_CLS}
+							onClick={onApply}
+						>
+							{tr(enabled ? 'action.apply' : 'action.save')}
+						</button>
+					)}
 				</div>
 			}
 			flush

@@ -1,5 +1,6 @@
 import {
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	FormField,
 	INPUT_CLS,
@@ -18,6 +19,16 @@ import {
 	type ProxyMode,
 	type RoutingMode,
 } from '../logic';
+
+const DOMESTIC_DNS_PRESETS = [
+	{ key: 'dns.preset_ali', value: 'https://223.5.5.5/dns-query' },
+	{ key: 'dns.preset_tencent', value: 'https://1.12.12.12/dns-query' },
+] as const;
+
+const REMOTE_DNS_PRESETS = [
+	{ key: 'dns.preset_cloudflare', value: 'https://1.1.1.1/dns-query' },
+	{ key: 'dns.preset_google', value: 'https://8.8.8.8/dns-query' },
+] as const;
 
 interface RoutingTabProps {
 	tr: (key: string, params?: Record<string, string | number>) => string;
@@ -147,31 +158,69 @@ export function RoutingTab({
 					<FormField
 						label={tr('field.dns_domestic')}
 						error={err?.field === 'dns_domestic' ? tr(err.key) : undefined}
+						asGroup
 					>
-						<input
-							type="text"
-							class={`${INPUT_CLS} font-mono`}
-							placeholder="https://223.5.5.5/dns-query"
-							value={cfg.dns_domestic}
-							onInput={e =>
-								onChange({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
-							}
-						/>
+						<div class="space-y-1.5">
+							<input
+								type="text"
+								class={`${INPUT_CLS} font-mono`}
+								placeholder="https://223.5.5.5/dns-query"
+								value={cfg.dns_domestic}
+								onInput={e =>
+									onChange({ ...cfg, dns_domestic: (e.target as HTMLInputElement).value })
+								}
+							/>
+							<div class="flex flex-wrap gap-1.5">
+								{DOMESTIC_DNS_PRESETS.map(preset => {
+									const active = cfg.dns_domestic.trim() === preset.value;
+									return (
+										<button
+											key={preset.value}
+											type="button"
+											disabled={active}
+											class={BTN_DEFAULT_SM_CLS}
+											onClick={() => onChange({ ...cfg, dns_domestic: preset.value })}
+										>
+											{tr(preset.key)}
+										</button>
+									);
+								})}
+							</div>
+						</div>
 					</FormField>
 
 					<FormField
 						label={tr('field.dns_remote')}
 						error={err?.field === 'dns_remote' ? tr(err.key) : undefined}
+						asGroup
 					>
-						<input
-							type="text"
-							class={`${INPUT_CLS} font-mono`}
-							placeholder="https://1.1.1.1/dns-query"
-							value={cfg.dns_remote}
-							onInput={e =>
-								onChange({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
-							}
-						/>
+						<div class="space-y-1.5">
+							<input
+								type="text"
+								class={`${INPUT_CLS} font-mono`}
+								placeholder="https://1.1.1.1/dns-query"
+								value={cfg.dns_remote}
+								onInput={e =>
+									onChange({ ...cfg, dns_remote: (e.target as HTMLInputElement).value })
+								}
+							/>
+							<div class="flex flex-wrap gap-1.5">
+								{REMOTE_DNS_PRESETS.map(preset => {
+									const active = cfg.dns_remote.trim() === preset.value;
+									return (
+										<button
+											key={preset.value}
+											type="button"
+											disabled={active}
+											class={BTN_DEFAULT_SM_CLS}
+											onClick={() => onChange({ ...cfg, dns_remote: preset.value })}
+										>
+											{tr(preset.key)}
+										</button>
+									);
+								})}
+							</div>
+						</div>
 					</FormField>
 
 					<FormField label={tr('field.direct_domains')} hint={tr('field.multiline_hint')}>

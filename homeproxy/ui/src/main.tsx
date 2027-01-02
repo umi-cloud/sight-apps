@@ -112,6 +112,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 
 	const [diagChecks, setDiagChecks] = useState<DiagnoseCheck[]>([]);
 	const [latencies, setLatencies] = useState<Record<string, { ok: boolean; ms: number }>>({});
+	const [latencySortSeq, setLatencySortSeq] = useState(0);
 	const [testingAll, setTestingAll] = useState(false);
 	const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
 	const [logsOpen, setLogsOpen] = useState(false);
@@ -404,20 +405,28 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			}
 		});
 
-	const handleAddSub = async (name: string, url: string): Promise<boolean> => {
+	const handleSaveSub = async (
+		id: string | null,
+		name: string,
+		url: string,
+		syncAfter = false,
+	): Promise<boolean> => {
 		let ok = false;
-		await busy.runBusy('add-sub', async () => {
+		await busy.runBusy('save-sub', async () => {
 			setError(null);
 			try {
-				await api.action('save_subscription', { name, url });
+				await api.action('save_subscription', id ? { id, name, url } : { name, url });
 				ok = true;
-				pushToast(tr('subs.added'), 'success');
+				pushToast(tr(id ? 'subs.updated' : 'subs.added'), 'success');
 				await loadAll(false);
 			} catch (err) {
 				setError(err);
 				pushToast(formatAppError(err), 'danger');
 			}
 		});
+		if (ok && syncAfter && mountedRef.current) {
+			startSyncSubsStream();
+		}
 		return ok;
 	};
 
@@ -523,6 +532,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 			const concurrency = Math.min(4, nodes.length);
 			await Promise.all(Array.from({ length: concurrency }, () => worker()));
 			if (mountedRef.current) {
+				setLatencySortSeq(prev => prev + 1);
 				pushToast(tr('nodes.test_all_done', { ok: okCount, total: nodes.length }), 'success');
 			}
 		} finally {
@@ -772,6 +782,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 							nodes={nodes}
 							activeNodeId={activeNodeId}
 							latencies={latencies}
+							autoSortLatencySeq={latencySortSeq}
 							testingAll={testingAll}
 							busy={busy.anyBusy}
 							isBusy={busy.isBusy}
@@ -809,7 +820,7 @@ export default function HomeProxyAppPage({ dict }: AppMountProps) {
 								setSubSyncLogs([]);
 							}}
 							onChangeSchedule={sched => void handleChangeSubSchedule(sched)}
-							onAddSub={handleAddSub}
+							onSaveSub={handleSaveSub}
 							onSyncSubs={startSyncSubsStream}
 							onDeleteSub={sub => {
 								setConfirmError(null);

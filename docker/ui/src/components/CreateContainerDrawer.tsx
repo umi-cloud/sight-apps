@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
+	BTN_DANGER_GHOST_CLS,
 	BTN_DEFAULT_CLS,
+	BTN_DEFAULT_SM_CLS,
 	BTN_PRIMARY_CLS,
 	Callout,
+	Disclosure,
 	Drawer,
 	FormField,
 	INPUT_CLS,
@@ -12,10 +15,16 @@ import {
 } from '@sight/sdk';
 import { formatAppError } from '../../../../shared/ui/AppErrorBanner';
 import {
+	formatBindRows,
+	formatEnvRows,
+	formatPortRows,
 	parseShellArgs,
 	validateCreateContainerDraft,
+	type BindRow,
 	type CreateContainerDraft,
 	type DockerNetwork,
+	type EnvRow,
+	type PortRow,
 } from '../logic';
 
 export const EMPTY_CREATE_DRAFT: CreateContainerDraft = {
@@ -28,9 +37,9 @@ export const EMPTY_CREATE_DRAFT: CreateContainerDraft = {
 	cpus: '',
 	devices: '',
 	cmd: '',
-	ports: '',
-	binds: '',
-	env: '',
+	ports: [],
+	binds: [],
+	env: [],
 };
 
 interface CreateContainerDrawerProps {
@@ -69,7 +78,7 @@ export function CreateContainerDrawer({
 }: CreateContainerDrawerProps) {
 	const [draft, setDraft] = useState<CreateContainerDraft>(initialDraft);
 	const [fieldError, setFieldError] = useState<{
-		field: 'image' | 'memory_mb' | 'cpus' | 'devices';
+		field: 'image' | 'ports' | 'binds' | 'env' | 'memory_mb' | 'cpus' | 'devices';
 		message: string;
 	} | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
@@ -82,6 +91,72 @@ export function CreateContainerDrawer({
 	}, [open, initialDraft]);
 
 	const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
+	const isEditing = Boolean(editingName);
+	const isHostNetwork = draft.network_mode.trim() === 'host';
+	const hasAdvancedInitial = Boolean(
+		initialDraft.cmd.trim() ||
+			initialDraft.memory_mb.trim() ||
+			initialDraft.cpus.trim() ||
+			initialDraft.devices.trim() ||
+			initialDraft.privileged,
+	);
+
+	const updatePort = (idx: number, patch: Partial<PortRow>) => {
+		setDraft(prev => ({
+			...prev,
+			ports: prev.ports.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+		}));
+		if (fieldError?.field === 'ports') setFieldError(null);
+	};
+
+	const removePort = (idx: number) => {
+		setDraft(prev => ({ ...prev, ports: prev.ports.filter((_, i) => i !== idx) }));
+		if (fieldError?.field === 'ports') setFieldError(null);
+	};
+
+	const addPort = () => {
+		setDraft(prev => ({
+			...prev,
+			ports: [...prev.ports, { host: '', container: '', proto: 'tcp' }],
+		}));
+	};
+
+	const updateBind = (idx: number, patch: Partial<BindRow>) => {
+		setDraft(prev => ({
+			...prev,
+			binds: prev.binds.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+		}));
+		if (fieldError?.field === 'binds') setFieldError(null);
+	};
+
+	const removeBind = (idx: number) => {
+		setDraft(prev => ({ ...prev, binds: prev.binds.filter((_, i) => i !== idx) }));
+		if (fieldError?.field === 'binds') setFieldError(null);
+	};
+
+	const addBind = () => {
+		setDraft(prev => ({
+			...prev,
+			binds: [...prev.binds, { host: '', container: '', readonly: false }],
+		}));
+	};
+
+	const updateEnv = (idx: number, patch: Partial<EnvRow>) => {
+		setDraft(prev => ({
+			...prev,
+			env: prev.env.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+		}));
+		if (fieldError?.field === 'env') setFieldError(null);
+	};
+
+	const removeEnv = (idx: number) => {
+		setDraft(prev => ({ ...prev, env: prev.env.filter((_, i) => i !== idx) }));
+		if (fieldError?.field === 'env') setFieldError(null);
+	};
+
+	const addEnv = () => {
+		setDraft(prev => ({ ...prev, env: [...prev.env, { key: '', value: '' }] }));
+	};
 
 	const handleSubmit = async () => {
 		const err = validateCreateContainerDraft(draft);
@@ -108,18 +183,9 @@ export function CreateContainerDrawer({
 					.map(s => s.trim())
 					.filter(Boolean),
 				cmd: parseShellArgs(draft.cmd.trim()),
-				ports: draft.ports
-					.split('\n')
-					.map(s => s.trim())
-					.filter(Boolean),
-				binds: draft.binds
-					.split('\n')
-					.map(s => s.trim())
-					.filter(Boolean),
-				env: draft.env
-					.split('\n')
-					.map(s => s.trim())
-					.filter(Boolean),
+				ports: isHostNetwork ? [] : formatPortRows(draft.ports),
+				binds: formatBindRows(draft.binds),
+				env: formatEnvRows(draft.env),
 			});
 		} catch (err) {
 			const msg = formatAppError(err);
@@ -127,8 +193,6 @@ export function CreateContainerDrawer({
 			pushToast(msg, 'danger');
 		}
 	};
-
-	const isEditing = Boolean(editingName);
 
 	return (
 		<Drawer
@@ -163,6 +227,7 @@ export function CreateContainerDrawer({
 				class="space-y-4"
 			>
 				{isEditing && <Callout tone="info">{tr('edit.recreate_hint')}</Callout>}
+
 				<div class="space-y-3">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_basic')}</h3>
 					<FormField
@@ -190,26 +255,6 @@ export function CreateContainerDrawer({
 								onInput={e => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
 							/>
 						</FormField>
-						<FormField label={tr('create.restart')}>
-							<select
-								class={INPUT_CLS}
-								value={draft.restart_policy}
-								onChange={e =>
-									setDraft({ ...draft, restart_policy: (e.target as HTMLSelectElement).value })
-								}
-							>
-								<option value="unless-stopped">unless-stopped</option>
-								<option value="always">always</option>
-								<option value="on-failure">on-failure</option>
-								<option value="no">no</option>
-							</select>
-						</FormField>
-					</div>
-				</div>
-
-				<div class="space-y-3 border-t border-border-subtle pt-4">
-					<h3 class="text-xs font-semibold text-muted">{tr('create.section_runtime')}</h3>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<FormField label={tr('create.network_mode')}>
 							<select
 								class={INPUT_CLS}
@@ -230,113 +275,274 @@ export function CreateContainerDrawer({
 									))}
 							</select>
 						</FormField>
-						<FormField label={tr('create.cmd')}>
-							<input
-								type="text"
-								class={`${INPUT_CLS} font-mono`}
-								placeholder='nginx -g "daemon off;"'
-								value={draft.cmd}
-								onInput={e => setDraft({ ...draft, cmd: (e.target as HTMLInputElement).value })}
-							/>
-						</FormField>
 					</div>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<FormField
-							label={tr('create.memory_mb')}
-							hint={tr('create.memory_mb_hint')}
-							error={fieldError?.field === 'memory_mb' ? fieldError.message : undefined}
+					<FormField label={tr('create.restart')}>
+						<select
+							class={INPUT_CLS}
+							value={draft.restart_policy}
+							onChange={e =>
+								setDraft({ ...draft, restart_policy: (e.target as HTMLSelectElement).value })
+							}
 						>
-							<input
-								type="number"
-								min={4}
-								step={16}
-								class={`${INPUT_CLS} font-mono`}
-								placeholder="256"
-								value={draft.memory_mb}
-								onInput={e => {
-									setDraft({ ...draft, memory_mb: (e.target as HTMLInputElement).value });
-									if (fieldError?.field === 'memory_mb') setFieldError(null);
-								}}
-							/>
-						</FormField>
-						<FormField
-							label={tr('create.cpus')}
-							hint={tr('create.cpus_hint')}
-							error={fieldError?.field === 'cpus' ? fieldError.message : undefined}
-						>
-							<input
-								type="number"
-								min={0.1}
-								step={0.5}
-								class={`${INPUT_CLS} font-mono`}
-								placeholder="1"
-								value={draft.cpus}
-								onInput={e => {
-									setDraft({ ...draft, cpus: (e.target as HTMLInputElement).value });
-									if (fieldError?.field === 'cpus') setFieldError(null);
-								}}
-							/>
-						</FormField>
-					</div>
-					<Switch
-						checked={draft.privileged}
-						onChange={privileged => setDraft({ ...draft, privileged })}
-						label={tr('create.privileged')}
-					/>
+							<option value="unless-stopped">unless-stopped</option>
+							<option value="always">always</option>
+							<option value="on-failure">on-failure</option>
+							<option value="no">no</option>
+						</select>
+					</FormField>
 				</div>
 
-				<div class="space-y-3 border-t border-border-subtle pt-4">
+				<div class="space-y-4 border-t border-border-subtle pt-4">
 					<h3 class="text-xs font-semibold text-muted">{tr('create.section_storage_env')}</h3>
+
 					<FormField
 						label={tr('create.ports')}
-						hint={
-							draft.network_mode === 'host'
-								? tr('create.ports_host_hint')
-								: tr('create.multiline_hint')
-						}
+						hint={isHostNetwork ? undefined : tr('create.ports_row_hint')}
+						error={fieldError?.field === 'ports' ? fieldError.message : undefined}
+						asGroup
 					>
-						<textarea
-							rows={2}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder={'8080:80/tcp\n8443:443/tcp'}
-							value={draft.ports}
-							onInput={e => setDraft({ ...draft, ports: (e.target as HTMLTextAreaElement).value })}
-						/>
+						{isHostNetwork ? (
+							<Callout tone="warning">{tr('create.ports_host_hint')}</Callout>
+						) : (
+							<div class="space-y-2">
+								{draft.ports.map((row, idx) => (
+									<div key={idx} class="sight-docker-port-row">
+										<input
+											type="text"
+											inputmode="numeric"
+											class={`${INPUT_CLS} font-mono tabular-nums`}
+											placeholder={tr('create.port_host_ph')}
+											aria-label={tr('create.port_host_ph')}
+											value={row.host}
+											onInput={e =>
+												updatePort(idx, { host: (e.target as HTMLInputElement).value })
+											}
+										/>
+										<span class="text-xs text-muted">→</span>
+										<input
+											type="text"
+											inputmode="numeric"
+											class={`${INPUT_CLS} font-mono tabular-nums`}
+											placeholder={tr('create.port_container_ph')}
+											aria-label={tr('create.port_container_ph')}
+											value={row.container}
+											onInput={e =>
+												updatePort(idx, { container: (e.target as HTMLInputElement).value })
+											}
+										/>
+										<select
+											class={`${INPUT_CLS} font-mono`}
+											value={row.proto}
+											aria-label="Protocol"
+											onChange={e =>
+												updatePort(idx, {
+													proto: (e.target as HTMLSelectElement).value === 'udp' ? 'udp' : 'tcp',
+												})
+											}
+										>
+											<option value="tcp">TCP</option>
+											<option value="udp">UDP</option>
+										</select>
+										<button
+											type="button"
+											class={BTN_DANGER_GHOST_CLS}
+											aria-label={tr('action.remove')}
+											onClick={() => removePort(idx)}
+										>
+											×
+										</button>
+									</div>
+								))}
+								<div>
+									<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={addPort}>
+										+ {tr('create.add_port')}
+									</button>
+								</div>
+							</div>
+						)}
 					</FormField>
-					<FormField label={tr('create.binds')} hint={tr('create.multiline_hint')}>
-						<textarea
-							rows={2}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder="/mnt/data:/data"
-							value={draft.binds}
-							onInput={e => setDraft({ ...draft, binds: (e.target as HTMLTextAreaElement).value })}
-						/>
-					</FormField>
+
 					<FormField
-						label={tr('create.devices')}
-						hint={tr('create.devices_hint')}
-						error={fieldError?.field === 'devices' ? fieldError.message : undefined}
+						label={tr('create.binds')}
+						hint={tr('create.binds_row_hint')}
+						error={fieldError?.field === 'binds' ? fieldError.message : undefined}
+						asGroup
 					>
-						<textarea
-							rows={2}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder="/dev/net/tun"
-							value={draft.devices}
-							onInput={e => {
-								setDraft({ ...draft, devices: (e.target as HTMLTextAreaElement).value });
-								if (fieldError?.field === 'devices') setFieldError(null);
-							}}
-						/>
+						<div class="space-y-2">
+							{draft.binds.map((row, idx) => (
+								<div key={idx} class="sight-docker-bind-row">
+									<input
+										type="text"
+										class={`${INPUT_CLS} font-mono`}
+										placeholder={tr('create.bind_host_ph')}
+										aria-label={tr('create.bind_host_ph')}
+										value={row.host}
+										onInput={e => updateBind(idx, { host: (e.target as HTMLInputElement).value })}
+									/>
+									<span class="text-xs text-muted">→</span>
+									<input
+										type="text"
+										class={`${INPUT_CLS} font-mono`}
+										placeholder={tr('create.bind_container_ph')}
+										aria-label={tr('create.bind_container_ph')}
+										value={row.container}
+										onInput={e =>
+											updateBind(idx, { container: (e.target as HTMLInputElement).value })
+										}
+									/>
+									<select
+										class={INPUT_CLS}
+										value={row.readonly ? 'ro' : 'rw'}
+										aria-label={tr('create.bind_mode')}
+										onChange={e =>
+											updateBind(idx, {
+												readonly: (e.target as HTMLSelectElement).value === 'ro',
+											})
+										}
+									>
+										<option value="rw">{tr('create.bind_rw')}</option>
+										<option value="ro">{tr('create.bind_ro')}</option>
+									</select>
+									<button
+										type="button"
+										class={BTN_DANGER_GHOST_CLS}
+										aria-label={tr('action.remove')}
+										onClick={() => removeBind(idx)}
+									>
+										×
+									</button>
+								</div>
+							))}
+							<div>
+								<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={addBind}>
+									+ {tr('create.add_bind')}
+								</button>
+							</div>
+						</div>
 					</FormField>
-					<FormField label={tr('create.env')} hint={tr('create.multiline_hint')}>
-						<textarea
-							rows={3}
-							class={`${TEXTAREA_CLS} font-mono`}
-							placeholder={'TZ=Asia/Shanghai\nNODE_ENV=production'}
-							value={draft.env}
-							onInput={e => setDraft({ ...draft, env: (e.target as HTMLTextAreaElement).value })}
-						/>
+
+					<FormField
+						label={tr('create.env')}
+						hint={isEditing ? tr('create.env_edit_hint') : tr('create.env_row_hint')}
+						error={fieldError?.field === 'env' ? fieldError.message : undefined}
+						asGroup
+					>
+						<div class="space-y-2">
+							{draft.env.map((row, idx) => (
+								<div key={idx} class="sight-docker-env-row">
+									<input
+										type="text"
+										class={`${INPUT_CLS} font-mono`}
+										placeholder="TZ"
+										aria-label={tr('create.env_key_ph')}
+										value={row.key}
+										onInput={e => updateEnv(idx, { key: (e.target as HTMLInputElement).value })}
+									/>
+									<span class="text-xs text-muted">=</span>
+									<input
+										type="text"
+										class={`${INPUT_CLS} font-mono`}
+										placeholder="Asia/Shanghai"
+										aria-label={tr('create.env_val_ph')}
+										value={row.value}
+										onInput={e => updateEnv(idx, { value: (e.target as HTMLInputElement).value })}
+									/>
+									<button
+										type="button"
+										class={BTN_DANGER_GHOST_CLS}
+										aria-label={tr('action.remove')}
+										onClick={() => removeEnv(idx)}
+									>
+										×
+									</button>
+								</div>
+							))}
+							<div>
+								<button type="button" class={BTN_DEFAULT_SM_CLS} onClick={addEnv}>
+									+ {tr('create.add_env')}
+								</button>
+							</div>
+						</div>
 					</FormField>
+				</div>
+
+				<div class="border-t border-border-subtle pt-4">
+					<Disclosure
+						key={`${open ? '1' : '0'}-${editingName ?? 'new'}-${hasAdvancedInitial ? 'adv' : 'std'}`}
+						summary={tr('create.section_advanced')}
+						defaultOpen={hasAdvancedInitial}
+					>
+						<div class="space-y-3 pt-2">
+							<FormField label={tr('create.cmd')}>
+								<input
+									type="text"
+									class={`${INPUT_CLS} font-mono`}
+									placeholder='nginx -g "daemon off;"'
+									value={draft.cmd}
+									onInput={e => setDraft({ ...draft, cmd: (e.target as HTMLInputElement).value })}
+								/>
+							</FormField>
+							<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<FormField
+									label={tr('create.memory_mb')}
+									hint={tr('create.memory_mb_hint')}
+									error={fieldError?.field === 'memory_mb' ? fieldError.message : undefined}
+								>
+									<input
+										type="number"
+										min={4}
+										step={16}
+										class={`${INPUT_CLS} font-mono`}
+										placeholder="256"
+										value={draft.memory_mb}
+										onInput={e => {
+											setDraft({ ...draft, memory_mb: (e.target as HTMLInputElement).value });
+											if (fieldError?.field === 'memory_mb') setFieldError(null);
+										}}
+									/>
+								</FormField>
+								<FormField
+									label={tr('create.cpus')}
+									hint={tr('create.cpus_hint')}
+									error={fieldError?.field === 'cpus' ? fieldError.message : undefined}
+								>
+									<input
+										type="number"
+										min={0.1}
+										step={0.5}
+										class={`${INPUT_CLS} font-mono`}
+										placeholder="1"
+										value={draft.cpus}
+										onInput={e => {
+											setDraft({ ...draft, cpus: (e.target as HTMLInputElement).value });
+											if (fieldError?.field === 'cpus') setFieldError(null);
+										}}
+									/>
+								</FormField>
+							</div>
+							<FormField
+								label={tr('create.devices')}
+								hint={tr('create.devices_hint')}
+								error={fieldError?.field === 'devices' ? fieldError.message : undefined}
+							>
+								<textarea
+									rows={2}
+									class={`${TEXTAREA_CLS} font-mono`}
+									placeholder="/dev/net/tun"
+									value={draft.devices}
+									onInput={e => {
+										setDraft({ ...draft, devices: (e.target as HTMLTextAreaElement).value });
+										if (fieldError?.field === 'devices') setFieldError(null);
+									}}
+								/>
+							</FormField>
+							<Switch
+								checked={draft.privileged}
+								onChange={privileged => setDraft({ ...draft, privileged })}
+								label={tr('create.privileged')}
+							/>
+						</div>
+					</Disclosure>
 				</div>
 			</form>
 		</Drawer>
