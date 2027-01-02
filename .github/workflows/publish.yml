@@ -9,6 +9,7 @@ on:
       - 'docker/**'
       - 'homeproxy/**'
       - 'adblock-fast/**'
+      - 'aria2/**'
       - 'shared/**'
       - 'sight-app.mk'
       - 'scripts/**'

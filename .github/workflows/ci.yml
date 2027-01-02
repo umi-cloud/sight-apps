@@ -67,6 +67,7 @@ jobs:
             docker/dist/web
             homeproxy/dist/web
             adblock-fast/dist/web
+            aria2/dist/web
 
   rust-docker-arm64:
     name: Rust sight-docker Check & arm64-musl Build

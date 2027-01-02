@@ -1,0 +1,78 @@
+#!/usr/bin/ucode
+// Sight Aria2 形态 1（mode: "exec"）主入口：
+// 零常驻内存，按 stdin JSON -> stdout JSON / NDJSON 契约分发至 runtime.uc。
+'use strict';
+
+let shared_dir = getenv('SIGHT_UCODE_SHARED_DIR');
+let lib_dir = getenv('SIGHT_ARIA2_LIB_DIR') || '/usr/share/sight/aria2';
+if (shared_dir && length(shared_dir) > 0)
+	push(REQUIRE_SEARCH_PATH, shared_dir + '/*.uc');
+push(REQUIRE_SEARCH_PATH, lib_dir + '/*.uc');
+
+let c = require('common');
+let paths = require('paths');
+let storage = require('storage').create_storage(c, paths);
+let rpc = require('rpc').create_rpc(c, paths);
+let renderer = require('render').create_renderer(c, paths, storage);
+let rt = require('runtime').create_runtime(c, paths, storage, rpc, renderer);
+
+const BODY_CMDS = {
+	'save-config': true,
+	'service': true,
+	'task-detail': true,
+	'add-uri': true,
+	'add-torrent': true,
+	'task-action': true,
+	'logs': true,
+	'cleanup': true,
+};
+
+let cmd = ARGV[0] || '';
+let body = BODY_CMDS[cmd] ? c.read_stdin_json() : {};
+
+switch (cmd) {
+	case 'status':
+		c.emit_json(rt.cmd_status());
+		break;
+	case 'get-config':
+		c.emit_json(rt.cmd_get_config());
+		break;
+	case 'save-config':
+		c.emit_json(rt.cmd_save_config(body));
+		break;
+	case 'regenerate-secret':
+		c.emit_json(rt.cmd_regenerate_secret());
+		break;
+	case 'render':
+		c.emit_json(rt.cmd_render());
+		break;
+	case 'service':
+		c.emit_json(rt.cmd_service(body));
+		break;
+	case 'tasks':
+		c.emit_json(rt.cmd_tasks());
+		break;
+	case 'task-detail':
+		c.emit_json(rt.cmd_task_detail(body));
+		break;
+	case 'add-uri':
+		c.emit_json(rt.cmd_add_uri(body));
+		break;
+	case 'add-torrent':
+		c.emit_json(rt.cmd_add_torrent(body));
+		break;
+	case 'task-action':
+		c.emit_json(rt.cmd_task_action(body));
+		break;
+	case 'update-trackers':
+		rt.cmd_update_trackers();
+		break;
+	case 'logs':
+		c.emit_json(rt.cmd_logs(body));
+		break;
+	case 'cleanup':
+		c.emit_json(rt.cmd_cleanup());
+		break;
+	default:
+		c.fail_json('invalid_input', 'Unknown action: ' + cmd);
+}

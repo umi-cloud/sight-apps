@@ -15,7 +15,7 @@ export const SIGHT_SHARED_EXTERNALS = [
 ];
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const APPS = ['docker', 'homeproxy', 'adblock-fast'];
+const APPS = ['docker', 'homeproxy', 'adblock-fast', 'aria2'];
 
 function precompressDir(dir) {
 	let rawTotal = 0;

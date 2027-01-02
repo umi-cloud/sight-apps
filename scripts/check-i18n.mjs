@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const APPS = ['docker', 'homeproxy', 'adblock-fast'];
+const APPS = ['docker', 'homeproxy', 'adblock-fast', 'aria2'];
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;

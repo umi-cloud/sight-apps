@@ -14,6 +14,7 @@ export default defineConfig({
 			'docker/ui/test/**/*.test.ts',
 			'homeproxy/ui/test/**/*.test.ts',
 			'adblock-fast/ui/test/**/*.test.ts',
+			'aria2/ui/test/**/*.test.ts',
 		],
 	},
 });

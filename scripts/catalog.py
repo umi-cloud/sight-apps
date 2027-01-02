@@ -18,7 +18,7 @@ for manifest_path in sorted(root.glob("*/manifest.json")):
 
     sdks.add(m["sdk"])
     backend_mode = m.get("backend", {}).get("mode", "exec")
-    arch = "all" if backend_mode == "exec" else "arch"
+    arch = m.get("arch") or ("all" if backend_mode == "exec" else "arch")
 
     apps.append(
         {

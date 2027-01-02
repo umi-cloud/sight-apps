@@ -31,6 +31,9 @@
     "homeproxy/ui/test/**/*.ts",
     "adblock-fast/ui/src/**/*.ts",
     "adblock-fast/ui/src/**/*.tsx",
-    "adblock-fast/ui/test/**/*.ts"
+    "adblock-fast/ui/test/**/*.ts",
+    "aria2/ui/src/**/*.ts",
+    "aria2/ui/src/**/*.tsx",
+    "aria2/ui/test/**/*.ts"
   ]
 }

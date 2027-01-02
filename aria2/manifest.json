@@ -1,0 +1,48 @@
+{
+  "id": "aria2",
+  "version": "1.0.0",
+  "sdk": 1,
+  "minSdkMinor": 1,
+  "arch": "arch",
+  "description": {
+    "en": "Multi-protocol offline downloader powered by Aria2 supporting direct HTTP/HTTPS links, magnet/BitTorrent, auto BT tracker updates, and LAN JSON-RPC push.",
+    "zh-CN": "基于 Aria2 的离线下载应用，支持多线程直链、磁力与种子下载、BT Tracker 自动更新及局域网 JSON-RPC 网盘推送。"
+  },
+  "nav": {
+    "group": "apps",
+    "path": "/aria2",
+    "icon": "hard-drive",
+    "title": {
+      "en": "Aria2",
+      "zh-CN": "离线下载"
+    }
+  },
+  "frontend": {
+    "entry": "page.js",
+    "css": "page.css",
+    "locales": {
+      "en": "en.json",
+      "zh-CN": "zh-CN.json"
+    }
+  },
+  "backend": {
+    "mode": "exec",
+    "actions": {
+      "status": ["/usr/libexec/sight/aria2", "status"],
+      "get_config": ["/usr/libexec/sight/aria2", "get-config"],
+      "save_config": ["/usr/libexec/sight/aria2", "save-config"],
+      "regenerate_secret": ["/usr/libexec/sight/aria2", "regenerate-secret"],
+      "service": ["/usr/libexec/sight/aria2", "service"],
+      "tasks": ["/usr/libexec/sight/aria2", "tasks"],
+      "task_detail": ["/usr/libexec/sight/aria2", "task-detail"],
+      "add_uri": ["/usr/libexec/sight/aria2", "add-uri"],
+      "add_torrent": ["/usr/libexec/sight/aria2", "add-torrent"],
+      "task_action": ["/usr/libexec/sight/aria2", "task-action"],
+      "update_trackers": ["/usr/libexec/sight/aria2", "update-trackers"],
+      "logs": ["/usr/libexec/sight/aria2", "logs"]
+    },
+    "streamActions": ["update_trackers"],
+    "services": ["sight-aria2"],
+    "cleanup": ["/usr/libexec/sight/aria2", "cleanup"]
+  }
+}

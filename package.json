@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Sight v1.0.0 external apps workspace (docker, homeproxy, adblock-fast)",
+  "description": "Sight v1.0.0 external apps workspace (docker, homeproxy, adblock-fast, aria2)",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "check:i18n": "node scripts/check-i18n.mjs",

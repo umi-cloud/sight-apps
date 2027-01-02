@@ -10,6 +10,8 @@
 #   SIGHT_APP_MIN_SIGHT    所需最低 sight 宿主版本，默认 0.5.0
 #   SIGHT_APP_LICENSE      许可证，默认 GPL-2.0-only
 #   SIGHT_APP_BINARY       可选，形态 2 预编译可执行路径（装到 /usr/libexec/sight/$(SIGHT_APP_ID)，缺失时直接失败）
+#   SIGHT_APP_BUNDLED_BIN  可选，附加内置二进制源路径（配合 SIGHT_APP_BUNDLED_DST 安装到独立路径）
+#   SIGHT_APP_BUNDLED_DST  可选，SIGHT_APP_BUNDLED_BIN 的包内绝对目标路径（如 /usr/libexec/sight/aria2c）
 #   SIGHT_APP_SHARED_UCODE 设为 1 时将仓库 shared/ucode/*.uc 打包至 /usr/share/sight/$(SIGHT_APP_ID)/
 #   SIGHT_APP_INIT_SCRIPT  可选，对应的 /etc/init.d/<name> 脚本名（postinst 自动 enable，prerm 自动 stop + disable）
 #   SIGHT_APP_POSTINST_EXTRA 可选，安装/升级后附加命令（单行 POSIX sh）
@@ -62,6 +64,12 @@ define Package/$(PKG_NAME)/install
 		test -f "$(SIGHT_APP_BINARY)" || { echo "ERROR: missing SIGHT_APP_BINARY $(SIGHT_APP_BINARY)" >&2; exit 1; }; \
 		$(INSTALL_DIR) $(1)/usr/libexec/sight; \
 		$(INSTALL_BIN) "$(SIGHT_APP_BINARY)" $(1)/usr/libexec/sight/$(SIGHT_APP_ID); \
+	fi
+	if [ -n "$(SIGHT_APP_BUNDLED_BIN)" ]; then \
+		test -f "$(SIGHT_APP_BUNDLED_BIN)" || { echo "ERROR: missing SIGHT_APP_BUNDLED_BIN $(SIGHT_APP_BUNDLED_BIN)" >&2; exit 1; }; \
+		test -n "$(SIGHT_APP_BUNDLED_DST)" || { echo "ERROR: missing SIGHT_APP_BUNDLED_DST" >&2; exit 1; }; \
+		$(INSTALL_DIR) $(1)$(dir $(SIGHT_APP_BUNDLED_DST)); \
+		$(INSTALL_BIN) "$(SIGHT_APP_BUNDLED_BIN)" "$(1)$(SIGHT_APP_BUNDLED_DST)"; \
 	fi
 endef
 
